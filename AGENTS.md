@@ -74,15 +74,16 @@ deletes it with its data).
   devstack daemon on the same machine. Stop dotnet processes only through `Invoke-KillDotnet -branchRootPath <lane>`: it
   refuses a folder that is not a lane (`modules/Invoke-KillDotnet.psm1:233-243`) and never selects the daemon
   (`:324-327`; tests `tests/KillDotnet.Tests.ps1:115` and `:138`); never by process name. `Remove-BinAndObjFolders`
-  deletes below `-path`, whose default is the current folder (`modules/Remove-BinAndObjFolders.psm1:4`): always pass
-  the lane. Exception: `Invoke-KillDotnet` without `-branchRootPath` is the legacy mode that kills every dotnet process
-  on Windows (`docs/repository-and-cleanup-commands.md`). Second exception: the deprecated docker-compose
+  deletes below `-path`, whose default is the current folder (`modules/Remove-BinAndObjFolders.psm1:4`): pass the
+  lane. In the flat layout the lane holds the `wt-*` environments, so pass a repository folder there
+  (`readme.md:466-468`). Exception: `Invoke-KillDotnet` without `-branchRootPath` is the legacy mode that kills every
+  dotnet process on Windows (`docs/repository-and-cleanup-commands.md`). Second exception: the deprecated docker-compose
   `Install-OctoInfrastructure` stops every Docker process by name pattern (`Get-Process *docker* | Stop-Process`,
   `modules/Install-OctoInfrastructure.psm1:194`); it is removed with that infrastructure.
 - **No credential or token reaches a command line, a log or `-Json`.** Feed URLs with `user:password@` are masked by
   `Hide-OctoUrlCredentials` (`modules/OctoBuildOrder.psm1:226`) wherever the build cmdlets print or return their MSBuild
   properties (`modules/Invoke-BuildRange.psm1:517`, `:1490`), and the credentials themselves travel in an owner-only
-  `RestoreConfigFile` (`modules/OctoEnvironment.psm1:2780`; test `tests/OctoEnvironment.Tests.ps1:648`).
+  `RestoreConfigFile` (`modules/OctoEnvironment.psm1:2902`; test `tests/OctoEnvironment.Tests.ps1:648`).
   `Invoke-OctoTenantSweep` never opens the octo-cli context file and scrubs token-shaped text (test
   `tests/OctoTenantSweep.Tests.ps1:164-172` also fails when its source gains a file or web cmdlet). `-Json` of
   `Get-RancherKubeConfig` and `Request-BreakGlassKubeConfig` carries metadata only

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give the local kind cluster hosted-environment-like web exposure — ingress-nginx (class `nginx`) + cert-manager with a CA `ClusterIssuer` named `mm-cloud-issuer` — so app exposure values copy to staging unchanged.
+**Goal:** Give the local kind cluster hosted-environment-like web exposure — ingress-nginx (class `nginx`) + cert-manager with a CA `ClusterIssuer` named `mm-cloud-issuer` — so app exposure values copy to the hosted environment unchanged.
 
 **Architecture:** Add Helm-installed ingress-nginx (NodePort 30080/30443, mapped to host 80/443 by kind) and jetstack cert-manager, plus a cert-manager self-signed local root CA fronted by a CA `ClusterIssuer` named `mm-cloud-issuer`. Wire it into `Install-OctoKubernetes` (on by default, `-SkipIngress` to opt out). Manifests/values live under `octo-tools/kubernetes/`.
 
@@ -437,7 +437,7 @@ git commit -m "feat(k8s): install ingress-nginx + cert-manager in Install-OctoKu
 
 - [ ] **Step 1: Document the new behaviour**
 
-Add a section to both files covering: ingress-nginx (class `nginx`) + cert-manager are installed by default (`-SkipIngress` to skip); apps are reached at `https://<name>.localhost` (resolves to 127.0.0.1, no `/etc/hosts` needed; Linux/CLI fallback: add `127.0.0.1 <name>.localhost` to `/etc/hosts`); TLS via `mm-cloud-issuer`; the root CA is exported to `infrastructure/local-root-ca.crt` and the macOS trust command is printed. Note that app `ingress`/`publicUri` values match staging and copy over unchanged.
+Add a section to both files covering: ingress-nginx (class `nginx`) + cert-manager are installed by default (`-SkipIngress` to skip); apps are reached at `https://<name>.localhost` (resolves to 127.0.0.1, no `/etc/hosts` needed; Linux/CLI fallback: add `127.0.0.1 <name>.localhost` to `/etc/hosts`); TLS via `mm-cloud-issuer`; the root CA is exported to `infrastructure/local-root-ca.crt` and the macOS trust command is printed. Note that app `ingress`/`publicUri` values match the hosted environment and copy over unchanged.
 
 - [ ] **Step 2: Commit**
 

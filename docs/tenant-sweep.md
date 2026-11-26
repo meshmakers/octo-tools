@@ -72,7 +72,7 @@ standard error). That makes it a normal sweep command; `-IncludeOutput` adds the
 $q = '{ constructionKit { models(first:1) { totalCount } } }'
 
 # one system-tenant context, the tenant goes into -tid (read-only query here; a mutation works the same way)
-Invoke-OctoTenantSweep -Context <parent-tenant-context> -Tenant <tenantA>,<tenantB>,<tenantC> -IncludeOutput `\
+Invoke-OctoTenantSweep -Context <parent-tenant-context> -Tenant <tenantA>,<tenantB>,<tenantC> -IncludeOutput `
     -CliArguments '-c','GraphQl','-tid','{tenant}','-q',$q |
   ForEach-Object {
       [pscustomobject]@{
