@@ -99,12 +99,16 @@ host process ended and limits every other stop to 30 s: a stop call that fails i
 as not stopped, and a job that does not stop in time is reported, its host process is ended (on Linux and macOS
 together with the processes below it, listed while it still runs) and the stop goes on; a host that cannot be
 ended is reported. On Windows Start-Octo keeps a handle to each host it saw running until the stop, so the id of a
-dead host is not handed to another process before the processes that host had started are ended, so none of them
-keeps a port; a process is ended only while its start time still matches, and each one that could not be ended or
-a process list that could not be read is reported. On Linux and macOS a warning names the job whose services may
-still be running. A Failed job whose host is gone gets that clean-up unless it failed by an error of its script.
-Start-Octo then waits at most 30 s for the stopped jobs and prints "Jobs stopped" only when every job was stopped
-or its leftover processes were ended; otherwise it warns that not every job was stopped, and returns.
+dead host is not handed to another process before the processes that host had started are ended. Only processes still
+linked to the host through running parents (its children, and below them through parents that still run) are found
+and ended, so none of those keeps a port; a process whose own parent below the host has already ended is not found
+(the same holds for the Linux and macOS listing). A process is ended only while its start time still matches; each
+one that could not be ended, each one that runs but whose start time cannot be read (before the end it is not
+ended, after it not reported as ended; it may still be running) and a process list that could not be read is
+reported. On Linux and macOS a warning names the job whose services may still be running. A Failed job whose host is
+gone gets that clean-up unless it failed by an error of its script. Start-Octo then waits at most 30 s for the stopped jobs; a job that is not
+in a final state by then is reported. It prints "Jobs stopped" only when every job was stopped or the leftover
+processes the clean-up found were ended; otherwise it warns that not every job was stopped, and returns.
 
 .PARAMETER mcpService
 If set to $true, the MCP Service will be started if the octo-mcp-service directory exists locally. If set to $false, it will not be started. Defaults to $true.
@@ -967,6 +971,10 @@ function Get-OctoJobFailureReason {
 .SYNOPSIS
 Lists the processes below a running process (children, their children, ...), each not older than its parent; reads
 only the process id, the parent link, the name and the start time (no command lines).
+
+.DESCRIPTION
+Reaches only processes still linked to the given process through running parents: a process whose own parent below
+it has already ended has been handed to another parent by the OS and is not listed.
 #>
 function Get-OctoProcessTree {
     param(
@@ -1001,8 +1009,8 @@ function Get-OctoProcessTree {
 
 <#
 .SYNOPSIS
-Ends processes listed by Get-OctoProcessTree that still run with the listed start time, and reports each; $true when
-none of them is left running.
+Ends processes listed by Get-OctoProcessTree that still run with the listed start time, and reports each
+(Stop-OctoListedProcessOnce); $true when none of them is known to be left running.
 #>
 function Stop-OctoListedProcess {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Internal helper of Start-Octo, which has no -WhatIf either')]
@@ -1011,20 +1019,13 @@ function Stop-OctoListedProcess {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Processes
     )
     if ($Processes.Count -eq 0) {
-        Write-Host "No process started by the host of job $JobName is left"
+        Write-Host "No process linked to the host of job $JobName through running parents is left"
         return $true
     }
     $allEnded = $true
     foreach ($process in $Processes) {
-        if ((Get-OctoProcessStartTimeUtc -ProcessId $process.ProcessId) -ne $process.StartTimeUtc) { continue }   # ended with the host
-        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
-        Wait-Process -Id $process.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
-        if ((Get-OctoProcessStartTimeUtc -ProcessId $process.ProcessId) -eq $process.StartTimeUtc) {
-            Write-Warning "Could not end $( $process.Name ) (id $( $process.ProcessId )), started by the host of job $JobName."
+        if (-not (Stop-OctoListedProcessOnce -JobName $JobName -ProcessId $process.ProcessId -StartTimeUtc $process.StartTimeUtc -Name $process.Name)) {
             $allEnded = $false
-        }
-        else {
-            Write-Host "Ended $( $process.Name ) (id $( $process.ProcessId )), started by the host of job $JobName" -ForegroundColor Yellow
         }
     }
     return $allEnded
@@ -1032,37 +1033,95 @@ function Stop-OctoListedProcess {
 
 <#
 .SYNOPSIS
-Whether a process still runs under the id with the given creation time (UTC), within a tolerance of 1 ms.
+Whether a listed process still runs under its id: 'Same' when a process runs there with the listed start time (UTC)
+within 1 ms, 'Other' when no process runs there or one with another start time, 'Unreadable' when a process runs
+there but its start time cannot be read.
 
 .DESCRIPTION
 Win32_Process gives CreationDate to the microsecond, .NET the start time in 100 ns ticks of the same kernel value
 (measured 3 ticks apart for one process); 1 ms covers that and is far below the time an id needs to change hands.
+Get-OctoProcessStartTimeUtc gives $null both for no process and for an unreadable start time, so Get-Process tells
+the two apart afterwards. A process that is unreadable may be the listed one: the callers neither end it nor report it
+as ended.
 #>
-function Test-OctoProcessIsSame {
+function Get-OctoListedProcessState {
     param(
         [Parameter(Mandatory)] [int]$ProcessId,
-        [Parameter(Mandatory)] [datetime]$CreationUtc
+        [Parameter(Mandatory)] [datetime]$StartTimeUtc
     )
-    $startTimeUtc = Get-OctoProcessStartTimeUtc -ProcessId $ProcessId
-    return ($null -ne $startTimeUtc) -and [math]::Abs(($startTimeUtc - $CreationUtc).TotalMilliseconds) -le 1
+    $current = Get-OctoProcessStartTimeUtc -ProcessId $ProcessId
+    if ($null -eq $current) {
+        $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+        if (-not $process) { return 'Other' }
+        if ($process -is [System.IDisposable]) { $process.Dispose() }
+        return 'Unreadable'
+    }
+    if ([math]::Abs(($current - $StartTimeUtc).TotalMilliseconds) -le 1) { return 'Same' }
+    return 'Other'
 }
 
 <#
 .SYNOPSIS
-Ends the processes a host process started that ended without its job (Windows), so none of them keeps a port.
+Ends one listed process that still runs under its id with its listed start time and reports the outcome; $true when it
+is not left running.
+
+.DESCRIPTION
+Before the end and in the check after it the start time is compared (Get-OctoListedProcessState): an id that changed
+hands is not touched, and the line says that the listed process had already ended. A process whose start time cannot
+be read is warned about by name, is not ended (before) or not reported as ended (after), and gives $false.
+#>
+function Stop-OctoListedProcessOnce {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Internal helper of Start-Octo, which has no -WhatIf either')]
+    param(
+        [Parameter(Mandatory)] [string]$JobName,
+        [Parameter(Mandatory)] [int]$ProcessId,
+        [Parameter(Mandatory)] [datetime]$StartTimeUtc,
+        [Parameter(Mandatory)] [string]$Name
+    )
+    $before = Get-OctoListedProcessState -ProcessId $ProcessId -StartTimeUtc $StartTimeUtc
+    if ($before -eq 'Other') {
+        Write-Host "$Name (id $ProcessId), started by the host of job $JobName, had already ended"
+        return $true
+    }
+    if ($before -eq 'Unreadable') {
+        Write-Warning "A process runs under the id $ProcessId of $Name, started by the host of job $JobName, but its start time cannot be read; it was not ended and may still be running."
+        return $false
+    }
+    Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
+    Wait-Process -Id $ProcessId -Timeout 5 -ErrorAction SilentlyContinue
+    $after = Get-OctoListedProcessState -ProcessId $ProcessId -StartTimeUtc $StartTimeUtc
+    if ($after -eq 'Same') {
+        Write-Warning "Could not end $Name (id $ProcessId), started by the host of job $JobName."
+        return $false
+    }
+    if ($after -eq 'Unreadable') {
+        Write-Warning "A process still runs under the id $ProcessId of $Name, started by the host of job $JobName, but its start time cannot be read; it may not have ended."
+        return $false
+    }
+    Write-Host "Ended $Name (id $ProcessId), started by the host of job $JobName" -ForegroundColor Yellow
+    return $true
+}
+
+<#
+.SYNOPSIS
+Ends the processes a host process started that ended without its job (Windows) and that are still linked to it
+through running parents, so none of those keeps a port.
 
 .DESCRIPTION
 Walks Win32_Process by ParentProcessId from the host's process id downwards and ends every process that is not older
 than its parent (the host for the first level): Windows keeps the parent id of a process whose parent died, so a
-process that only got a reused id is older than the dead parent and is skipped. Reads only ProcessId,
-ParentProcessId, Name and CreationDate (local time, compared in UTC). Does nothing when a process runs under the
-host's id by then: the id was reused, and processes below it are not the host's (a second guard: while Start-Octo
-holds the host's handle, the id is not reused). Right before it ends a listed process, and in the check after it, it
-compares the start time of the process running under that id with the listed CreationDate (Test-OctoProcessIsSame):
-an id that changed hands is not touched, and the line says that the listed process had already ended. Warns when the
-host's start time is unknown (it was not found at the first sighting) or the process list cannot be read; says so
-when nothing is left below the host; reports each process it ended, or could not end. Returns $true when no process
-the host started is known to be left running.
+process that only got a reused id is older than the dead parent and is skipped. The walk reaches only processes linked
+to the host through running parents (and the host itself): a process whose own parent below the host has already
+ended carries a parent id that is no longer in the list and is not found. Reads only ProcessId, ParentProcessId, Name
+and CreationDate (local time, compared in UTC). Does nothing when a process runs under the host's id by then: the id
+was reused, and processes below it are not the host's (a second guard: while Start-Octo holds the host's handle, the
+id is not reused). Right before it ends a listed process, and in the check after it, it compares the start time of
+the process running under that id with the listed CreationDate (Stop-OctoListedProcessOnce): an id that changed hands
+is not touched, and the line says that the listed process had already ended; a process whose start time cannot be
+read is warned about, not ended and not reported as ended. Warns when the host's start time is unknown (it was not
+found at the first sighting) or the process list cannot be read; says so when no linked process is left below the
+host; reports each process it ended, or could not end. Returns $true when no process the walk found is known to be
+left running.
 #>
 function Stop-OctoOrphanedServiceProcess {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Internal helper of Start-Octo, which has no -WhatIf either')]
@@ -1088,6 +1147,8 @@ function Stop-OctoOrphanedServiceProcess {
         Write-Warning "The process list could not be read; the processes the host of job $JobName started were not looked for and may still be running."
         return $false
     }
+    # Breadth first from the host's id. Only processes linked to the host through running parents are reached: the
+    # parent id of a process whose own parent below the host has already ended is no longer in the list.
     $found = [System.Collections.Generic.List[object]]::new()
     $visited = [System.Collections.Generic.HashSet[int]]::new()
     $queue = [System.Collections.Generic.Queue[object]]::new()
@@ -1108,24 +1169,14 @@ function Stop-OctoOrphanedServiceProcess {
         }
     }
     if ($found.Count -eq 0) {
-        Write-Host "No process started by the host of job $JobName is left"
+        Write-Host "No process linked to the host of job $JobName through running parents is left"
         return $true
     }
     $allEnded = $true
     foreach ($process in $found) {
         # Ending one process can make a later one exit, and its id can then go to an unrelated process.
-        if (-not (Test-OctoProcessIsSame -ProcessId $process.ProcessId -CreationUtc $process.CreationUtc)) {
-            Write-Host "$( $process.Name ) (id $( $process.ProcessId )), started by the host of job $JobName, had already ended"
-            continue
-        }
-        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
-        Wait-Process -Id $process.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
-        if (Test-OctoProcessIsSame -ProcessId $process.ProcessId -CreationUtc $process.CreationUtc) {
-            Write-Warning "Could not end $( $process.Name ) (id $( $process.ProcessId )), started by the host of job $JobName."
+        if (-not (Stop-OctoListedProcessOnce -JobName $JobName -ProcessId $process.ProcessId -StartTimeUtc $process.CreationUtc -Name $process.Name)) {
             $allEnded = $false
-        }
-        else {
-            Write-Host "Ended $( $process.Name ) (id $( $process.ProcessId )), started by the host of job $JobName" -ForegroundColor Yellow
         }
     }
     return $allEnded
@@ -1142,13 +1193,15 @@ is reported by name, its host is left alone and the job counts as not stopped. A
 is reported by name and the job's host process is ended; on Linux and macOS the processes below the host are listed
 first, while it still runs. A host that still runs after that is reported and left alone. Then the clean-up runs for
 the jobs skipped above, the jobs whose host the stop ended or found ended, and the jobs that failed because their
-host was lost (Test-OctoJobFailedByHostLoss): on Windows the processes the host started are ended
-(Stop-OctoOrphanedServiceProcess); on Linux and macOS the listed processes are ended, and for the other jobs, whose
-processes lost the link to their dead parent, a warning names the job. A job that failed by its script, completed or
-stopped gets no clean-up. Waits at most -WaitTimeoutSeconds for the jobs whose stop call returned; it never waits for
-a job with a gone host. Finally releases the host identities of all -Jobs (Remove-OctoJobHostIdentity).
-Returns $true when every job was dealt with: stopped, or its host gone and the processes it started ended; $false
-when any job's services may still be running (the warnings above say which).
+host was lost (Test-OctoJobFailedByHostLoss): on Windows the processes the host started that are still linked to it
+through running parents are ended (Stop-OctoOrphanedServiceProcess); on Linux and macOS the listed processes are
+ended, and for the other jobs, whose processes lost the link to their dead parent, a warning names the job. A job
+that failed by its script, completed or stopped gets no clean-up. Waits at most -WaitTimeoutSeconds for the jobs whose
+stop call returned; it never waits for a job with a gone host. A job whose stop call returned but that is not in a
+final state (Completed, Failed, Stopped) after the wait is reported by name and counts as not stopped. Finally
+releases the host identities of all -Jobs (Remove-OctoJobHostIdentity).
+Returns $true when every job was dealt with: stopped, or its host gone and the processes the clean-up found ended;
+$false when any job's services may still be running (the warnings above say which).
 #>
 function Stop-OctoServiceJob {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Internal helper of Start-Octo, which has no -WhatIf either')]
@@ -1223,6 +1276,13 @@ function Stop-OctoServiceJob {
     }
     if ($stopped.Count -gt 0) {
         Wait-Job -Job $stopped -Timeout $WaitTimeoutSeconds | Out-Null
+        foreach ($job in $stopped) {
+            # Its stop call returned, but a job that is not in a final state by now is not known to be stopped.
+            if ($job.State -notin 'Completed', 'Failed', 'Stopped') {
+                Write-Warning "Job $( $job.Name ) did not reach a final state within $WaitTimeoutSeconds s after its stop call returned (state $( $job.State )); its services may still be running."
+                $allDealtWith = $false
+            }
+        }
     }
     foreach ($job in $Jobs) { Remove-OctoJobHostIdentity -Job $job }
     return $allDealtWith
