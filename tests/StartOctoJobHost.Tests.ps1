@@ -39,6 +39,12 @@ function Add-StandInOwned([string]$OwnedPath, [int]$Id) {
     $started = if ($p) { $p.StartTime }
     if ($started) { Add-Content -Path $OwnedPath -Value "$Id $($started.ToUniversalTime().Ticks)" }
 }
+# Records a job host by the identity Start-Octo validated (its id with the start time Start-Octo read), without a
+# second look at the process by id: by then the id could belong to another process, whose start time would be
+# recorded and later matched by the teardown. An identity without a start time has no process to record.
+function Add-StandInOwnedIdentity([string]$OwnedPath, [psobject]$Identity) {
+    if ($Identity.StartTimeUtc) { Add-Content -Path $OwnedPath -Value "$($Identity.ProcessId) $($Identity.StartTimeUtc.Ticks)" }
+}
 function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [string]$WorkDir, [System.Collections.IList]$Started, [string]$OwnedPath) {
     $log = Join-Path $WorkDir "$Name.log"
     $arguments = @($WorkDir, $log, 'Development', '-NoProfile', '-File', $ListenerPath)
@@ -49,7 +55,7 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt 60) {
         $jobHost = Get-OctoJobHost -Job $job
-        if ($jobHost -and -not $hostRecorded) { Add-StandInOwned $OwnedPath $jobHost.ProcessId; $hostRecorded = $true }
+        if ($jobHost -and -not $hostRecorded) { Add-StandInOwnedIdentity $OwnedPath $jobHost; $hostRecorded = $true }
         $line = if (Test-Path $log) { @(Get-Content $log) -match '^listening ' | Select-Object -First 1 }
         if ($line -and -not $standInRecorded) { Add-StandInOwned $OwnedPath ([int]"$line".Split(' ')[1]); $standInRecorded = $true }
         if ($jobHost -and $line) {
@@ -128,9 +134,9 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
         }
     }
 
-    # Job types whose StopJob() blocks until released (by a test, after a time a test sets, at most 20 s) or throws,
-    # whose job reaches Stopped only some time after StopJob() returned, and whose state a test sets; a disposable
-    # that records its Dispose().
+    # Job types whose StopJob() blocks until released (by a test, or a time a test sets after its start, at most
+    # 20 s) or throws, whose job reaches Stopped only some time after StopJob() returned, and whose state a test
+    # sets; a disposable that records its Dispose().
     if (-not ('OctoTestDisposable' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -140,9 +146,16 @@ public class OctoTestBlockingStopJob : Job
 {
     public readonly ManualResetEventSlim Release = new ManualResetEventSlim(false);
     private Timer _releaseTimer;
+    private int _releaseAfterMilliseconds = -1;
     public OctoTestBlockingStopJob(string name) : base("Start-Sleep 300", name) { SetJobState(JobState.Running); }
-    public void ReleaseAfter(int milliseconds) { _releaseTimer = new Timer(_ => Release.Set(), null, milliseconds, Timeout.Infinite); }
-    public override void StopJob() { Release.Wait(TimeSpan.FromSeconds(20)); SetJobState(JobState.Stopped); }
+    // The time counts from the start of StopJob(): a stall before the stop call cannot move the release into its limit.
+    public void ReleaseAfter(int milliseconds) { _releaseAfterMilliseconds = milliseconds; }
+    public override void StopJob()
+    {
+        if (_releaseAfterMilliseconds >= 0) { _releaseTimer = new Timer(_ => Release.Set(), null, _releaseAfterMilliseconds, Timeout.Infinite); }
+        Release.Wait(TimeSpan.FromSeconds(20));
+        SetJobState(JobState.Stopped);
+    }
     public override bool HasMoreData { get { return false; } }
     public override string Location { get { return "test"; } }
     public override string StatusMessage { get { return ""; } }
@@ -211,6 +224,12 @@ public class OctoTestDisposable : IDisposable
         # record.
         $started = if ($process) { $process.StartTime }
         if ($started) { Add-Content -Path $OwnedPath -Value "$ProcessId $($started.ToUniversalTime().Ticks)" }
+    }
+
+    # Records a job host by the identity Start-Octo validated, without a second look at the process by id (as
+    # Add-StandInOwnedIdentity of the stand-in script does).
+    function script:Add-RecordedIdentity([string]$OwnedPath, [psobject]$Identity) {
+        if ($Identity.StartTimeUtc) { Add-Content -Path $OwnedPath -Value "$($Identity.ProcessId) $($Identity.StartTimeUtc.Ticks)" }
     }
 }
 
@@ -351,7 +370,7 @@ while ($true) { Start-Sleep -Seconds 1 }
                 if (-not $script:ShapeHosts[$key]) {
                     $script:ShapeHosts[$key] = InModuleScope Start-Octo -Parameters @{ job = $script:ShapeJobs[$key] } { param($job) Get-OctoJobHost -Job $job }
                     # Recorded as soon as known, for the teardown.
-                    if ($script:ShapeHosts[$key]) { Add-RecordedProcess $script:ShapeOwned $script:ShapeHosts[$key].ProcessId }
+                    if ($script:ShapeHosts[$key]) { Add-RecordedIdentity $script:ShapeOwned $script:ShapeHosts[$key] }
                 }
             }
             if (-not $servicePidRecorded) {
@@ -703,10 +722,9 @@ Describe 'A stop that does not return within the limit' {
                 foreach ($job in $stuck, $healthy) {
                     $jobHost = Get-OctoJobHost -Job $job
                     if ($jobHost -and $recorded.Add($job.InstanceId)) {
-                        $p = Get-Process -Id $jobHost.ProcessId -ErrorAction SilentlyContinue
-                        # A process that ended since Get-Process found it has no start time any more.
-                        $hostStarted = if ($p) { $p.StartTime }
-                        if ($hostStarted) { Add-Content -Path $owned -Value "$($jobHost.ProcessId) $($hostStarted.ToUniversalTime().Ticks)" }
+                        # Recorded by the identity Start-Octo validated, without a second look at the process by id;
+                        # an identity without a start time has no process to record.
+                        if ($jobHost.StartTimeUtc) { Add-Content -Path $owned -Value "$($jobHost.ProcessId) $($jobHost.StartTimeUtc.Ticks)" }
                     }
                 }
                 if ($recorded.Count -lt 2) { Start-Sleep -Milliseconds 100 }
