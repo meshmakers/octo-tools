@@ -35,7 +35,7 @@ while ($true) { Start-Sleep -Seconds 1 }
     Set-Content -Path $script:StandInPath -Value @'
 function Add-StandInOwned([string]$OwnedPath, [int]$Id) {
     $p = Get-Process -Id $Id -ErrorAction SilentlyContinue
-    # A process that ended since Get-Process found it has no start time any more and needs no record.
+    # A process without a readable start time (in practice one that ended since Get-Process found it) needs no record.
     $started = if ($p) { $p.StartTime }
     if ($started) { Add-Content -Path $OwnedPath -Value "$Id $($started.ToUniversalTime().Ticks)" }
 }
@@ -66,23 +66,31 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
     # for each (with its handle on Windows). Stop first: ending a host before its job would leave a job with a dead
     # host that blocks Remove-Job. The stop has a limit of its own, independent of the module under test: a StopJob()
     # that does not return (a host that died, a stop that blocks) would otherwise hold up the teardown before the
-    # caller ends the recorded processes. A job that was not stopped is not removed, because Remove-Job -Force
-    # would block as well; it stays in this process, which then needs about 60 s longer to exit (see the header).
+    # caller ends the recorded processes. Only a job in a final state needs no stop: every other state (Running,
+    # Stopping, ...) gets the limited stop, because Remove-Job -Force blocks on a job that is still stopping. A stop
+    # call that returned is no proof either: StopJob() of a real job returns at once while an earlier stop call of that
+    # job is still in flight, so only a final state after the call counts as stopped; the job gets up to 5 s after
+    # the call to reach it. A job that was not stopped is not removed; it stays in this process, which then needs
+    # about 60 s longer to exit (see the header).
     function script:Remove-TestJob([object[]]$Jobs) {
         foreach ($job in $Jobs) {
             if ($null -eq $job) { continue }
-            $stopped = $job.State -ne 'Running'
+            $stopped = $job.State -in 'Completed', 'Failed', 'Stopped'
             if (-not $stopped) {
                 # The delegate is built with .NET: PowerShell's own conversion fails for a job in an untyped variable.
                 try {
                     $task = [System.Threading.Tasks.Task]::Factory.StartNew([Delegate]::CreateDelegate([Action], $job, 'StopJob'), [System.Threading.Tasks.TaskCreationOptions]::LongRunning)
                     $stopped = $task.Wait([TimeSpan]::FromSeconds(15))
+                    if ($stopped) {
+                        $null = Wait-Job -Job $job -Timeout 5
+                        $stopped = $job.State -in 'Completed', 'Failed', 'Stopped'
+                    }
                 }
                 catch { $stopped = $false }
             }
             InModuleScope Start-Octo -Parameters @{ job = $job } { param($job) Remove-OctoJobHostIdentity -Job $job }
             if ($stopped) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
-            else { Write-Warning "Test job $( $job.Name ) was not stopped (its stop call did not return within 15 s or failed); it is left in this process and its recorded processes are ended by the caller." }
+            else { Write-Warning "Test job $( $job.Name ) was not stopped (its stop call did not return within 15 s, failed, or left the job in state $( $job.State )); it is left in this process, and its processes are ended only where the caller recorded them." }
         }
     }
 
@@ -111,7 +119,8 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
         foreach ($line in Get-Content $OwnedPath) {
             $id, $ticks = $line.Split(' ')
             $process = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
-            # A process that ended since Get-Process found it has no start time any more: it is not ended.
+            # A process without a readable start time (in practice one that ended since Get-Process found it) is not
+            # ended.
             $started = if ($process) { $process.StartTime }
             if ($started -and [math]::Abs($started.ToUniversalTime().Ticks - [long]$ticks) -le 2 * [TimeSpan]::TicksPerSecond) {
                 Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
@@ -119,8 +128,9 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
         }
     }
 
-    # Job types whose StopJob() blocks until released (at most 20 s) or throws, and whose state a test sets; a
-    # disposable that records its Dispose().
+    # Job types whose StopJob() blocks until released (by a test, after a time a test sets, at most 20 s) or throws,
+    # whose job reaches Stopped only some time after StopJob() returned, and whose state a test sets; a disposable
+    # that records its Dispose().
     if (-not ('OctoTestDisposable' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -129,7 +139,9 @@ using System.Threading;
 public class OctoTestBlockingStopJob : Job
 {
     public readonly ManualResetEventSlim Release = new ManualResetEventSlim(false);
+    private Timer _releaseTimer;
     public OctoTestBlockingStopJob(string name) : base("Start-Sleep 300", name) { SetJobState(JobState.Running); }
+    public void ReleaseAfter(int milliseconds) { _releaseTimer = new Timer(_ => Release.Set(), null, milliseconds, Timeout.Infinite); }
     public override void StopJob() { Release.Wait(TimeSpan.FromSeconds(20)); SetJobState(JobState.Stopped); }
     public override bool HasMoreData { get { return false; } }
     public override string Location { get { return "test"; } }
@@ -146,8 +158,10 @@ public class OctoTestThrowingStopJob : Job
 public class OctoTestLateStopJob : Job
 {
     private Timer _timer;
-    public OctoTestLateStopJob(string name) : base("Start-Sleep 300", name) { SetJobState(JobState.Running); }
-    public override void StopJob() { _timer = new Timer(_ => SetJobState(JobState.Stopped), null, 20000, Timeout.Infinite); }
+    private readonly int _delayMilliseconds;
+    public OctoTestLateStopJob(string name) : this(name, 20000) { }
+    public OctoTestLateStopJob(string name, int delayMilliseconds) : base("Start-Sleep 300", name) { _delayMilliseconds = delayMilliseconds; SetJobState(JobState.Running); }
+    public override void StopJob() { _timer = new Timer(_ => SetJobState(JobState.Stopped), null, _delayMilliseconds, Timeout.Infinite); }
     public override bool HasMoreData { get { return false; } }
     public override string Location { get { return "test"; } }
     public override string StatusMessage { get { return ""; } }
@@ -193,7 +207,8 @@ public class OctoTestDisposable : IDisposable
 
     function script:Add-RecordedProcess([string]$OwnedPath, [int]$ProcessId) {
         $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-        # A process that ended since Get-Process found it has no start time any more and needs no record.
+        # A process without a readable start time (in practice one that ended since Get-Process found it) needs no
+        # record.
         $started = if ($process) { $process.StartTime }
         if ($started) { Add-Content -Path $OwnedPath -Value "$ProcessId $($started.ToUniversalTime().Ticks)" }
     }
@@ -251,6 +266,25 @@ Describe 'Start-Octo starts every service job through Start-OctoServiceJob' {
     It 'refuses a script block with a using statement' {
         { InModuleScope Start-Octo { Start-OctoServiceJob -Name 'Using' -ScriptBlock ([scriptblock]::Create("using namespace System.Text`n'x'")) } } |
             Should -Throw '*without using statements*'
+    }
+
+    It 'refuses a script block with a begin, process, dynamicparam or named end block' {
+        $message = 'Start-OctoServiceJob takes a script block without begin, process, dynamicparam or named end blocks.'
+        { InModuleScope Start-Octo { Start-OctoServiceJob -Name 'Begin' -ScriptBlock { begin { 'x' } } } } | Should -Throw $message
+        { InModuleScope Start-Octo { Start-OctoServiceJob -Name 'Process' -ScriptBlock { process { 'x' } } } } | Should -Throw $message
+        { InModuleScope Start-Octo { Start-OctoServiceJob -Name 'DynamicParam' -ScriptBlock { dynamicparam { } } } } | Should -Throw $message
+        { InModuleScope Start-Octo { Start-OctoServiceJob -Name 'NamedEnd' -ScriptBlock { end { 'x' } } } } | Should -Throw $message
+        # None of them was started.
+        @(Get-Job -Name 'Begin', 'Process', 'DynamicParam', 'NamedEnd' -ErrorAction SilentlyContinue).Count | Should -Be 0
+    }
+
+    It 'refuses the script block of a function' {
+        # The script block of a function holds the definition of the function: as a job it would only define it.
+        function ServiceBody { Start-Sleep -Seconds 300 }
+        $body = ${function:ServiceBody}
+        { InModuleScope Start-Octo -Parameters @{ body = $body } { param($body) Start-OctoServiceJob -Name 'FunctionBody' -ScriptBlock $body } } |
+            Should -Throw 'Start-OctoServiceJob takes a script block, not the body of a function.'
+        @(Get-Job -Name 'FunctionBody' -ErrorAction SilentlyContinue).Count | Should -Be 0
     }
 
     It 'keeps the text of a script block created from text that starts with { and ends with }' {
@@ -708,6 +742,9 @@ Describe 'A stop that does not return within the limit' {
         $output | Should -Contain 'Stopping job SeamHealthy'
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly -ParameterFilter ([scriptblock]::Create("`$Id -eq $hostId -and `$Force"))
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly
+        # After the end it waits for the host to be gone before it reads the host again.
+        Should -Invoke -ModuleName Start-Octo Wait-Process -Times 1 -Exactly -ParameterFilter ([scriptblock]::Create("`$Id -eq $hostId"))
+        Should -Invoke -ModuleName Start-Octo Wait-Process -Times 1 -Exactly
         $script:Seam.Healthy.State | Should -Be 'Stopped'
         # A host that still runs gets no clean-up (it would read as "another process runs under the id").
         Should -Invoke -ModuleName Start-Octo Stop-OctoOrphanedServiceProcess -Times 0 -Exactly
@@ -734,7 +771,7 @@ Describe 'A stop that does not return within the limit' {
         @($output | Where-Object { $_ -like '*ending its host process*' }) | Should -BeNullOrEmpty
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly
         if ($IsWindows) {
-            Should -Invoke -ModuleName Start-Octo Stop-OctoOrphanedServiceProcess -Times 1 -Exactly -ParameterFilter { $JobName -eq 'SeamStuck' }
+            Should -Invoke -ModuleName Start-Octo Stop-OctoOrphanedServiceProcess -Times 1 -Exactly -ParameterFilter ([scriptblock]::Create("`$JobName -eq 'SeamStuck' -and `$JobHost.ProcessId -eq $hostId"))
             $output[-1] | Should -Be 'True'
         }
         else {
@@ -753,8 +790,10 @@ Describe 'A stop that does not return within the limit' {
         $script:LateKnownEnded = $false
         Mock -ModuleName Start-Octo Get-OctoJobHostState { if ($script:LateKnownEnded) { 'Gone' } else { 'Alive' } }
         Mock -ModuleName Start-Octo Invoke-OctoJobStop { 'TimedOut' }
-        Mock -ModuleName Start-Octo Stop-Process { $script:LateKnownEnded = $true }
-        Mock -ModuleName Start-Octo Wait-Process { }
+        # The host is gone only once the wait after its end returned: a read of the host before that wait would
+        # still find it running.
+        Mock -ModuleName Start-Octo Stop-Process { }
+        Mock -ModuleName Start-Octo Wait-Process { $script:LateKnownEnded = $true }
         Mock -ModuleName Start-Octo Get-OctoProcessTree {
             $listing = [pscustomobject]@{ Processes = [System.Collections.Generic.List[object]]::new() }
             $listing.Processes.Add([pscustomobject]@{ ProcessId = 900401; ParentProcessId = 900400; Name = 'listed'; StartTimeUtc = [datetime]::UtcNow })
@@ -765,9 +804,13 @@ Describe 'A stop that does not return within the limit' {
         $output = InModuleScope Start-Octo -Parameters @{ job = $job } { param($job) Stop-OctoServiceJob -Jobs @($job) -StopTimeoutSeconds 1 -WaitTimeoutSeconds 1 *>&1 | ForEach-Object { "$_" } }
         $output | Should -Contain 'Job LateKnown did not stop within 1 s; ending its host process (id 900400).'
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly -ParameterFilter { $Id -eq 900400 }
+        # After the end it waits for the host to be gone before it reads the host again.
+        Should -Invoke -ModuleName Start-Octo Wait-Process -Times 1 -Exactly -ParameterFilter { $Id -eq 900400 }
+        @($output | Where-Object { $_ -like '*could not be ended*' }) | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName Start-Octo Wait-Process -Times 1 -Exactly
         $snapshotLine = 'The processes listed below the host of job LateKnown while it ran were ended; a process that was not in the listing is not known to Start-Octo and may still be running.'
         if ($IsWindows) {
-            Should -Invoke -ModuleName Start-Octo Stop-OctoOrphanedServiceProcess -Times 1 -Exactly -ParameterFilter { $JobName -eq 'LateKnown' }
+            Should -Invoke -ModuleName Start-Octo Stop-OctoOrphanedServiceProcess -Times 1 -Exactly -ParameterFilter { $JobName -eq 'LateKnown' -and $JobHost.ProcessId -eq 900400 }
             $output | Should -Not -Contain $snapshotLine
         }
         else {
@@ -797,6 +840,30 @@ Describe 'A stop that does not return within the limit' {
         $output = InModuleScope Start-Octo -Parameters @{ job = $job } { param($job) Stop-OctoServiceJob -Jobs @($job) -StopTimeoutSeconds 1 -WaitTimeoutSeconds 1 *>&1 | ForEach-Object { "$_" } }
         Should -Invoke -ModuleName Start-Octo Stop-OctoListedProcess -Times 1 -Exactly -ParameterFilter { $JobName -eq 'ListedNotEnded' -and @($Processes).Count -eq 1 -and $Processes[0].ProcessId -eq 900421 }
         @($output | Where-Object { $_ -like 'The processes listed below the host*' }) | Should -BeNullOrEmpty
+        $output[-1] | Should -Be 'False'
+    }
+
+    It 'says that nothing was listed when the listing below a host it ended is empty (Linux and macOS)' -Skip:$IsWindows {
+        $job = [OctoTestStateJob]::new('EmptyListing')
+        Mock -ModuleName Start-Octo Get-OctoJobHost { [pscustomobject]@{ ProcessId = 900450; StartTimeUtc = [datetime]::UtcNow; Process = $null } }
+        $script:EmptyListingHostEnded = $false
+        Mock -ModuleName Start-Octo Get-OctoJobHostState { if ($script:EmptyListingHostEnded) { 'Gone' } else { 'Alive' } }
+        Mock -ModuleName Start-Octo Invoke-OctoJobStop { 'TimedOut' }
+        Mock -ModuleName Start-Octo Stop-Process { $script:EmptyListingHostEnded = $true }
+        Mock -ModuleName Start-Octo Wait-Process { }
+        # The host ran, and nothing was listed below it.
+        Mock -ModuleName Start-Octo Get-OctoProcessTree { [pscustomobject]@{ Processes = [System.Collections.Generic.List[object]]::new() } }
+        Mock -ModuleName Start-Octo Stop-OctoListedProcess { $true }
+        $output = InModuleScope Start-Octo -Parameters @{ job = $job } { param($job) Stop-OctoServiceJob -Jobs @($job) -StopTimeoutSeconds 1 -WaitTimeoutSeconds 1 *>&1 | ForEach-Object { "$_" } }
+        Should -Invoke -ModuleName Start-Octo Get-OctoProcessTree -Times 1 -Exactly
+        Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly -ParameterFilter { $Id -eq 900450 }
+        $output | Should -Contain 'No process was listed below the host of job EmptyListing while it ran; a process that was not in the listing is not known to Start-Octo and may still be running.'
+        # Neither the line of a host that ended without a listing, nor a line that says nothing is left or that
+        # listed processes were ended.
+        @($output | Where-Object { $_ -like '*ended without its job*' }) | Should -BeNullOrEmpty
+        @($output | Where-Object { $_ -like '*is left*' }) | Should -BeNullOrEmpty
+        @($output | Where-Object { $_ -like 'The processes listed below the host*' }) | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName Start-Octo Stop-OctoListedProcess -Times 0 -Exactly
         $output[-1] | Should -Be 'False'
     }
 
@@ -944,6 +1011,24 @@ Describe 'Stop calls that fail and jobs that failed by themselves' {
         $unknown | Should -Be @('Stopping job LateHost', 'Job LateHost failed without an error of its script, and its host process is not known; its services may still be running.', 'False')
     }
 
+    It 'warns and counts a Failed job as not dealt with when its host process still runs, and ends nothing' {
+        $job = [OctoTestStateJob]::new('AliveLostHost')
+        $job.SetState('Failed')
+        Mock -ModuleName Start-Octo Get-OctoJobHost { [pscustomobject]@{ ProcessId = 900220; StartTimeUtc = [datetime]::UtcNow; Process = $null } }
+        Mock -ModuleName Start-Octo Invoke-OctoJobStop { 'Stopped' }
+        Mock -ModuleName Start-Octo Test-OctoJobFailedWithoutScriptError { $true }
+        Mock -ModuleName Start-Octo Get-OctoJobHostState { 'Alive' }
+        Mock -ModuleName Start-Octo Stop-Process { }
+        Mock -ModuleName Start-Octo Stop-OctoOrphanedServiceProcess { $true }
+        Mock -ModuleName Start-Octo Stop-OctoListedProcess { $true }
+        $output = InModuleScope Start-Octo -Parameters @{ job = $job } { param($job) Stop-OctoServiceJob -Jobs @($job) -StopTimeoutSeconds 1 -WaitTimeoutSeconds 1 *>&1 | ForEach-Object { "$_" } }
+        $output | Should -Be @('Stopping job AliveLostHost', 'Job AliveLostHost failed without an error of its script while its host process (id 900220) still runs; its services may still be running.', 'False')
+        # Reported only: the host is not ended and nothing below it is looked for.
+        Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly
+        Should -Invoke -ModuleName Start-Octo Stop-OctoOrphanedServiceProcess -Times 0 -Exactly
+        Should -Invoke -ModuleName Start-Octo Stop-OctoListedProcess -Times 0 -Exactly
+    }
+
     It 'warns and counts a Failed job as not dealt with when a process runs under its host''s id but its start time cannot be read' {
         $job = [OctoTestStateJob]::new('UnreadableLostHost')
         $job.SetState('Failed')
@@ -1012,8 +1097,12 @@ Describe 'The Linux and macOS listing below a host that is ended at the stop lim
             , @(910006, 910003, 'early', 0.5)
             , @(910005, 910099, 'unrelated', 3)
         )
+        # Each row is read with the parent that runs under its parent id: the host, or the row with that id.
+        $startOf = @{ 910001 = $hostStart }
+        foreach ($row in $rows) { $startOf[$row[0]] = $hostStart.AddMinutes($row[3]) }
         $all = foreach ($row in $rows) {
-            [pscustomobject]@{ Id = $row[0]; ProcessName = $row[2]; StartTime = $hostStart.AddMinutes($row[3]).ToLocalTime(); Parent = [pscustomobject]@{ Id = $row[1] } }
+            $parentStart = if ($startOf.ContainsKey($row[1])) { $startOf[$row[1]] } else { $hostStart.AddMinutes(-60) }
+            [pscustomobject]@{ Id = $row[0]; ProcessName = $row[2]; StartTime = $hostStart.AddMinutes($row[3]).ToLocalTime(); Parent = [pscustomobject]@{ Id = $row[1]; StartTime = $parentStart.ToLocalTime() } }
         }
         Mock -ModuleName Start-Octo Get-Process { $all }.GetNewClosure()
         $tree = InModuleScope Start-Octo -Parameters @{ start = $hostStart } { param($start) Get-OctoProcessTree -ProcessId 910001 -StartTimeUtc $start }
@@ -1022,13 +1111,15 @@ Describe 'The Linux and macOS listing below a host that is ended at the stop lim
 
     It 'leaves out a process without a readable parent or start time, also below the host' {
         $hostStart = [datetime]::UtcNow.AddMinutes(-30)
-        $hostParent = [pscustomobject]@{ Id = 910001 }
+        $hostParent = [pscustomobject]@{ Id = 910001; StartTime = $hostStart.ToLocalTime() }
         $newer = $hostStart.AddMinutes(1).ToLocalTime()
         # A getter that throws reads as empty in PowerShell, for a property of a real process as for these rows.
         $parentThrows = [pscustomobject]@{ Id = 910031; ProcessName = 'parentThrows'; StartTime = $newer }
         $parentThrows | Add-Member -MemberType ScriptProperty -Name Parent -Value { throw 'the parent cannot be read' }
         $startThrows = [pscustomobject]@{ Id = 910020; ProcessName = 'startThrows'; Parent = $hostParent }
         $startThrows | Add-Member -MemberType ScriptProperty -Name StartTime -Value { throw 'the start time cannot be read' }
+        $parentWithoutStart = [pscustomobject]@{ Id = 910001 }
+        $parentWithoutStart | Add-Member -MemberType ScriptProperty -Name StartTime -Value { throw 'the start time of the parent cannot be read' }
         $all = @(
             # A child of the host with a parent and a start time: listed.
             [pscustomobject]@{ Id = 910003; ProcessName = 'child'; StartTime = $newer; Parent = $hostParent }
@@ -1037,6 +1128,8 @@ Describe 'The Linux and macOS listing below a host that is ended at the stop lim
             $parentThrows
             # Below the host, but its start time cannot be read.
             $startThrows
+            # Below the host's id, but the start time of the parent it was read with cannot be read.
+            [pscustomobject]@{ Id = 910021; ProcessName = 'parentStartThrows'; StartTime = $newer; Parent = $parentWithoutStart }
         )
         Mock -ModuleName Start-Octo Get-Process { $all }.GetNewClosure()
         # Every stream: the tree is the only thing the listing gives, no error and no warning.
@@ -1045,11 +1138,16 @@ Describe 'The Linux and macOS listing below a host that is ended at the stop lim
         $tree = $output[0]
         @($tree.Processes | ForEach-Object ProcessId) | Should -Be @(910003)
         @($tree.PSObject.Properties | ForEach-Object Name) | Should -Be @('Processes')
+        # A listed row holds the ids, the start times and the name, nothing else of the process (no command line).
+        @($tree.Processes[0].PSObject.Properties | ForEach-Object Name) | Should -Be @('ProcessId', 'ParentProcessId', 'ParentStartTimeUtc', 'Name', 'StartTimeUtc')
     }
 
-    It 'says that nothing is left and returns $true for an empty listing' {
-        $empty = InModuleScope Start-Octo { Stop-OctoListedProcess -JobName 'Stuck' -Processes @() *>&1 | ForEach-Object { "$_" } }
-        $empty | Should -Be @('No process linked to the host of job Stuck through running parents is left', 'True')
+    It 'ends and reports a listed process with an empty name like any other' {
+        $listed = @([pscustomobject]@{ ProcessId = 910003; Name = ''; StartTimeUtc = [datetime]::UtcNow.AddMinutes(-20) })
+        Use-RunningProcessMock -Rows $listed
+        $output = InModuleScope Start-Octo -Parameters @{ listed = $listed } { param($listed) Stop-OctoListedProcess -JobName 'Stuck' -Processes $listed *>&1 | ForEach-Object { "$_" } }
+        $output | Should -Be @('Ended  (id 910003), started by the host of job Stuck', 'True')
+        Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly -ParameterFilter { $Id -contains 910003 }
     }
 
     It 'does not end a listed process whose id now belongs to a process with another start time' {
@@ -1080,8 +1178,26 @@ Describe 'The Linux and macOS listing below a host that is ended at the stop lim
         $hostStart = [datetime]::UtcNow.AddMinutes(-30)
         # Host 910001 -> intermediate 910010 (ended, so not in the list) -> 910011, whose parent id is the missing intermediate.
         $all = @(
-            [pscustomobject]@{ Id = 910003; ProcessName = 'child'; StartTime = $hostStart.AddMinutes(1).ToLocalTime(); Parent = [pscustomobject]@{ Id = 910001 } }
-            [pscustomobject]@{ Id = 910011; ProcessName = 'orphan'; StartTime = $hostStart.AddMinutes(3).ToLocalTime(); Parent = [pscustomobject]@{ Id = 910010 } }
+            [pscustomobject]@{ Id = 910003; ProcessName = 'child'; StartTime = $hostStart.AddMinutes(1).ToLocalTime(); Parent = [pscustomobject]@{ Id = 910001; StartTime = $hostStart.ToLocalTime() } }
+            [pscustomobject]@{ Id = 910011; ProcessName = 'orphan'; StartTime = $hostStart.AddMinutes(3).ToLocalTime(); Parent = [pscustomobject]@{ Id = 910010; StartTime = $hostStart.AddMinutes(2).ToLocalTime() } }
+        )
+        Mock -ModuleName Start-Octo Get-Process { $all }.GetNewClosure()
+        $tree = InModuleScope Start-Octo -Parameters @{ start = $hostStart } { param($start) Get-OctoProcessTree -ProcessId 910001 -StartTimeUtc $start }
+        @($tree.Processes | ForEach-Object ProcessId) | Should -Be @(910003)
+    }
+
+    It 'does not list a process whose parent id belongs to a process with another start time' {
+        $hostStart = [datetime]::UtcNow.AddMinutes(-30)
+        # The processes are not read at one moment: by the time a row is read, the id of the host or of a listed
+        # child may belong to another process, and that process's children carry the same parent id.
+        $all = @(
+            [pscustomobject]@{ Id = 910003; ProcessName = 'child'; StartTime = $hostStart.AddMinutes(1).ToLocalTime(); Parent = [pscustomobject]@{ Id = 910001; StartTime = $hostStart.ToLocalTime() } }
+            # Read with a parent under the host's id that started after the host.
+            [pscustomobject]@{ Id = 910007; ProcessName = 'belowOtherHost'; StartTime = $hostStart.AddMinutes(3).ToLocalTime(); Parent = [pscustomobject]@{ Id = 910001; StartTime = $hostStart.AddMinutes(2).ToLocalTime() } }
+            # Read with a parent under the host's id whose start time is 5 ms off the host's.
+            [pscustomobject]@{ Id = 910009; ProcessName = 'belowNearHost'; StartTime = $hostStart.AddMinutes(4).ToLocalTime(); Parent = [pscustomobject]@{ Id = 910001; StartTime = $hostStart.AddMilliseconds(5).ToLocalTime() } }
+            # Read with a parent under the listed child's id that started after the child.
+            [pscustomobject]@{ Id = 910008; ProcessName = 'belowOtherChild'; StartTime = $hostStart.AddMinutes(6).ToLocalTime(); Parent = [pscustomobject]@{ Id = 910003; StartTime = $hostStart.AddMinutes(5).ToLocalTime() } }
         )
         Mock -ModuleName Start-Octo Get-Process { $all }.GetNewClosure()
         $tree = InModuleScope Start-Octo -Parameters @{ start = $hostStart } { param($start) Get-OctoProcessTree -ProcessId 910001 -StartTimeUtc $start }
@@ -1089,8 +1205,10 @@ Describe 'The Linux and macOS listing below a host that is ended at the stop lim
     }
 }
 
-Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) {
+Describe 'The Windows clean-up below a host that ended' {
     BeforeAll {
+        # The walk reads the process list through Get-OctoWindowsProcessRow, which these tests mock, so they run on
+        # every OS; the call of Get-CimInstance behind it has its own Describe below, on Windows only.
         # Host started 30 min ago (UTC); CIM reports CreationDate in local time, as Win32_Process does.
         $script:HostStartUtc = [datetime]::SpecifyKind([datetime]::UtcNow.AddMinutes(-30), [System.DateTimeKind]::Utc)
         $script:HostId = 900001
@@ -1108,7 +1226,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
     It 'ends a newer child and its grandchild, and skips a child older than the host or than its own parent' {
         $rows = $script:CimRows
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         Use-RunningProcessMock -Rows $rows
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
             param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
@@ -1125,7 +1243,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
         # of UTC after it (must be ended). Compared without the conversion, each lands on the other side.
         $offset = [TimeZoneInfo]::Local.GetUtcOffset([datetime]::Now)
         $rows = @(New-CimRow 900007 $script:HostId 'zone.exe' (- $offset.TotalMinutes / 2))
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         Use-RunningProcessMock -Rows $rows
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
             param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
@@ -1140,7 +1258,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
     It 'does not end a listed process whose id now belongs to a process with another start time' {
         $rows = @($script:CimRows | Where-Object Name -in 'child.exe', 'grandchild.exe')
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         Use-RunningProcessMock -Rows $rows -Reused 900004
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
             param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
@@ -1151,7 +1269,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
     It 'reports "could not end" only for the same process, not for a new process that took the id' {
         $rows = @($script:CimRows | Where-Object Name -eq 'child.exe')
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         # Ended, then the id goes to a new process at once: the check after the stop sees another start time.
         $calls = [System.Collections.Generic.List[int]]::new()
         $creationUtc = $rows[0].CreationDate.ToUniversalTime()
@@ -1167,26 +1285,27 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
     }
 
     It 'ends nothing and warns when another process runs under the host''s id' {
-        Mock -ModuleName Start-Octo Get-CimInstance { }
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { }
         Mock -ModuleName Start-Octo Get-Process { [pscustomobject]@{ Id = 900001 } } -ParameterFilter { $Id -contains 900001 }
         Mock -ModuleName Start-Octo Stop-Process { }
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
             param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
         }
         $output | Should -Be @('Another process runs under the id 900001 of the host of job Gone by now; not looking for processes the host started.', 'False')
-        Should -Invoke -ModuleName Start-Octo Get-CimInstance -Times 0 -Exactly
+        Should -Invoke -ModuleName Start-Octo Get-OctoWindowsProcessRow -Times 0 -Exactly
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly
     }
 
     It 'warns when the process list cannot be read, and says so when nothing is left below the host' {
         Mock -ModuleName Start-Octo Get-Process { }
         Mock -ModuleName Start-Octo Stop-Process { }
-        Mock -ModuleName Start-Octo Get-CimInstance { throw 'WMI is broken' }
+        # A list that cannot be read: Get-OctoWindowsProcessRow gives nothing.
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { }
         $jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc }
         $failed = InModuleScope Start-Octo -Parameters @{ jobHost = $jobHost } { param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" } }
         $failed | Should -Be @('The process list could not be read; the processes the host of job Gone started were not looked for and may still be running.', 'False')
         $unrelated = @($script:CimRows | Where-Object Name -eq 'unrelated.exe')
-        Mock -ModuleName Start-Octo Get-CimInstance { $unrelated }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $unrelated }.GetNewClosure()
         $none = InModuleScope Start-Octo -Parameters @{ jobHost = $jobHost } { param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" } }
         $none | Should -Be @('No process linked to the host of job Gone through running parents is left', 'True')
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly
@@ -1194,7 +1313,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
     It 'warns instead of reporting a process as ended when it still runs afterwards' {
         $rows = @($script:CimRows | Where-Object Name -eq 'child.exe')
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         Use-RunningProcessMock -Rows $rows -Survives 900003
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
             param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
@@ -1204,7 +1323,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
     It 'warns, ends nothing and counts the job as not dealt with when a listed process runs but its start time cannot be read' {
         $rows = @($script:CimRows | Where-Object Name -eq 'child.exe')
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         Mock -ModuleName Start-Octo Get-Process { }
         Mock -ModuleName Start-Octo Get-Process { [pscustomobject]@{ Id = 900003 } } -ParameterFilter { $Id -contains 900003 }   # it runs
         Mock -ModuleName Start-Octo Get-OctoProcessStartTimeUtc { }                                                             # unreadable
@@ -1219,7 +1338,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
     It 'warns instead of reporting a process as ended when its start time cannot be read after the end' {
         $rows = @($script:CimRows | Where-Object Name -eq 'child.exe')
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         # Readable before the end, unreadable in the check after it, while a process still runs under the id.
         $calls = [System.Collections.Generic.List[int]]::new()
         $creationUtc = $rows[0].CreationDate.ToUniversalTime()
@@ -1241,7 +1360,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
             New-CimRow 900003 $script:HostId 'child.exe' 1
             New-CimRow 900011 900010 'orphan.exe' 3
         )
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         Use-RunningProcessMock -Rows $rows
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
             param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
@@ -1261,7 +1380,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
             [pscustomobject]@{ ProcessId = 900030; ParentProcessId = $null; Name = 'noParent.exe'; CreationDate = $null }
             [pscustomobject]@{ ProcessId = 900031; ParentProcessId = 900099; Name = 'unrelated.exe'; CreationDate = $null }
         )
-        Mock -ModuleName Start-Octo Get-CimInstance { $rows }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $rows }.GetNewClosure()
         Use-RunningProcessMock -Rows $readable
         $jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc }
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = $jobHost } { param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" } }
@@ -1273,38 +1392,48 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly
         # Only an unreadable row below the host: no "nothing is left" line, still $false.
         $onlyHidden = @($rows | Where-Object Name -eq 'hidden.exe')
-        Mock -ModuleName Start-Octo Get-CimInstance { $onlyHidden }.GetNewClosure()
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { $onlyHidden }.GetNewClosure()
         $hidden = InModuleScope Start-Octo -Parameters @{ jobHost = $jobHost } { param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" } }
         $hidden | Should -Be @('hidden.exe (id 900020) was found below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.', 'False')
     }
 
     Context 'The second look at the process list after the found processes ended' {
         BeforeAll {
-            # The first call of Get-CimInstance gives the list the walk works on, every later call -Second; a script
-            # block as -Second runs instead (a list that cannot be read). Returns the list that counts the calls.
-            function script:Use-TwoProcessListMock([object[]]$First, [object]$Second) {
+            # The first read of the process list gives the list the walk works on, every later read -Second; a script
+            # block as -Second runs instead (a list that cannot be read gives nothing). Returns the list that counts
+            # the reads.
+            # -Running: the rows of the first list that run (default all of it; a row without a CreationDate cannot be
+            # among them); -Survives as in Use-RunningProcessMock.
+            function script:Use-TwoProcessListMock([object[]]$First, [object]$Second, [object[]]$Running = $First, [int[]]$Survives = @()) {
                 $calls = [System.Collections.Generic.List[int]]::new()
-                Mock -ModuleName Start-Octo Get-CimInstance {
+                Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow {
                     $calls.Add(1)
                     if ($calls.Count -eq 1) { return $First }
                     if ($Second -is [scriptblock]) { return & $Second }
                     $Second
                 }.GetNewClosure()
-                Use-RunningProcessMock -Rows $First
+                Use-RunningProcessMock -Rows $Running -Survives $Survives
                 , $calls
+            }
+            # Rows as a second read of the process list gives them: equal values in other objects.
+            function script:Copy-CimRow([object[]]$Rows) {
+                foreach ($row in $Rows) {
+                    $creation = if ($null -ne $row.CreationDate) { [datetime]::new($row.CreationDate.Ticks, $row.CreationDate.Kind) }
+                    [pscustomobject]@{ ProcessId = $row.ProcessId; ParentProcessId = $row.ParentProcessId; Name = $row.Name; CreationDate = $creation }
+                }
             }
             $script:EndedLines = @('Ended child.exe (id 900003), started by the host of job Gone', 'Ended grandchild.exe (id 900004), started by the host of job Gone')
         }
 
         It 'reports a process that a found process started after the list was taken, ends it not and returns $false' {
             # The ended processes are gone from the second list; what they started keeps the dead parent's id.
-            $second = @($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe') + @(New-CimRow 900050 900003 'late.exe' 4)
+            $second = @(Copy-CimRow ($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe')) + @(New-CimRow 900050 900003 'late.exe' 4)
             $calls = Use-TwoProcessListMock -First $script:CimRows -Second $second
             $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
                 param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
             }
             $output | Should -Be ($script:EndedLines + @(
-                    'late.exe (id 900050) was not in the process list when it was taken and runs below a process the host of job Gone had started; it was not ended and may still be running.'
+                    'late.exe (id 900050) was not in the process list when it was taken and may have been started by a process the host of job Gone had started; it was not ended and may still be running.'
                     'False'))
             Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly -ParameterFilter { $Id -contains 900003 }
             Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly -ParameterFilter { $Id -contains 900004 }
@@ -1314,11 +1443,13 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
         It 'returns $true when the second list shows nothing new below the found processes' {
             # The rows that are left without the ended processes (the unchanged 'early.exe' below the ended child
-            # among them), a new process elsewhere, and a new process that took the id of the ended grandchild below
-            # an unrelated parent.
-            $second = @($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe') + @(
+            # among them), a new process elsewhere, a new process that took the id of the ended grandchild below an
+            # unrelated parent, and a child that process started: its parent id is the id of a found process, but
+            # the process that runs there now is another one and is not older than its child.
+            $second = @(Copy-CimRow ($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe')) + @(
                 New-CimRow 900060 900099 'elsewhere.exe' 5
                 New-CimRow 900004 900099 'reuser.exe' 6
+                New-CimRow 900061 900004 'reuserChild.exe' 6.5
             )
             $calls = Use-TwoProcessListMock -First $script:CimRows -Second $second
             $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
@@ -1331,20 +1462,101 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
         It 'reports a process that took the id of a listed one below a found process' {
             # The first list had 'early.exe' under 900006 below the found child; now another process runs there.
-            $second = @($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe', 'early.exe') + @(New-CimRow 900006 900003 'other.exe' 7)
+            $second = @(Copy-CimRow ($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe', 'early.exe')) + @(New-CimRow 900006 900003 'other.exe' 7)
             $null = Use-TwoProcessListMock -First $script:CimRows -Second $second
             $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
                 param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
             }
             $output | Should -Be ($script:EndedLines + @(
-                    'other.exe (id 900006) was not in the process list when it was taken and runs below a process the host of job Gone had started; it was not ended and may still be running.'
+                    'other.exe (id 900006) was not in the process list when it was taken and may have been started by a process the host of job Gone had started; it was not ended and may still be running.'
                     'False'))
             Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly -ParameterFilter { $Id -contains 900006 }
             Should -Invoke -ModuleName Start-Octo Stop-Process -Times 2 -Exactly
         }
 
+        It 'reports a process a found process started before another process took its id' {
+            # The id of the ended child is held by a newer process in the second list. A row below that id that is
+            # older than the holder was started by the found child; a row that is not older is the holder's own.
+            $second = @(Copy-CimRow ($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe')) + @(
+                New-CimRow 900003 900099 'holder.exe' 5
+                New-CimRow 900052 900003 'before.exe' 4
+                New-CimRow 900053 900003 'after.exe' 6
+            )
+            $null = Use-TwoProcessListMock -First $script:CimRows -Second $second
+            $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
+                param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
+            }
+            $output | Should -Be ($script:EndedLines + @(
+                    'before.exe (id 900052) was not in the process list when it was taken and may have been started by a process the host of job Gone had started; it was not ended and may still be running.'
+                    'False'))
+            Should -Invoke -ModuleName Start-Octo Stop-Process -Times 2 -Exactly
+        }
+
+        It 'reports a process below the id of a found process that another process holds without a readable CreationDate' {
+            # A process runs under the id of the ended child, but its creation time cannot be read: it is not known
+            # to be another process than the found one, so it does not excuse the row below that id.
+            $second = @(Copy-CimRow ($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe')) + @(
+                [pscustomobject]@{ ProcessId = 900003; ParentProcessId = 900099; Name = 'holder.exe'; CreationDate = $null }
+                New-CimRow 900052 900003 'late.exe' 4
+            )
+            $null = Use-TwoProcessListMock -First $script:CimRows -Second $second
+            $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
+                param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
+            }
+            $output | Should -Be ($script:EndedLines + @(
+                    'late.exe (id 900052) was not in the process list when it was taken and may have been started by a process the host of job Gone had started; it was not ended and may still be running.'
+                    'False'))
+        }
+
+        It 'reports a process that appeared below a found process that could not be ended' {
+            # The child survives its end and is still in the second list, with a process it started meanwhile.
+            $second = @(Copy-CimRow ($script:CimRows | Where-Object Name -ne 'grandchild.exe')) + @(New-CimRow 900050 900003 'late.exe' 4)
+            $null = Use-TwoProcessListMock -First $script:CimRows -Second $second -Survives 900003
+            $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
+                param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
+            }
+            $output | Should -Be @(
+                'Could not end child.exe (id 900003), started by the host of job Gone.'
+                'Ended grandchild.exe (id 900004), started by the host of job Gone'
+                'late.exe (id 900050) was not in the process list when it was taken and may have been started by a process the host of job Gone had started; it was not ended and may still be running.'
+                'False')
+            Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly -ParameterFilter { $Id -contains 900050 }
+        }
+
+        It 'reports a row below a found process whose CreationDate cannot be read in the second list as not checked' {
+            # 900031 ran elsewhere in the first list, also without a readable CreationDate: two values that cannot be
+            # read are not the same process. 900051 is new.
+            $first = $script:CimRows + @([pscustomobject]@{ ProcessId = 900031; ParentProcessId = 900099; Name = 'elsewhere.exe'; CreationDate = $null })
+            $second = @(Copy-CimRow ($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe')) + @(
+                [pscustomobject]@{ ProcessId = 900031; ParentProcessId = 900003; Name = 'moved.exe'; CreationDate = $null }
+                [pscustomobject]@{ ProcessId = 900051; ParentProcessId = 900004; Name = 'unreadable.exe'; CreationDate = $null }
+            )
+            $null = Use-TwoProcessListMock -First $first -Second $second -Running $script:CimRows
+            $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
+                param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
+            }
+            $output | Should -Be ($script:EndedLines + @(
+                    'moved.exe (id 900031) was found below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.'
+                    'unreadable.exe (id 900051) was found below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.'
+                    'False'))
+            Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly -ParameterFilter { $Id -contains 900031 -or $Id -contains 900051 }
+            Should -Invoke -ModuleName Start-Octo Stop-Process -Times 2 -Exactly
+        }
+
+        It 'does not report twice a row the walk already reported as not checked' {
+            # Below the found child without a readable CreationDate in the first list, and still there in the second.
+            $hidden = [pscustomobject]@{ ProcessId = 900021; ParentProcessId = 900003; Name = 'hiddenGrandchild.exe'; CreationDate = $null }
+            $second = @(Copy-CimRow (@($script:CimRows | Where-Object Name -notin 'child.exe', 'grandchild.exe') + @($hidden)))
+            $null = Use-TwoProcessListMock -First ($script:CimRows + @($hidden)) -Second $second -Running $script:CimRows
+            $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
+                param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
+            }
+            $output | Should -Be (@('hiddenGrandchild.exe (id 900021) was found below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.') + $script:EndedLines + @('False'))
+            @($output | Where-Object { $_ -like '*900021*' }).Count | Should -Be 1
+        }
+
         It 'warns and returns $false when the process list cannot be read again' {
-            $calls = Use-TwoProcessListMock -First $script:CimRows -Second { throw 'WMI is broken' }
+            $calls = Use-TwoProcessListMock -First $script:CimRows -Second { }
             $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc } } {
                 param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
             }
@@ -1367,14 +1579,34 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
 
     It 'warns and looks for nothing when the host was not seen running' {
         Mock -ModuleName Start-Octo Get-Process { }
-        Mock -ModuleName Start-Octo Get-CimInstance { }
+        Mock -ModuleName Start-Octo Get-OctoWindowsProcessRow { }
         Mock -ModuleName Start-Octo Stop-Process { }
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $null } } {
             param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" }
         }
         $output | Should -Be @('The host of job Gone (id 900001) ended before Start-Octo saw it running; the processes it started were not looked for and may still be running.', 'False')
-        Should -Invoke -ModuleName Start-Octo Get-CimInstance -Times 0 -Exactly
+        Should -Invoke -ModuleName Start-Octo Get-OctoWindowsProcessRow -Times 0 -Exactly
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly
+    }
+}
+
+Describe 'The process list of the Windows clean-up (Get-CimInstance, Windows only)' -Skip:(-not $IsWindows) {
+    It 'reads only the id, the parent id, the name and the creation time of the process list' {
+        # The instance has more than is asked for, a command line among it: the rows must not carry it.
+        Mock -ModuleName Start-Octo Get-CimInstance { [pscustomobject]@{ ProcessId = 900003; ParentProcessId = 900001; Name = 'child.exe'; CreationDate = [datetime]::Now; CommandLine = 'child.exe --secret'; Handle = '900003' } }
+        $rows = @(InModuleScope Start-Octo { Get-OctoWindowsProcessRow })
+        Should -Invoke -ModuleName Start-Octo Get-CimInstance -Times 1 -Exactly -ParameterFilter { $ClassName -eq 'Win32_Process' -and ($Property -join ', ') -ceq 'ProcessId, ParentProcessId, Name, CreationDate' -and $ErrorAction -eq 'Stop' }
+        Should -Invoke -ModuleName Start-Octo Get-CimInstance -Times 1 -Exactly
+        $rows.Count | Should -Be 1
+        @($rows[0].PSObject.Properties | ForEach-Object Name) | Should -Be @('ProcessId', 'ParentProcessId', 'Name', 'CreationDate')
+    }
+
+    It 'gives nothing when the process list cannot be read' {
+        Mock -ModuleName Start-Octo Get-CimInstance { throw 'WMI is broken' }
+        # Every stream: no row and no error.
+        $rows = @(InModuleScope Start-Octo { Get-OctoWindowsProcessRow *>&1 })
+        $rows.Count | Should -Be 0
+        Should -Invoke -ModuleName Start-Octo Get-CimInstance -Times 1 -Exactly
     }
 }
 
@@ -1396,17 +1628,21 @@ Describe 'The time limit of a stop call' {
     }
 
     It 'leaves the caller free after the limit when StopJob() does not return' {
+        # The job lets its StopJob() return after 4 s: a limit of 4 s or more instead of the 1 s asked for would see
+        # that and give 'Stopped'. The time bound below is only generous.
+        $script:Blocking.ReleaseAfter(4000)
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         $returned = InModuleScope Start-Octo -Parameters @{ job = $script:Blocking } { param($job) Invoke-OctoJobStop -Job $job -TimeoutSeconds 1 }
         $watch.Stop()
         $returned | Should -Be 'TimedOut'
-        # Generous: the limit is 1 s; without one the call returns only when the job releases it after 20 s.
         $watch.Elapsed.TotalSeconds | Should -BeLessThan 10
     }
 
     It 'gives Stopped when StopJob() returns within the limit' {
-        $script:Blocking.Release.Set()
-        $returned = InModuleScope Start-Octo -Parameters @{ job = $script:Blocking } { param($job) Invoke-OctoJobStop -Job $job -TimeoutSeconds 5 }
+        # The job lets its StopJob() return after 5 s: a limit of 5 s or less instead of the 10 s asked for would
+        # give 'TimedOut'. With the test above, no fixed limit passes both.
+        $script:Blocking.ReleaseAfter(5000)
+        $returned = InModuleScope Start-Octo -Parameters @{ job = $script:Blocking } { param($job) Invoke-OctoJobStop -Job $job -TimeoutSeconds 10 }
         $returned | Should -Be 'Stopped'
         # The call really ran: the job's own StopJob() set the state.
         $script:Blocking.JobStateInfo.State | Should -Be 'Stopped'
@@ -1424,13 +1660,29 @@ Describe 'The time limit of a stop call' {
     }
 
     It 'waits for the stopped jobs only up to the wait limit and reports a job that is not stopped by then' {
-        # Its StopJob() returns at once, but the job reaches Stopped only 20 s later.
-        $late = [OctoTestLateStopJob]::new('LateStop')
+        # Its StopJob() returns at once, but the job reaches Stopped only 4 s later: a wait of 4 s or more instead of
+        # the 1 s asked for would find it stopped. The time bound below is only generous.
+        $late = [OctoTestLateStopJob]::new('LateStop', 4000)
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         $output = InModuleScope Start-Octo -Parameters @{ job = $late } { param($job) Stop-OctoServiceJob -Jobs @($job) -StopTimeoutSeconds 5 -WaitTimeoutSeconds 1 *>&1 | ForEach-Object { "$_" } }
         $watch.Stop()
         $output | Should -Be @('Stopping job LateStop', 'Job LateStop did not reach a final state within 1 s after its stop call returned (state Running); its services may still be running.', 'False')
         $watch.Elapsed.TotalSeconds | Should -BeLessThan 10
+    }
+
+    It 'passes its limits on to the stop call and to the final wait, 30 s each unless given' {
+        $job = [OctoTestStateJob]::new('Limits')
+        Mock -ModuleName Start-Octo Invoke-OctoJobStop { 'Stopped' }
+        Mock -ModuleName Start-Octo Wait-Job { }
+        $null = InModuleScope Start-Octo -Parameters @{ job = $job } { param($job) Stop-OctoServiceJob -Jobs @($job) -StopTimeoutSeconds 7 -WaitTimeoutSeconds 9 *>&1 }
+        Should -Invoke -ModuleName Start-Octo Invoke-OctoJobStop -Times 1 -Exactly -ParameterFilter { $TimeoutSeconds -eq 7 }
+        Should -Invoke -ModuleName Start-Octo Wait-Job -Times 1 -Exactly -ParameterFilter { $Timeout -eq 9 }
+        # Without the parameters: the limits of the module, which are the 30 s the help names.
+        $null = InModuleScope Start-Octo -Parameters @{ job = $job } { param($job) Stop-OctoServiceJob -Jobs @($job) *>&1 }
+        Should -Invoke -ModuleName Start-Octo Invoke-OctoJobStop -Times 1 -Exactly -ParameterFilter { $TimeoutSeconds -eq 30 }
+        Should -Invoke -ModuleName Start-Octo Wait-Job -Times 1 -Exactly -ParameterFilter { $Timeout -eq 30 }
+        Should -Invoke -ModuleName Start-Octo Invoke-OctoJobStop -Times 2 -Exactly
+        Should -Invoke -ModuleName Start-Octo Wait-Job -Times 2 -Exactly
     }
 
     It 'reports a job without a host report whose stop does not return, and stops the next job' {
@@ -1439,7 +1691,7 @@ Describe 'The time limit of a stop call' {
             param($jobs) Stop-OctoServiceJob -Jobs $jobs -StopTimeoutSeconds 1 -WaitTimeoutSeconds 30 *>&1 | ForEach-Object { "$_" }
         }
         $watch.Stop()
-        $output | Should -Contain 'Job BlockingStop did not stop within 1 s and did not report its host process; its services may still be running.'
+        $output | Should -Contain 'Job BlockingStop did not stop within 1 s and its host process is not known; its services may still be running.'
         $output | Should -Contain 'Stopping job LimitHealthy'
         $output[-1] | Should -Be 'False'
         $script:LimitHealthy.State | Should -Be 'Stopped'
