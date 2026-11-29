@@ -969,11 +969,11 @@ Describe 'The Linux and macOS listing below a host that is ended at the stop lim
         $unchecked = @([pscustomobject]@{ ProcessId = 910020; Name = 'hidden'; StartTimeUtc = $null })
         Use-RunningProcessMock -Rows $listed
         $output = InModuleScope Start-Octo -Parameters @{ listed = $listed; unchecked = $unchecked } { param($listed, $unchecked) Stop-OctoListedProcess -JobName 'Stuck' -Processes $listed -Unchecked $unchecked *>&1 | ForEach-Object { "$_" } }
-        $output | Should -Be @('hidden (id 910020) runs below the host of job Stuck, but its start time cannot be read; it could not be checked, was not ended and may still be running.', 'Ended child (id 910003), started by the host of job Stuck', 'False')
+        $output | Should -Be @('hidden (id 910020) was found below the host of job Stuck, but its start time cannot be read; it could not be checked, was not ended and may still be running.', 'Ended child (id 910003), started by the host of job Stuck', 'False')
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 0 -Exactly -ParameterFilter { $Id -contains 910020 }
         # Only unchecked processes: no "nothing is left" line, still $false; an empty listing stays distinct.
         $onlyUnchecked = InModuleScope Start-Octo -Parameters @{ unchecked = $unchecked } { param($unchecked) Stop-OctoListedProcess -JobName 'Stuck' -Processes @() -Unchecked $unchecked *>&1 | ForEach-Object { "$_" } }
-        $onlyUnchecked | Should -Be @('hidden (id 910020) runs below the host of job Stuck, but its start time cannot be read; it could not be checked, was not ended and may still be running.', 'False')
+        $onlyUnchecked | Should -Be @('hidden (id 910020) was found below the host of job Stuck, but its start time cannot be read; it could not be checked, was not ended and may still be running.', 'False')
         $empty = InModuleScope Start-Octo { Stop-OctoListedProcess -JobName 'Stuck' -Processes @() -Unchecked @() *>&1 | ForEach-Object { "$_" } }
         $empty | Should -Be @('No process linked to the host of job Stuck through running parents is left', 'True')
     }
@@ -1193,8 +1193,8 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
         $jobHost = [pscustomobject]@{ ProcessId = $script:HostId; StartTimeUtc = $script:HostStartUtc }
         $output = InModuleScope Start-Octo -Parameters @{ jobHost = $jobHost } { param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" } }
         $output | Should -Be @(
-            'hidden.exe (id 900020) runs below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.'
-            'hiddenGrandchild.exe (id 900021) runs below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.'
+            'hidden.exe (id 900020) was found below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.'
+            'hiddenGrandchild.exe (id 900021) was found below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.'
             'Ended child.exe (id 900003), started by the host of job Gone'
             'False')
         Should -Invoke -ModuleName Start-Octo Stop-Process -Times 1 -Exactly
@@ -1202,7 +1202,7 @@ Describe 'The Windows clean-up below a host that ended' -Skip:(-not $IsWindows) 
         $onlyHidden = @($rows | Where-Object Name -eq 'hidden.exe')
         Mock -ModuleName Start-Octo Get-CimInstance { $onlyHidden }.GetNewClosure()
         $hidden = InModuleScope Start-Octo -Parameters @{ jobHost = $jobHost } { param($jobHost) Stop-OctoOrphanedServiceProcess -JobName 'Gone' -JobHost $jobHost *>&1 | ForEach-Object { "$_" } }
-        $hidden | Should -Be @('hidden.exe (id 900020) runs below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.', 'False')
+        $hidden | Should -Be @('hidden.exe (id 900020) was found below the host of job Gone, but its start time cannot be read; it could not be checked, was not ended and may still be running.', 'False')
     }
 
     It 'warns and looks for nothing when the host was not seen running' {
@@ -1289,15 +1289,18 @@ Describe 'The time limit of a stop call' {
         $result.Added | Should -Be 0
     }
 
-    It 'runs the clean-up of abandoned stop calls at the start of the stop and of every job start' {
-        Mock -ModuleName Start-Octo Clear-OctoAbandonedJobStop { }
+    It 'runs the clean-up of abandoned stop calls before the first stop call of a stop and before a job is started' {
+        # The clean-up throws here: whatever follows it in the stop or in the job start must not have run yet.
+        Mock -ModuleName Start-Octo Clear-OctoAbandonedJobStop { throw 'clean-up ran' }
+        Mock -ModuleName Start-Octo Invoke-OctoJobStop { 'Stopped' }
         Mock -ModuleName Start-Octo Start-Job { }
-        InModuleScope Start-Octo {
-            $null = Stop-OctoServiceJob -Jobs @() 6>$null
-            $null = Start-OctoServiceJob -Name 'NotStarted' -ScriptBlock { 'x' }
-        }
+        $job = [OctoTestStateJob]::new('CleanUpFirst')
+        { InModuleScope Start-Octo -Parameters @{ job = $job } { param($job) Stop-OctoServiceJob -Jobs @($job) 6>$null } } | Should -Throw 'clean-up ran'
+        Should -Invoke -ModuleName Start-Octo Clear-OctoAbandonedJobStop -Times 1 -Exactly
+        Should -Invoke -ModuleName Start-Octo Invoke-OctoJobStop -Times 0 -Exactly
+        { InModuleScope Start-Octo { Start-OctoServiceJob -Name 'NotStarted' -ScriptBlock { 'x' } } } | Should -Throw 'clean-up ran'
         Should -Invoke -ModuleName Start-Octo Clear-OctoAbandonedJobStop -Times 2 -Exactly
-        Should -Invoke -ModuleName Start-Octo Start-Job -Times 1 -Exactly
+        Should -Invoke -ModuleName Start-Octo Start-Job -Times 0 -Exactly
     }
 
     It 'waits for the stopped jobs only up to the wait limit and reports a job that is not stopped by then' {

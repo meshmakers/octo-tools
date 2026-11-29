@@ -1128,8 +1128,9 @@ function Get-OctoProcessTree {
 
 <#
 .SYNOPSIS
-Warns by job name about a process below a host whose start time cannot be read: it could not be checked, is not ended
-and may still be running.
+Warns by job name about a process found below a host whose start time cannot be read: it could not be checked, is not
+ended and may still be running. The start time of a process that ended right after it was found cannot be read
+either, so the line says "was found", not that the process runs.
 #>
 function Write-OctoUncheckedProcess {
     param(
@@ -1137,7 +1138,7 @@ function Write-OctoUncheckedProcess {
         [Parameter(Mandatory)] [int]$ProcessId,
         [Parameter(Mandatory)] [AllowEmptyString()] [string]$Name
     )
-    Write-Warning "$Name (id $ProcessId) runs below the host of job $JobName, but its start time cannot be read; it could not be checked, was not ended and may still be running."
+    Write-Warning "$Name (id $ProcessId) was found below the host of job $JobName, but its start time cannot be read; it could not be checked, was not ended and may still be running."
 }
 
 <#
