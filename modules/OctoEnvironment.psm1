@@ -275,10 +275,13 @@ function Invoke-OctoGitProcess {
     <#
         Runs git as a child process with extra environment variables and a timeout; kills the whole process tree
         (git, ssh) when the timeout passes. stdin is closed. Returns { ExitCode; Output (string[]); TimedOut }.
+        globalArguments go before the subcommand (git -C <path> <globalArguments> <arguments>), so messages can name
+        the subcommand ($arguments[0]).
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$path,
         [Parameter(Mandatory = $true)] [string[]]$arguments,
+        [string[]]$globalArguments = @(),
         [hashtable]$environment = @{},
         [Parameter(Mandatory = $true)] [int]$timeoutSeconds
     )
@@ -286,6 +289,7 @@ function Invoke-OctoGitProcess {
     $info = [System.Diagnostics.ProcessStartInfo]::new($git)
     $info.ArgumentList.Add('-C')
     $info.ArgumentList.Add($path)
+    foreach ($argument in $globalArguments) { $info.ArgumentList.Add($argument) }
     foreach ($argument in $arguments) { $info.ArgumentList.Add($argument) }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -347,8 +351,9 @@ function Invoke-OctoEnvironmentGit {
     # Windows: git for Windows stops at MAX_PATH (260 characters) unless core.longpaths is on - git worktree remove then
     # fails half-way with 'Filename too long' (node_modules, obj folders, deep docs paths; AB#9864). Passed per call:
     # no global, system or repository config and no OS setting is changed, no admin rights are needed.
-    $gitArguments = @(Get-OctoGitLongPathArguments) + $arguments
+    $longPathArguments = @(Get-OctoGitLongPathArguments)
     if (-not $noPrompt) {
+        $gitArguments = $longPathArguments + $arguments
         $output = @(& git -C $path @gitArguments 2>&1 | ForEach-Object { "$_" })
         return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output; TimedOut = $false }
     }
@@ -364,7 +369,7 @@ function Invoke-OctoEnvironmentGit {
     $environment = @{ GIT_TERMINAL_PROMPT = '0'; GCM_INTERACTIVE = 'never' }
     $ssh = Get-OctoNonInteractiveSshCommand -path $path -connectTimeoutSeconds ([Math]::Min(30, $timeout))
     if ($ssh) { $environment['GIT_SSH_COMMAND'] = $ssh }
-    $result = Invoke-OctoGitProcess -path $path -arguments $gitArguments -environment $environment -timeoutSeconds $timeout
+    $result = Invoke-OctoGitProcess -path $path -arguments $arguments -globalArguments $longPathArguments -environment $environment -timeoutSeconds $timeout
     if ($result.TimedOut -and $hostName) { $script:UnreachableGitHosts[$hostName] = @{ Since = [DateTime]::UtcNow; Seconds = $timeout } }
     return $result
 }

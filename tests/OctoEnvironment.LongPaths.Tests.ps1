@@ -49,8 +49,22 @@ Describe 'git calls of the feature environments allow long paths on Windows (AB#
         $ws = New-FakeWorkspace
         New-OctoEnvironment -env 'env-cfg' -repos octo-sdk -branchName 'feature/cfg' -Json | Out-Null
         # per call only: neither the main checkout nor the worktree gets core.longpaths in its config
-        & git -C (Join-Path $ws.Main 'octo-sdk') config --get core.longpaths | Should -BeNullOrEmpty
+        & git -C (Join-Path $ws.Main 'octo-sdk') config --local --get core.longpaths | Should -BeNullOrEmpty
         & git -C (Join-Path $ws.Root 'wt-env-cfg/octo-sdk') config --local --get core.longpaths | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'network git calls keep the subcommand first for their messages (AB#9864)' {
+    It 'passes the long-path options separately, so a timeout message names the subcommand, not -c' {
+        Mock -ModuleName OctoEnvironment Get-OctoGitLongPathArguments { @('-c', 'core.longpaths=true') }
+        Mock -ModuleName OctoEnvironment Get-OctoGitRemoteHost { $null }
+        Mock -ModuleName OctoEnvironment Get-OctoNonInteractiveSshCommand { $null }
+        Mock -ModuleName OctoEnvironment Invoke-OctoGitProcess {
+            [pscustomobject]@{ ExitCode = 124; TimedOut = $true; Output = @("git $($arguments[0]) did not finish"); Global = $globalArguments }
+        }
+        $result = InModuleScope OctoEnvironment { Invoke-OctoEnvironmentGit -path $TestDrive -arguments @('fetch', '--quiet', 'origin') -noPrompt }
+        $result.Output | Should -Be @('git fetch did not finish')
+        $result.Global | Should -Be @('-c', 'core.longpaths=true')
     }
 }
 
