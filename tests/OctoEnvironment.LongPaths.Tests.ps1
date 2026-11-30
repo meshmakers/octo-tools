@@ -197,6 +197,21 @@ Describe 'Remove-OctoEnvironment finishes a half-removed lane, but never deletes
         & git -C $owner rev-parse --verify --quiet 'refs/heads/feature/h' | Should -Not -BeNullOrEmpty
     }
 
+    It 'a check folder of the same name that this run did not create is left alone and the removal is refused' {
+        Clear-WorktreeRegistration $wt $owner
+        $foreign = "$([IO.Path]::GetFullPath($wt)).octo-leftover-check-$PID"
+        New-Item -ItemType Directory -Force -Path $foreign | Out-Null
+        Set-Content -Path (Join-Path $foreign 'someone-elses.txt') -Value 'keep'
+
+        $doc = Get-Doc (Remove-OctoEnvironment -env 'env-h' -Json)
+
+        $doc.data.success | Should -BeFalse
+        $doc.data.error | Should -Match 'already exists'
+        Test-Path -LiteralPath (Join-Path $foreign 'someone-elses.txt') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $wt 'src') | Should -BeTrue
+        Remove-Item -LiteralPath $foreign -Recurse -Force
+    }
+
     It 'the dry run (-WhatIf) checks a leftover but leaves it exactly as it was' {
         Clear-WorktreeRegistration $wt $owner
         Remove-Item -LiteralPath (Join-Path $wt '.gitignore') -Force

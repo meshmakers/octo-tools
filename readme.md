@@ -529,7 +529,9 @@ Remove-OctoEnvironment -env ab8625-enum-null
   manifest's `baseCommit` (`git worktree add --no-checkout` into a sibling folder, its `.git` file moved in,
   `git worktree repair`, `git reset` fills the index only; deleted `.gitignore` files are restored for the check);
   when `git status` shows nothing but deleted files - every other file is unchanged against that commit or ignored -
-  the folder is deleted (`Remove-Item -Recurse`: long paths, read-only files, links removed as links). Otherwise the
+  the folder is deleted (`Remove-Item -Recurse`: long paths, read-only files, links removed as links; the feature
+  branch is kept, so its commits stay - the unpushed/merged check of an intact worktree is not repeated for a
+  leftover). Otherwise the
   removal is refused with the folder, the first differing files and the manual step, and nothing is deleted. The check
   always undoes itself (also under `-WhatIf`). `-Json` names deleted leftovers in `leftovers`, each repo state carries
   `leftover` (`empty` | `clean` | `changed` | `unchecked`). Tests: `tests/OctoEnvironment.LongPaths.Tests.ps1`.

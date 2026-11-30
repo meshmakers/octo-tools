@@ -513,7 +513,7 @@ function Get-OctoEnvironmentRepoState {
         if ($check.Clean) { $state.leftover = 'clean'; $state.head = $check.Commit; return [pscustomobject]$state }
         $state.leftover = 'changed'
         $entries = @($check.Entries)
-        $what = if ($entries.Count -gt 0) {
+        $what = if ($entries.Count -gt 0 -and $check.Commit) {
             $more = if ($entries.Count -gt 5) { " (+$($entries.Count - 5) more)" } else { '' }
             "files that are neither unchanged against $($check.Commit) nor ignored: $(@($entries | Select-Object -First 5) -join ', ')$more"
         }
@@ -562,8 +562,9 @@ function Test-OctoWorktreeLeftover {
         but deleted files: every other file is unchanged against the commit or ignored by it. Candidates: the feature
         branch, then the manifest's baseCommit (a kept local branch or a commit of origin, so their content is not
         lost). Afterwards the folder is as it was (the .git file, the restored .gitignore files and the registration
-        are removed again). Returns { Clean; Commit (clean: the matching commit, else the last one tried); Entries
-        (status lines other than deletions, at most 50); Note (why a candidate could not be checked) }.
+        are removed again). Returns { Clean; Commit (the commit Entries were read against; clean: the matching
+        commit); Entries (status lines other than deletions, at most 50); Note (why a candidate could not be
+        checked) }.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$path,
@@ -585,17 +586,24 @@ function Test-OctoWorktreeLeftover {
     $dotGit = Join-Path $full '.git'
     $scratch = "$full.octo-leftover-check-$PID"
     foreach ($sha in $candidates) {
-        $result.Commit = $sha
         $restored = @()
         $adminDir = $null
+        $scratchCreated = $false
+        $attached = $false
+        # A folder of that name this run did not create is never touched (it may be someone else's).
+        if (Test-Path -LiteralPath $scratch) { $result.Note = "$scratch already exists"; return $result }
         try {
-            if (Test-Path -LiteralPath $scratch) { $result.Note = "$scratch already exists"; return $result }
             $add = Invoke-OctoEnvironmentGit -path $owner -arguments @('worktree', 'add', '--no-checkout', '--detach', $scratch, $sha)
             if ($add.ExitCode -ne 0) { $result.Note = "git worktree add failed: $($add.Output -join ' ')"; continue }
-            $link = [string](Get-Content -LiteralPath (Join-Path $scratch '.git') -Raw)
+            $scratchCreated = $true
+            $link = [string](Get-Content -LiteralPath (Join-Path $scratch '.git') -Raw -ErrorAction Stop)
             if ($link -match 'gitdir:\s*(.+?)\s*$') { $adminDir = $Matches[1] }
-            Move-Item -LiteralPath (Join-Path $scratch '.git') -Destination $dotGit -WhatIf:$false
-            Remove-Item -LiteralPath $scratch -Force -WhatIf:$false
+            Move-Item -LiteralPath (Join-Path $scratch '.git') -Destination $dotGit -WhatIf:$false -ErrorAction Stop
+            $attached = $true
+            Remove-Item -LiteralPath $scratch -Force -WhatIf:$false -ErrorAction Stop
+            # No git call runs in the leftover unless it holds its own .git file now: git would fall through to a
+            # repository above the lane folder.
+            if (-not (Test-Path -LiteralPath $dotGit -PathType Leaf)) { $result.Note = "the .git file could not be put into $full"; continue }
             $repair = Invoke-OctoEnvironmentGit -path $owner -arguments @('worktree', 'repair', $full)
             if ($repair.ExitCode -ne 0) { $result.Note = "git worktree repair failed: $($repair.Output -join ' ')"; continue }
             $reset = Invoke-OctoEnvironmentGit -path $full -arguments @('reset', '--quiet', $sha)
@@ -610,9 +618,12 @@ function Test-OctoWorktreeLeftover {
             $status = Invoke-OctoEnvironmentGit -path $full -arguments @('status', '--porcelain', '--untracked-files=all')
             if ($status.ExitCode -ne 0) { $result.Note = "git status failed: $($status.Output -join ' ')"; continue }
             $other = @($status.Output | Where-Object { $_ -and $_ -notmatch '^ D ' })
-            if ($other.Count -eq 0) { $result.Clean = $true; $result.Entries = @(); $result.Note = $null; return $result }
+            if ($other.Count -eq 0) { $result.Clean = $true; $result.Commit = $sha; $result.Entries = @(); $result.Note = $null; return $result }
+            # Entries and Commit always belong together (a later candidate that cannot be checked keeps them).
+            $result.Commit = $sha
             $result.Entries = @($other | Select-Object -First 50)
         }
+        catch { $result.Note = "re-attaching $full failed: $($_.Exception.Message)" }
         finally {
             # Put the folder back as it was: no .git file, no restored .gitignore, no registration of the check. -WhatIf:$false:
             # the check runs in the dry run of Remove-OctoEnvironment as well and must undo itself there too.
@@ -620,9 +631,9 @@ function Test-OctoWorktreeLeftover {
                 $restoredPath = Join-Path $full $file
                 if (Test-Path -LiteralPath $restoredPath -PathType Leaf) { Remove-Item -LiteralPath $restoredPath -Force -ErrorAction SilentlyContinue -WhatIf:$false }
             }
-            if (Test-Path -LiteralPath $dotGit -PathType Leaf) { Remove-Item -LiteralPath $dotGit -Force -ErrorAction SilentlyContinue -WhatIf:$false }
+            if ($attached -and (Test-Path -LiteralPath $dotGit -PathType Leaf)) { Remove-Item -LiteralPath $dotGit -Force -ErrorAction SilentlyContinue -WhatIf:$false }
             if ($adminDir -and (Test-Path -LiteralPath $adminDir)) { Remove-Item -LiteralPath $adminDir -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false }
-            if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false }
+            if ($scratchCreated -and (Test-Path -LiteralPath $scratch)) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false }
         }
     }
     return $result
