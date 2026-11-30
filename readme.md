@@ -519,6 +519,22 @@ Remove-OctoEnvironment -env ab8625-enum-null
   `-Json` reports `kill` (`roots`, `processes` with `pid`, `name`, `reason`, `killedCount`, `failed`); `-WhatIf`
   lists the processes it would stop and stops none. (`Invoke-KillDotnet -action stop|list` does the same for any
   lane folder; the default `auto` stops on Windows and only lists on macOS/Linux.)
+- **Long paths on Windows and half-removed lanes** (AB#9864, AB#9856). Every git call of the environment commands
+  runs with `-c core.longpaths=true` on Windows (per call: no global, system or repository config and no OS setting is
+  changed, no admin rights), so `git worktree remove` also deletes `node_modules`, `obj` and deep docs paths over 260
+  characters; the `New-OctoEnvironment` rollback uses the same call. Before the fix git stopped half-way with
+  `Filename too long`: it had already deleted part of the files and the worktree's `.git` file and unregistered the
+  worktree. Such a leftover folder (no `.git`) is never handed to `git status` (it would read a parent repository).
+  An empty one counts as removed. One with files is attached again for a moment at the feature branch, then at the
+  manifest's `baseCommit` (`git worktree add --no-checkout` into a sibling folder, its `.git` file moved in,
+  `git worktree repair`, `git reset` fills the index only; deleted `.gitignore` files are restored for the check);
+  when `git status` shows nothing but deleted files - every other file is unchanged against that commit or ignored -
+  the folder is deleted (`Remove-Item -Recurse`: long paths, read-only files, links removed as links; the feature
+  branch is kept, so its commits stay - the unpushed/merged check of an intact worktree is not repeated for a
+  leftover). Otherwise the
+  removal is refused with the folder, the first differing files and the manual step, and nothing is deleted. The check
+  always undoes itself (also under `-WhatIf`). `-Json` names deleted leftovers in `leftovers`, each repo state carries
+  `leftover` (`empty` | `clean` | `changed` | `unchecked`). Tests: `tests/OctoEnvironment.LongPaths.Tests.ps1`.
 - `Remove-OctoEnvironment` deletes only what the environment owns. Claims stay in the base lane,
   `<base>/.octo/claims/<repo>.md` (`branches/main/.octo/claims` or `$rootPath/.octo/claims`; with `Environment:` /
   `Worktree:` lines, format documented by octo-claude-pm), never in the environment folder.

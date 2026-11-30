@@ -275,10 +275,13 @@ function Invoke-OctoGitProcess {
     <#
         Runs git as a child process with extra environment variables and a timeout; kills the whole process tree
         (git, ssh) when the timeout passes. stdin is closed. Returns { ExitCode; Output (string[]); TimedOut }.
+        globalArguments go before the subcommand (git -C <path> <globalArguments> <arguments>), so messages can name
+        the subcommand ($arguments[0]).
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$path,
         [Parameter(Mandatory = $true)] [string[]]$arguments,
+        [string[]]$globalArguments = @(),
         [hashtable]$environment = @{},
         [Parameter(Mandatory = $true)] [int]$timeoutSeconds
     )
@@ -286,6 +289,7 @@ function Invoke-OctoGitProcess {
     $info = [System.Diagnostics.ProcessStartInfo]::new($git)
     $info.ArgumentList.Add('-C')
     $info.ArgumentList.Add($path)
+    foreach ($argument in $globalArguments) { $info.ArgumentList.Add($argument) }
     foreach ($argument in $arguments) { $info.ArgumentList.Add($argument) }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -325,6 +329,13 @@ function Invoke-OctoGitProcess {
     }
 }
 
+function Get-OctoGitLongPathArguments {
+    # The git options every octo-tools git call of a feature environment gets: on Windows '-c core.longpaths=true'
+    # (AB#9864), elsewhere none (no MAX_PATH there).
+    if ($IsWindows) { return @('-c', 'core.longpaths=true') }
+    return @()
+}
+
 function Invoke-OctoEnvironmentGit {
     # Runs git in a folder; returns { ExitCode; Output (string[]); TimedOut }. Never throws on a non-zero exit.
     param(
@@ -337,8 +348,13 @@ function Invoke-OctoEnvironmentGit {
         # (default 60); a host that timed out is skipped for 10 minutes. Stored credentials and ssh keys keep working.
         [switch]$noPrompt
     )
+    # Windows: git for Windows stops at MAX_PATH (260 characters) unless core.longpaths is on - git worktree remove then
+    # fails half-way with 'Filename too long' (node_modules, obj folders, deep docs paths; AB#9864). Passed per call:
+    # no global, system or repository config and no OS setting is changed, no admin rights are needed.
+    $longPathArguments = @(Get-OctoGitLongPathArguments)
     if (-not $noPrompt) {
-        $output = @(& git -C $path @arguments 2>&1 | ForEach-Object { "$_" })
+        $gitArguments = $longPathArguments + $arguments
+        $output = @(& git -C $path @gitArguments 2>&1 | ForEach-Object { "$_" })
         return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output; TimedOut = $false }
     }
     $timeout = Get-OctoGitNetworkTimeoutSeconds
@@ -353,7 +369,7 @@ function Invoke-OctoEnvironmentGit {
     $environment = @{ GIT_TERMINAL_PROMPT = '0'; GCM_INTERACTIVE = 'never' }
     $ssh = Get-OctoNonInteractiveSshCommand -path $path -connectTimeoutSeconds ([Math]::Min(30, $timeout))
     if ($ssh) { $environment['GIT_SSH_COMMAND'] = $ssh }
-    $result = Invoke-OctoGitProcess -path $path -arguments $arguments -environment $environment -timeoutSeconds $timeout
+    $result = Invoke-OctoGitProcess -path $path -arguments $arguments -globalArguments $longPathArguments -environment $environment -timeoutSeconds $timeout
     if ($result.TimedOut -and $hostName) { $script:UnreachableGitHosts[$hostName] = @{ Since = [DateTime]::UtcNow; Seconds = $timeout } }
     return $result
 }
@@ -472,16 +488,44 @@ function Get-OctoEnvironmentRepoState {
         (Test-OctoEnvironmentWorkMerged). merged / mergedVia / mergedInto / pullRequest report the answer;
         unmergedCommits names the commits that are not on the base branch; mergeCheck says why the check could not
         decide (base branch unknown, ...).
+        A folder without its own .git entry is no worktree any more - the leftover of a removal that stopped half-way
+        (git worktree remove deletes the files first and unregisters the worktree even when a delete failed; AB#9856,
+        AB#9864). git status is never run there (it would read a parent repository). leftover: 'empty' (nothing in
+        it), 'clean' (-checkLeftover -basePath: every file is either unchanged against a commit of the repository or
+        ignored by it, Test-OctoWorktreeLeftover; head = that commit) - both can be deleted without losing anything -,
+        else 'unchecked' / 'changed' with a problem that names the folder and the manual step.
     #>
-    param([Parameter(Mandatory = $true)] [System.Collections.IDictionary]$repo, [switch]$checkMerged)
+    param([Parameter(Mandatory = $true)] [System.Collections.IDictionary]$repo, [switch]$checkMerged, [switch]$checkLeftover, [string]$basePath = '')
     $path = [string]$repo['path']
     $state = [ordered]@{
         name = $repo['name']; role = $repo['role']; path = $path; exists = $false; head = $null; dirty = $false; unpushed = 0
         unpushedCommits = @(); merged = $false; mergedVia = $null; mergedInto = $null; pullRequest = $null
-        unmergedCommits = @(); mergeCheck = $null; problem = $null
+        unmergedCommits = @(); mergeCheck = $null; problem = $null; leftover = $null
     }
     if (-not (Test-Path -LiteralPath $path -PathType Container)) { return [pscustomobject]$state }
     $state.exists = $true
+    if (-not (Test-Path -LiteralPath (Join-Path $path '.git'))) {
+        $manual = 'check its files and delete the folder by hand if nothing in it is needed, then remove the environment again'
+        if (@(Get-ChildItem -LiteralPath $path -Force).Count -eq 0) { $state.leftover = 'empty'; return [pscustomobject]$state }
+        if (-not $checkLeftover -or -not $basePath) {
+            $state.leftover = 'unchecked'
+            $state.problem = "$path is not a git worktree (no .git), the leftover of an interrupted removal; Remove-OctoEnvironment checks it against the repository"
+            return [pscustomobject]$state
+        }
+        $owner = Get-OctoEnvironmentRepoSource -repo ([string]$repo['name']) -basePath $basePath
+        $check = if ($owner) { Test-OctoWorktreeLeftover -path $path -owner $owner -repo $repo }
+        else { [pscustomobject]@{ Clean = $false; Commit = $null; Entries = @(); Note = "no main checkout of $($repo['name']) in $basePath to compare it with" } }
+        if ($check.Clean) { $state.leftover = 'clean'; $state.head = $check.Commit; return [pscustomobject]$state }
+        $state.leftover = 'changed'
+        $entries = @($check.Entries)
+        $what = if ($entries.Count -gt 0 -and $check.Commit) {
+            $more = if ($entries.Count -gt 5) { " (+$($entries.Count - 5) more)" } else { '' }
+            "files that are neither unchanged against $($check.Commit) nor ignored: $(@($entries | Select-Object -First 5) -join ', ')$more"
+        }
+        else { "files that could not be checked ($($check.Note))" }
+        $state.problem = "$path is not a git worktree (no .git), the leftover of an interrupted removal, and holds $what; $manual"
+        return [pscustomobject]$state
+    }
     $status = Invoke-OctoEnvironmentGit -path $path -arguments @('status', '--porcelain')
     if ($status.ExitCode -ne 0) {
         $state.problem = "git status failed: $($status.Output -join ' ')"
@@ -511,6 +555,93 @@ function Get-OctoEnvironmentRepoState {
         $state.mergeCheck = $merge.Note
     }
     return [pscustomobject]$state
+}
+
+function Test-OctoWorktreeLeftover {
+    <#
+        Can the leftover folder of a half-removed worktree (no .git entry, no longer registered) be deleted without
+        losing anything (AB#9864)? Asks git instead of guessing: the folder is attached again as a worktree of $owner at
+        a candidate commit (git worktree add --no-checkout into an empty sibling folder, its .git file moved into the
+        leftover, git worktree repair), the index is filled from the commit (git reset, the files are not touched), the
+        deleted .gitignore files are restored (their rules decide what is ignored) and git status must show nothing
+        but deleted files: every other file is unchanged against the commit or ignored by it. Candidates: the feature
+        branch, then the manifest's baseCommit (a kept local branch or a commit of origin, so their content is not
+        lost). Afterwards the folder is as it was (the .git file, the restored .gitignore files and the registration
+        are removed again). Returns { Clean; Commit (the commit Entries were read against; clean: the matching
+        commit); Entries (status lines other than deletions, at most 50); Note (why a candidate could not be
+        checked) }.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$path,
+        [Parameter(Mandatory = $true)] [string]$owner,
+        [Parameter(Mandatory = $true)] [System.Collections.IDictionary]$repo
+    )
+    $result = [pscustomobject]@{ Clean = $false; Commit = $null; Entries = @(); Note = $null }
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    $refs = @()
+    if ($repo['branch']) { $refs += "refs/heads/$($repo['branch'])" }
+    if ($repo['baseCommit']) { $refs += [string]$repo['baseCommit'] }
+    foreach ($ref in $refs) {
+        $commit = Invoke-OctoEnvironmentGit -path $owner -arguments @('rev-parse', '--verify', '--quiet', "$ref^{commit}")
+        $sha = [string]($commit.Output | Select-Object -Last 1)
+        if ($commit.ExitCode -eq 0 -and $sha -and -not $candidates.Contains($sha)) { $candidates.Add($sha) }
+    }
+    if ($candidates.Count -eq 0) { $result.Note = "neither the branch nor the base commit of $($repo['name']) exists in $owner"; return $result }
+    $full = [IO.Path]::GetFullPath($path).TrimEnd('\', '/')
+    $dotGit = Join-Path $full '.git'
+    $scratch = "$full.octo-leftover-check-$PID"
+    foreach ($sha in $candidates) {
+        $restored = @()
+        $adminDir = $null
+        $scratchCreated = $false
+        $attached = $false
+        # A folder of that name this run did not create is never touched (it may be someone else's).
+        if (Test-Path -LiteralPath $scratch) { $result.Note = "$scratch already exists"; return $result }
+        try {
+            $add = Invoke-OctoEnvironmentGit -path $owner -arguments @('worktree', 'add', '--no-checkout', '--detach', $scratch, $sha)
+            if ($add.ExitCode -ne 0) { $result.Note = "git worktree add failed: $($add.Output -join ' ')"; continue }
+            $scratchCreated = $true
+            $link = [string](Get-Content -LiteralPath (Join-Path $scratch '.git') -Raw -ErrorAction Stop)
+            if ($link -match 'gitdir:\s*(.+?)\s*$') { $adminDir = $Matches[1] }
+            Move-Item -LiteralPath (Join-Path $scratch '.git') -Destination $dotGit -WhatIf:$false -ErrorAction Stop
+            $attached = $true
+            Remove-Item -LiteralPath $scratch -Force -WhatIf:$false -ErrorAction Stop
+            # No git call runs in the leftover unless it holds its own .git file now: git would fall through to a
+            # repository above the lane folder.
+            if (-not (Test-Path -LiteralPath $dotGit -PathType Leaf)) { $result.Note = "the .git file could not be put into $full"; continue }
+            $repair = Invoke-OctoEnvironmentGit -path $owner -arguments @('worktree', 'repair', $full)
+            if ($repair.ExitCode -ne 0) { $result.Note = "git worktree repair failed: $($repair.Output -join ' ')"; continue }
+            $reset = Invoke-OctoEnvironmentGit -path $full -arguments @('reset', '--quiet', $sha)
+            if ($reset.ExitCode -ne 0) { $result.Note = "git reset failed: $($reset.Output -join ' ')"; continue }
+            $deleted = Invoke-OctoEnvironmentGit -path $full -arguments @('ls-files', '--deleted')
+            $ignoreFiles = @($deleted.Output | Where-Object { $_ -and ($_ -eq '.gitignore' -or $_.EndsWith('/.gitignore')) } | Select-Object -Unique)
+            if ($ignoreFiles.Count -gt 0) {
+                $restored = $ignoreFiles
+                $restore = Invoke-OctoEnvironmentGit -path $full -arguments (@('checkout-index', '--force', '--') + $ignoreFiles)
+                if ($restore.ExitCode -ne 0) { $result.Note = "git checkout-index of the .gitignore files failed: $($restore.Output -join ' ')"; continue }
+            }
+            $status = Invoke-OctoEnvironmentGit -path $full -arguments @('status', '--porcelain', '--untracked-files=all')
+            if ($status.ExitCode -ne 0) { $result.Note = "git status failed: $($status.Output -join ' ')"; continue }
+            $other = @($status.Output | Where-Object { $_ -and $_ -notmatch '^ D ' })
+            if ($other.Count -eq 0) { $result.Clean = $true; $result.Commit = $sha; $result.Entries = @(); $result.Note = $null; return $result }
+            # Entries and Commit always belong together (a later candidate that cannot be checked keeps them).
+            $result.Commit = $sha
+            $result.Entries = @($other | Select-Object -First 50)
+        }
+        catch { $result.Note = "re-attaching $full failed: $($_.Exception.Message)" }
+        finally {
+            # Put the folder back as it was: no .git file, no restored .gitignore, no registration of the check. -WhatIf:$false:
+            # the check runs in the dry run of Remove-OctoEnvironment as well and must undo itself there too.
+            foreach ($file in $restored) {
+                $restoredPath = Join-Path $full $file
+                if (Test-Path -LiteralPath $restoredPath -PathType Leaf) { Remove-Item -LiteralPath $restoredPath -Force -ErrorAction SilentlyContinue -WhatIf:$false }
+            }
+            if ($attached -and (Test-Path -LiteralPath $dotGit -PathType Leaf)) { Remove-Item -LiteralPath $dotGit -Force -ErrorAction SilentlyContinue -WhatIf:$false }
+            if ($adminDir -and (Test-Path -LiteralPath $adminDir)) { Remove-Item -LiteralPath $adminDir -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false }
+            if ($scratchCreated -and (Test-Path -LiteralPath $scratch)) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false }
+        }
+    }
+    return $result
 }
 
 function Resolve-OctoEnvironmentDefaultBranch {
@@ -2142,6 +2273,17 @@ function New-OctoEnvironment {
     else { Write-Host "Next: Invoke-BuildEnvironment -env $env -verifyTests" -ForegroundColor Cyan }
 }
 
+function Remove-OctoDirectoryTree {
+    # Deletes a folder with everything in it (AB#9864): also paths over Windows' MAX_PATH of 260 characters - PowerShell 7
+    # (.NET) needs neither the LongPathsEnabled setting nor admin rights for them -, read-only files included; symbolic
+    # links and junctions are removed as links, their targets are never entered (Remove-Item -Recurse in PowerShell 7).
+    # Throws when something could not be deleted.
+    param([Parameter(Mandatory = $true)] [string]$path)
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $path) { throw "$path still exists after the delete." }
+}
+
 function Undo-OctoEnvironmentCreation {
     # Rollback of a New-OctoEnvironment call that did not complete: the worktrees it added, the branches it created
     # (never a branch that existed before) and the environment folder (it did not exist before the call).
@@ -2665,7 +2807,8 @@ function Remove-OctoEnvironment {
     $keptInPlace = @($manifest['repos'] | Where-Object { Test-OctoEnvironmentRepoInPlace -repo $_ -environmentPath $environmentPath } | ForEach-Object { [string]$_['path'] })
     # -checkMerged: unpushed commits whose changes are already on origin's default branch (squash or rebase merge,
     # GitHub deleted the branch) do not block (AB#8953).
-    $states = @($owned | ForEach-Object { Get-OctoEnvironmentRepoState -repo $_ -checkMerged })
+    # A folder left by an interrupted removal (no .git) is checked against the repository (-checkLeftover, AB#9864).
+    $states = @($owned | ForEach-Object { Get-OctoEnvironmentRepoState -repo $_ -checkMerged -checkLeftover -basePath $basePath })
     $blocking = @($states | Where-Object { $_.dirty -or ($_.unpushed -gt 0 -and -not $_.merged) -or $_.problem })
     if ($blocking.Count -gt 0) {
         $reasons = @($blocking | ForEach-Object {
@@ -2716,7 +2859,7 @@ function Remove-OctoEnvironment {
     $checkedHead = @{}
     foreach ($state in $states) { $checkedHead[[string]$state.path] = $state.head }
     $freshRefusal = {
-        $fresh = @($owned | ForEach-Object { Get-OctoEnvironmentRepoState -repo $_ } | Where-Object { $_.dirty -or $_.problem -or $_.head -ne $checkedHead[[string]$_.path] })
+        $fresh = @($owned | ForEach-Object { Get-OctoEnvironmentRepoState -repo $_ -checkLeftover -basePath $basePath } | Where-Object { $_.dirty -or $_.problem -or $_.head -ne $checkedHead[[string]$_.path] })
         if ($fresh.Count -eq 0) { return $null }
         $reasons = @($fresh | ForEach-Object {
                 $why = if ($_.problem) { $_.problem } elseif ($_.dirty) { 'uncommitted changes' } else { 'HEAD moved during the check (new commits), run it again' }
@@ -2750,11 +2893,21 @@ function Remove-OctoEnvironment {
         if ($refusal) { & $fail $refusal $states; return }
     }
     $errors = @()
+    $leftovers = @()
+    $leftoverOf = @{}
+    foreach ($state in $states) { if ($state.leftover) { $leftoverOf[[string]$state.path] = $state.leftover } }
     foreach ($repo in $owned) {
         # The main checkout that owns the worktree (adopted worktrees may come from another checkout than the base lane).
         $owner = Get-OctoEnvironmentRepoSource -repo ([string]$repo['name']) -basePath $basePath
         if (-not $owner) { $owner = Join-Path $basePath $repo['name'] }
-        if (Test-Path -LiteralPath $repo['path']) {
+        $leftover = $leftoverOf[[string]$repo['path']]
+        if ($leftover -and (Test-Path -LiteralPath $repo['path'])) {
+            # Leftover of an interrupted removal, checked above ('empty' or 'clean'; anything else refused): no worktree
+            # for git to remove any more, so the folder is deleted directly (long paths included, links as links).
+            try { Remove-OctoDirectoryTree -path $repo['path']; $leftovers += "$($repo['name']): $leftover leftover folder of an interrupted removal deleted" }
+            catch { $errors += "the leftover folder of $($repo['name']) could not be deleted: $($_.Exception.Message)"; continue }
+        }
+        elseif (Test-Path -LiteralPath $repo['path']) {
             try { $owner = (Get-OctoWorktreeInfo -path $repo['path']).MainCheckout } catch { }
             # Clean by the check above; --force only lets git remove a worktree with submodules or ignored build output.
             $remove = Invoke-OctoEnvironmentGit -path $owner -arguments @('worktree', 'remove', '--force', $repo['path'])
@@ -2778,7 +2931,7 @@ function Remove-OctoEnvironment {
     $success = $errors.Count -eq 0
     $global:LASTEXITCODE = if ($success) { 0 } else { 1 }
     if ($Json) {
-        Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; leftOver = $leftOver; errors = $errors; kill = $kill })
+        Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; leftOver = $leftOver; leftovers = $leftovers; errors = $errors; kill = $kill })
         return
     }
     if ($success) { Write-Host "Removed environment $env ($environmentPath); feature branches are kept." -ForegroundColor Green }
@@ -2787,6 +2940,7 @@ function Remove-OctoEnvironment {
         Write-Host "  $($state.name): $($state.unpushed) local commit(s) already on $($state.mergedInto) ($how)"
     }
     foreach ($kept in $keptInPlace) { Write-Host "  kept in-place worktree $kept" }
+    foreach ($note in $leftovers) { Write-Host "  $note" }
     if ($leftOver.Count -gt 0) { Write-Host "  lane folder kept, it still holds: $($leftOver -join ', ')" }
     foreach ($message in $errors) { Write-Error $message }
 }
