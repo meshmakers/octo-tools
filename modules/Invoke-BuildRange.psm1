@@ -1427,6 +1427,26 @@ function Invoke-OctoBuildRangeCore {
         }
         return [pscustomobject]@{ Action = $(if ($compare.Unchanged) { 'skip' } else { 'build' }); Reason = $compare.Reason; Detail = $compare.Detail; Inputs = $inputs }
     }
+    # A repository about to be built whose consumed feed packages differ from its last build here (or that was never built
+    # here) restores for real: every local package is 999.0.0, so a package rebuilt with other dependencies changes neither
+    # the version nor the dgspec, NuGet's no-op check keeps the old project.assets.json and the build and its tests run
+    # against the old dependency graph. Name -> number of obj/project.nuget.cache files deleted (only when > 0).
+    $restoreCleared = [ordered]@{}
+    $clearStaleRestore = {
+        param($entry, $decision)
+        if (-not $stampsEnabled -or $entry.Mode -ne 'dotnet') { return }
+        $inputs = if ($decision.Inputs) { $decision.Inputs } else { & $inputsOf $entry }
+        $stamp = Read-OctoBuildStamp -stampRoot $stampRoot -repo $entry.Name
+        $changed = @(Get-OctoStampChangedPackages -stamp $stamp -inputs $inputs)
+        if ($null -ne $stamp -and $changed.Count -eq 0) { return }
+        $count = Clear-OctoRestoreNoOpCache -path $entry.Path
+        if ($count -le 0) { return }
+        $restoreCleared[$entry.Name] = $count
+        if (-not $Json) {
+            $why = if ($null -eq $stamp) { 'never built here' } else { "$($changed.Count) consumed package(s) changed" }
+            Write-Host "    restore: $count no-op cache file(s) deleted ($why) - the restore reads the packages again" -ForegroundColor DarkGray
+        }
+    }
     # Prediction for the plan (-WhatIf, the plan event): a repository that is unchanged now is still built when a
     # repository it depends on is built before it (its packages change).
     $predictedBuild = [System.Collections.Generic.List[string]]::new()
@@ -1741,6 +1761,7 @@ function Invoke-OctoBuildRangeCore {
                             continue
                         }
                         if (-not $Json) { Write-Host "==> $($entry.Name)$(if ($skipUnchangedEnabled) { " ($($decision.Reason)$(if ($decision.Detail) { ": $($decision.Detail)" }))" }) [$($running.Count + 1) of $maxParallel running]" -ForegroundColor Cyan }
+                        & $clearStaleRestore $entry $decision
                         if ($purgeEnabled) { Remove-OctoBuildStamp -stampRoot $stampRoot -repo $entry.Name }
                         $status[$entry.Name] = 'running'
                         # Here, never in a child: one read for the whole run, before the first repository that needs it.
@@ -1832,6 +1853,7 @@ function Invoke-OctoBuildRangeCore {
         }
         # A stamp only ever describes a build that succeeded: gone while the repository is built.
         # Also in a run that records no stamps: its build replaces the output an existing stamp vouches for.
+        & $clearStaleRestore $entry $decision
         if ($purgeEnabled -and $entry.Mode -ne 'none') { Remove-OctoBuildStamp -stampRoot $stampRoot -repo $entry.Name }
         $repoWatch = [System.Diagnostics.Stopwatch]::StartNew()
         $events.Repo = $entry.Name
@@ -2008,6 +2030,7 @@ function Invoke-OctoBuildRangeCore {
                 skipUnchanged  = [bool]$skipUnchangedEnabled
                 builtCount     = @($results | Where-Object { $_.status -eq 'built' }).Count
                 skippedCount   = @($results | Where-Object { $_.status -eq 'skipped' }).Count
+                restoreCachesCleared = $restoreCleared
                 hint           = $testsHint
                 repositories   = @($results | ForEach-Object {
                         [ordered]@{

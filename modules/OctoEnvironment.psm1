@@ -1569,39 +1569,8 @@ function Write-OctoEnvironmentSyncSummary {
 
 $script:PackageScanSkippedFolders = [System.Collections.Generic.HashSet[string]]::new([string[]]@('node_modules', 'bin', 'obj', '.git', '.vs', '.idea', 'TestResults', 'packages', '.nuget-packages', 'dist', '.angular', 'artifacts', 'coverage', '.nx', '.cache'), [StringComparer]::OrdinalIgnoreCase)
 
-function Clear-OctoRestoreNoOpCache {
-    <#
-        Deletes the obj/project.nuget.cache files below a worktree (AB#9808). An adopted worktree was restored somewhere
-        else - against the base lane's feed and another package cache - and with that file in place a restore can report
-        "no-op" and keep the old assets, so the lane build compiles against packages that are not the lane's. Without it
-        the first lane build restores every project against the lane feed. project.assets.json stays (the restore
-        rewrites it). The walk never enters node_modules, bin, .git or the other folders the package scan skips, nor
-        symbolic links. Returns the number of files deleted.
-    #>
-    param([Parameter(Mandatory = $true)] [string]$path)
-    $removed = 0
-    $stack = [System.Collections.Generic.Stack[string]]::new()
-    $stack.Push($path)
-    while ($stack.Count -gt 0) {
-        $directory = $stack.Pop()
-        try {
-            foreach ($child in [IO.Directory]::EnumerateDirectories($directory)) {
-                if (([IO.File]::GetAttributes($child) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-                $name = [IO.Path]::GetFileName($child)
-                if ($name -ieq 'obj') {
-                    $cache = Join-Path $child 'project.nuget.cache'
-                    if ([IO.File]::Exists($cache)) { [IO.File]::Delete($cache); $removed++ }
-                    continue
-                }
-                if ($script:PackageScanSkippedFolders.Contains($name)) { continue }
-                $stack.Push($child)
-            }
-        }
-        catch [System.UnauthorizedAccessException] { continue }
-        catch [System.IO.IOException] { continue }
-    }
-    return $removed
-}
+# Clear-OctoRestoreNoOpCache (obj/project.nuget.cache below a worktree, so its next restore is a real one) lives in
+# OctoBuildStamp.psm1: Invoke-BuildRange clears it too, for a repository whose consumed packages changed.
 
 function Get-OctoPackageScanFiles {
     <#
@@ -3172,6 +3141,9 @@ function Invoke-BuildEnvironment {
         refreshCatalogs = [bool]$refreshCatalogs
         skipUnchanged   = -not $buildUnchanged
         repoInputs      = $repoInputs
+        # The lane's own package cache: a 999.0.0 folder that differs from the lane feed (extracted before a sync or a
+        # rebuild of the package elsewhere) is purged before the first build instead of being restored silently.
+        purgeStaleCache = $true
     }
     if ($selection.Skipped.Count -gt 0) {
         $skipRepos = @{}
