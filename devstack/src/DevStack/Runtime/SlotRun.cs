@@ -105,6 +105,15 @@ public sealed class SlotRun
         }
     }
 
+    /// <summary>The repository a live service of the slot runs from (its plan's repo path), or null when it does not run.</summary>
+    public string? LiveRepoPath(string service)
+    {
+        lock (_lock)
+        {
+            return _services.Values.FirstOrDefault(i => i.IsAlive && i.Plan.Name == service)?.Plan.RepoPath;
+        }
+    }
+
     /// <summary>
     ///     The services the slot runs, for the identity overlay: the live services' names and, for a profile instance, also the
     ///     configured service it is a copy of (its identityClients are the base service's). Null when nothing runs.

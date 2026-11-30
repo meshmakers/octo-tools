@@ -16,7 +16,7 @@ BeforeAll {
         [pscustomobject]@{ services = [pscustomobject]@{
                 assets = 'https://assets{0}.example.test/'; identity = 'https://id{0}.example.test/'
                 bots = 'https://bots{0}.example.test/'; communication = 'https://comm{0}.example.test/'
-                reporting = 'https://rep{0}.example.test/'; ai = 'https://ai{0}.example.test/' } }
+                reporting = 'https://rep{0}.example.test/'; ai = 'https://ai{0}.example.test/'; mcp = 'https://mcp{0}.example.test/' } }
     }
     Import-Module (Join-Path $modules 'Register-OctoCliContext.psm1') -Force
 
@@ -54,6 +54,18 @@ Describe 'single tenant (unchanged behaviour)' {
         Register-OctoCliContext -Installation inst -TenantId t -UriSuffix pr1 -NoSwitch -NoLogin 6>$null | Out-Null
         $script:Cli[0] | Should -Contain 'inst_pr1_t'
         $script:Cli[0] | Should -Contain 'https://assets-pr1.example.test/'
+    }
+    It '-IncludeAi and -IncludeMcp add the AI and MCP URIs' {
+        Install-CliMock
+        Register-OctoCliContext -Installation inst -TenantId t -IncludeAi -IncludeMcp -NoSwitch -NoLogin 6>$null | Out-Null
+        $add = $script:Cli[0]
+        $add[[array]::IndexOf($add, '-aisu') + 1] | Should -Be 'https://ai.example.test/'
+        $add[[array]::IndexOf($add, '-msu') + 1] | Should -Be 'https://mcp.example.test/'
+    }
+    It 'without -IncludeMcp the context gets no MCP URI' {
+        Install-CliMock
+        Register-OctoCliContext -Installation inst -TenantId t -IncludeAi -NoSwitch -NoLogin 6>$null | Out-Null
+        $script:Cli[0] | Should -Not -Contain '-msu'
     }
     It 'throws when AddContext fails' {
         Install-CliMock { $global:LASTEXITCODE = 3 }

@@ -121,6 +121,9 @@ Owns `Tools/SlotOpsTools.cs`, `Tools/SlotTools.cs` (renamed as above), `Runtime/
   `Methods__ValidateRegistrations=false` (env key `OCTO_METHODS__VALIDATEREGISTRATIONS` or the key the service reads)
   for the communication controller in every non-default slot. Reason: its CK method validation needs
   System.Communication in the system tenant, which nothing installs on a fresh database (platform bug, follow-up below).
+  Removed (2026-11-30): the controller now starts after the asset repository, which installs the model,
+  and without the validation every CK method call failed with `METHOD_FORBIDDEN`. Identity gets
+  `OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS=true` in every non-default slot instead (row `identityPasswordMethods`).
 - First start of a lane stack: once the stack is healthy the daemon runs the setup by itself - admin bootstrap, octo-cli
   installation entry and contexts, login, identity overlay - idempotent, each step reported in the start result; a
   failed step is a warning that names `stack_setup`. `stack_setup(owner, lane)` re-runs the steps.

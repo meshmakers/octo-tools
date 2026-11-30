@@ -501,6 +501,10 @@ public sealed class SlotTests : IDisposable
         installation["services"]!["identity"]!.GetValue<string>().Should().Be("https://localhost:5103/");
         installation["services"]!["assets"]!.GetValue<string>().Should().Be("https://localhost:5101/");
         installation["services"]!["ai"]!.GetValue<string>().Should().Be("https://localhost:5119/");
+        installation["services"]!["mcp"]!.GetValue<string>().Should().Be("https://localhost:5117/", "the contexts get mcpServicesUri too");
+        SlotOperations.IncludeSwitches(installation).Should().Be(" -IncludeReporting -IncludeAi -IncludeMcp");
+        SlotOperations.IncludeSwitches(new System.Text.Json.Nodes.JsonObject { ["services"] = new System.Text.Json.Nodes.JsonObject { ["assets"] = "x" } })
+            .Should().BeEmpty("a service the installation lacks is never asked for: Register-OctoCliContext would throw");
 
         SlotArtifacts.ApplyCommand(second, "/state/slots/second/identity-overlay.yaml").Should()
             .Contain("octo-cli --context local-second_octosystem @args").And.Contain("Invoke-IdentityOverlay -OverlayFile '/state/slots/second/identity-overlay.yaml'");

@@ -112,7 +112,7 @@ about. The `name` is what you pass via the `-Installation` parameter.
 | Field | Description |
 | --- | --- |
 | `name`     | Identifier used on the `-Installation` parameter and in the resulting `octo-cli` context name. |
-| `services` | Map of service-key → URL template. Required keys: `assets`, `identity`, `bots`, `communication`. Optional: `reporting`, `ai`. |
+| `services` | Map of service-key → URL template. Required keys: `assets`, `identity`, `bots`, `communication`. Optional: `reporting`, `ai`, `mcp` (used with `-IncludeReporting`, `-IncludeAi`, `-IncludeMcp`). |
 
 #### Service-URL templates
 

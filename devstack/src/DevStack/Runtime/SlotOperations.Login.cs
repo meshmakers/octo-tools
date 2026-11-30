@@ -91,6 +91,13 @@ public sealed partial class SlotOperations
         }
 
         var installation = SlotArtifacts.InstallationName(target.Slot);
+        if (needsClient && IdentityModelVersion.LoginBlocker(IdentityRepoPath(target), target.Environment) is { } blocker)
+        {
+            // octo-cli would fail at createClient after the start with no way out; say it before, and change nothing.
+            return new SlotLoginResult(target.Slot.Name, clientId, secretFile, false, false, [], ShellLines(clientId, secretFile),
+                ["Nothing was done: the identity service is too old for the login step.", blocker], null);
+        }
+
         var notes = new List<string>();
         if (register)
         {
@@ -204,6 +211,12 @@ public sealed partial class SlotOperations
         return new SlotLoginResult(target.Slot.Name, clientId, secretFile, created, success, states, shell, notes,
             marker != null ? null : Scrub(PwshRunner.Tail(result.Output, 20), secretFile, adminFile));
     }
+
+    /// <summary>The repository the slot's identity service runs from, or null when it does not run (then nothing is checked).</summary>
+    private string? IdentityRepoPath(SlotTarget target) =>
+        supervisor.Registry.Known().Any(k => k.Slot.Name == target.Slot.Name)
+            ? supervisor.Slot(target.Slot.Name).LiveRepoPath("identityServices")
+            : null;
 
     /// <summary>What a shell needs so octo-cli re-acquires the token itself; the secret is read from the file, never printed.</summary>
     internal static IReadOnlyList<string> ShellLines(string clientId, string secretFile) =>

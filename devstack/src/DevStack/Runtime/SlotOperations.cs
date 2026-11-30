@@ -305,6 +305,17 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
         return await RegisterOctoCliCoreAsync(target, tenants, login, cancellationToken);
     }
 
+    /// <summary>
+    ///     The Register-OctoCliContext switches for the optional services the installation entry has: without them the
+    ///     contexts lack reportingServicesUri, aiServicesUri and mcpServicesUri, and EnableAi or an MCP call fails on them.
+    /// </summary>
+    internal static string IncludeSwitches(JsonObject entry)
+    {
+        var services = entry["services"] as JsonObject;
+        return string.Concat(new[] { ("reporting", " -IncludeReporting"), ("ai", " -IncludeAi"), ("mcp", " -IncludeMcp") }
+            .Where(s => services?.ContainsKey(s.Item1) == true).Select(s => s.Item2));
+    }
+
     private async Task<OctoCliRegistration> RegisterOctoCliCoreAsync(SlotTarget target, IReadOnlyList<string> tenants, bool login, CancellationToken cancellationToken)
     {
         var config = store.Load();
@@ -324,7 +335,7 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
         }
 
         var call = $"Register-OctoCliContext -Installation {PwshRunner.Quote(name)} -TenantId @({string.Join(",", tenants.Select(PwshRunner.Quote))}) -NoSwitch" +
-                   (login ? "" : " -NoLogin") + " -Json";
+                   IncludeSwitches(entry) + (login ? "" : " -NoLogin") + " -Json";
         var result = await pwsh.RunAsync(ServicePlanner.OctoToolsPath(config), BuildPlanner.RootPrelude(ServicePlanner.RootPath(config)) + call,
             new PwshRunOptions { Timeout = TimeSpan.FromMinutes(login ? 10 : 2), Environment = new Dictionary<string, string?> { ["OCTO_TOOLS_CONFIG"] = file } },
             cancellationToken);

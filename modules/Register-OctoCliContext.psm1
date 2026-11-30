@@ -40,6 +40,9 @@ function Register-OctoCliContext {
     .PARAMETER IncludeAi
         If set, also registers the AI service URI (-aisu).
 
+    .PARAMETER IncludeMcp
+        If set, also registers the MCP service URI (-msu) from the installation's `services.mcp`.
+
     .PARAMETER NoSwitch
         If set, skips 'UseContext' so the active context stays unchanged.
 
@@ -69,6 +72,7 @@ function Register-OctoCliContext {
 
         [switch]$IncludeReporting,
         [switch]$IncludeAi,
+        [switch]$IncludeMcp,
         [switch]$NoSwitch,
         [switch]$NoLogin,
         [switch]$Json
@@ -85,7 +89,7 @@ function Register-OctoCliContext {
     foreach ($tenant in $tenants) {
         try {
             $results += Register-OctoCliContextForTenant -Inst $inst -Installation $Installation -TenantId $tenant `
-                -UriSuffix $UriSuffix -IncludeReporting:$IncludeReporting -IncludeAi:$IncludeAi `
+                -UriSuffix $UriSuffix -IncludeReporting:$IncludeReporting -IncludeAi:$IncludeAi -IncludeMcp:$IncludeMcp `
                 -SwitchContext:$switchContext -NoLogin:$NoLogin -Json:$Json -Quiet:$multi
         }
         catch {
@@ -116,7 +120,7 @@ function Register-OctoCliContextForTenant {
     # under -Json it returns the action result instead of writing it so the caller can aggregate.
     [CmdletBinding()]
     param($Inst, [string]$Installation, [string]$TenantId, [string]$UriSuffix, [switch]$IncludeReporting,
-        [switch]$IncludeAi, [switch]$SwitchContext, [switch]$NoLogin, [switch]$Json, [switch]$Quiet)
+        [switch]$IncludeAi, [switch]$IncludeMcp, [switch]$SwitchContext, [switch]$NoLogin, [switch]$Json, [switch]$Quiet)
 
     $inst = $Inst
     $NoSwitch = -not $SwitchContext
@@ -140,6 +144,7 @@ function Register-OctoCliContextForTenant {
     $csu  = Resolve-ServiceUri 'communication'
     $rsu  = if ($IncludeReporting) { Resolve-ServiceUri 'reporting' } else { $null }
     $aisu = if ($IncludeAi)        { Resolve-ServiceUri 'ai' }        else { $null }
+    $msu  = if ($IncludeMcp)       { Resolve-ServiceUri 'mcp' }       else { $null }
 
     $addArgs = @(
         '-c', 'AddContext',
@@ -165,6 +170,11 @@ function Register-OctoCliContextForTenant {
     }
     else {
         if (-not $Json -and -not $Quiet) { Write-Host "Excluding AI" }
+    }
+
+    if ($IncludeMcp) {
+        if (-not $Json -and -not $Quiet) { Write-Host "Including MCP" }
+        $addArgs += @('-msu', $msu)
     }
 
     if ($Json) {

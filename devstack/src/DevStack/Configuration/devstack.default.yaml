@@ -171,7 +171,9 @@ services:
     logName: CommunicationControllerServices
     # Also after the asset repository (AB#9377): at its start the controller checks its CK method handlers against the
     # system tenant's CK cache, and a check while the asset repository still sets up that tenant fails ("no such method").
-    startAfter: [identityServices, assetRepoServices]
+    # And after the bot: System.Communication needs System.Bot, which the bot installs; in a fresh slot the
+    # controller started before it finds no System.Communication and stops ("missing dependencies: System.Bot").
+    startAfter: [identityServices, assetRepoServices, botServices]
 
   platformServices:
     description: Platform services (tenant _configuration discovery)
@@ -601,14 +603,16 @@ slotDerivations:
     - id: aiWorkspaceMcpUrl
       keys: [OCTO_AIWORKSPACE__MCPSERVERURL]
       value: "http://localhost:{port.mcpServices.http}/mcp"
-    # ---- work-arounds ----
-    # Platform bug: every new slot starts with an empty system database, and nothing installs the CK model
-    # System.Communication (Adapter.DeployUpdate, ...) into its system tenant. The communication controller's CK method
-    # validation at its start (octo-common-services CkMethodHandlerValidationService, Methods:ValidateRegistrations)
-    # then refuses the start. Off in every non-default slot until the platform installs the model; the default slot keeps
-    # the validation.
-    - id: communicationMethodValidation
-      keys: [OCTO_METHODS__VALIDATEREGISTRATIONS]
-      value: "false"
-      services: [communicationControllerServices]
+    # ---- CK methods ----
+    # The communication controller keeps its CK method validation (Methods:ValidateRegistrations, default true) in every
+    # slot: without it no registration gets its definition and the controller refuses every call with METHOD_FORBIDDEN
+    # (UnknownMethod). It starts after the asset repository (startAfter), which installs
+    # System.Communication into the slot's system tenant, so the validation finds the methods there.
+    # The identity service offers the password methods (System.Identity/Client.CreateClient-1, User.Create-1, ...) only
+    # with Methods:Identity:EnablePasswordMethods=true; the login step of the slot's setup creates its client with them
+    # (local stacks only). The default slot takes the value from your configuration.
+    - id: identityPasswordMethods
+      keys: [OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS]
+      value: "true"
+      services: [identityServices]
 # <<< built-in slotDerivations
