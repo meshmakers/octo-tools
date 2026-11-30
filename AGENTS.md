@@ -83,7 +83,7 @@ deletes it with its data).
 - **No credential or token reaches a command line, a log or `-Json`.** Feed URLs with `user:password@` are masked by
   `Hide-OctoUrlCredentials` (`modules/OctoBuildOrder.psm1:226`) wherever the build cmdlets print or return their MSBuild
   properties (`modules/Invoke-BuildRange.psm1:517`, `:1490`), and the credentials themselves travel in an owner-only
-  `RestoreConfigFile` (`modules/OctoEnvironment.psm1:2902`; test `tests/OctoEnvironment.Tests.ps1:648`).
+  `RestoreConfigFile` (`modules/OctoEnvironment.psm1:3056`; test `tests/OctoEnvironment.Tests.ps1:648`).
   `Invoke-OctoTenantSweep` never opens the octo-cli context file and scrubs token-shaped text (test
   `tests/OctoTenantSweep.Tests.ps1:164-172` also fails when its source gains a file or web cmdlet). `-Json` of
   `Get-RancherKubeConfig` and `Request-BreakGlassKubeConfig` carries metadata only
@@ -91,7 +91,7 @@ deletes it with its data).
   that handles a token follows the same pattern and adds a canary test like `tests/OctoTenantSweep.Tests.ps1`
   (canary defined at `:17`, asserted at `:141-157`).
 - **Four pieces of logic have a twin elsewhere; change both together.** The start order of
-  `Start-Octo` (`modules/Start-Octo.psm1:375`) and the built-in `startAfter` of the daemon, pinned by
+  `Start-Octo` (`modules/Start-Octo.psm1:427`) and the built-in `startAfter` of the daemon, pinned by
   `devstack/tests/DevStack.Tests/ConfigurationTests.cs:143-156`; `modules/scripts/Sync-CkIntermediateVersions.ps1`, a
   verbatim copy of the step `templates/steps/ck-sync-intermediate-versions.yml` of `octo-pipeline-templates`
   (`modules/Sync-OctoCkIntermediateVersions.psm1:20`); `modules/Update-OctoCrateDb.psm1:3-4` and the customer script

@@ -520,7 +520,24 @@ and log paths. `include=["raw"]` adds the cmdlets' `-Json` documents and the out
   (`Stop-Octo -branch`, then waits until their processes are gone). When the scan of those processes fails (an error
   while reading the OS, e.g. a pid seen twice), no call fails because of it: the processes outside the daemon are
   unknown then, `stack_status` says so in `external.warning` and a job's plan in a warning, and the job runs without that
-  check (AB#9556).
+  check (AB#9556). One process the scan cannot analyse does not hide the others (AB#9924): it is left out, every other
+  process is reported as usual, `external.warning` stays empty, and `external.skipped` names it by `pid`, `executable` (the
+  image name Windows reports with the process, elsewhere the file name of the first word of its command line, which ends
+  at a blank, a quote or a control character - a program path with a blank gives only its first part) and
+  `exceptionType` - never its command line, an argument, its location or the exception message; a job's plan names the
+  processes left out the same way in a warning, and the job runs without checking them; `admin_profile_save` with an
+  external group key names them the same way in a note, because the saved profile may lack a service one of them runs.
+  A process running a configured service .dll is never left out because its location cannot be read or its repository
+  cannot be determined: it is reported without a repository path, and a job whose plan holds that service's repository
+  counts it as a conflict ("could not determine where pid ... runs from"). When the locations cannot be read all at
+  once, each process is read on its own: a listener without a service .dll whose location cannot be read is left out
+  (`external.skipped`), a service .dll stays reported without a location, a Claude Code session that is no listener
+  itself keeps an unknown working directory (one that listens is a listener like any other); a failing read never fails
+  the scan. On Windows a NUL character in a command line is read as a blank (a program that splits its own
+  command line in place leaves NULs where the blanks were; zenon's `zenDBSrv.exe` carries such NULs), so its arguments
+  stay separate for the secret masks and for its location. A location that is still no valid path lies in no repository: a listener
+  without a service .dll is then no stack service and is not reported at all; a process running a configured service
+  .dll is still reported, without a repository path.
 - While a build runs, no service starts from its repos (for range and all: from its lane); `stack_start` and
   `service_start` name the build and its owner. Jobs run strictly first in, first out. A job that needs the lease
   checks right before it runs that its owner still holds it (otherwise it fails with `failedStep: "preflight"`) and pins
@@ -919,11 +936,29 @@ reports every step's outcome in the start result (`setup`, a one-line note, a wa
 
 | Step | What it does | Later starts |
 |---|---|---|
-| `admin` | The first admin of the fresh system database (`POST /<systemTenant>/api/setup/create-admin` on the slot's identity port). The password is generated and written to an owner-only (600) file - `<lane>/.octo/admin-credentials.json`, for a named slot its state folder - and never part of an answer. | unchanged: the database has users (the API answers 404) or the credentials file exists (never overwritten) |
+| `admin` | The first admin of the fresh system database (`POST /<systemTenant>/api/setup/create-admin` on the slot's identity port). Email and password come from the shared admin file (below) when it is there and usable; otherwise the password is generated (24 characters) and the admin is `admin@<slot>.local`. Either way they are written to an owner-only (600) file - `<lane>/.octo/admin-credentials.json`, for a named slot its state folder - and are never part of an answer. | unchanged: the database has users (the API answers 404) or the credentials file exists (never overwritten) |
 | `octoCli` | Merges the installation entry `local-<slot>` into the octo-tools config (`~/.config/octo-tools/installations.json` or `OCTO_TOOLS_CONFIG`; a backup copy first, an entry of the same name is replaced) and registers the contexts `local-<slot>_<tenant>` with `Register-OctoCliContext -NoSwitch -NoLogin`. The active context never changes. | the same, idempotent |
 | `login` | Logs the contexts in without a browser (AB#8834). The first time it creates the client-credentials client `devstack-<slot>` in the slot's system tenant (role TenantManagement, mirrored into child tenants): an `octo-cli -c LogIn` device login of the system context is approved with the admin's session (`POST /<tenant>/api/auth/login`, `POST /connect/deviceverification`; the password is read from the credentials file inside the script), then `AddClientCredentialsClient -apic`, `AddClientToRole -r TenantManagement`, `ProvisionClientInExistingTenants`. The secret is generated by the daemon and written to `<lane>/.octo/octo-cli-client.secret` (600) before the client exists; no tool returns it. The device login is dropped again right after (the context is registered anew), and every context is logged in with `LogInClientCredentials --context <ctx>`. | only the login: the token lasts about an hour and has no refresh token |
 | `overlay` | Applies the identity overlay through the context `local-<slot>_octosystem` (`Invoke-IdentityOverlay`); overlays of app clients in another tenant (`identity-overlay.<tenant>.yaml`) go through that tenant's context when it exists and the setup logged that tenant in. A failure names its cause: the exit code, the number of failed clients, or a missing result. | the same, idempotent |
 
+- **One admin password for every lane stack** (AB#9865): put a file `<base lane>/.octo/admin-credentials.json` (the base
+  lane is `defaultCheckout`, usually `<rootPath>/branches/main`; the shared stack keeps its own admin in that same file)
+  and every lane stack set up for the first time afterwards gets that admin. Format: the lane file's, so a copy of a
+  lane's `.octo/admin-credentials.json` works - `{"email": "<you>@<domain>", "password": "<password>"}`; `email` is
+  optional (without it the admin is `admin@<slot>.local`), other fields (`tenant`, `url`, `slot`, `createdAt`) are
+  ignored. The lane file is still written, with the values used, and the login step reads it as before.
+  - Used only when the file is **owner-only**: on macOS/Linux no group or other mode bits (`chmod 600`), on Windows the
+    file's owner is the current user. A file that is not owner-only, a symbolic link, unreadable, larger than 64 KB, not
+    a JSON object or without a non-empty string `password` is not used: the setup warns (the warning names the file and
+    the problem, never a value from it) and the admin gets a generated password, as without the file.
+  - A password that breaks an identity password rule - at least 8 characters, an uppercase and a lowercase letter
+    (A-Z, a-z), a digit (0-9) and a symbol of ``!@$?_-#%&'()*+,./:;<=>[]^`{|}~`` (a space, `"`, `\` or a non-ASCII
+    character is no symbol; 24 characters are not needed) - **fails** the `admin` step with the rule named;
+    there is no fallback. Correct the file (or remove it) and repeat the step:
+    `stack_setup(owner, lane="<lane>", steps=["admin"])`. An error of the identity's create-admin call is passed on with
+    the password cut out.
+  - Only lane stacks read it, on their first setup: a lane whose `.octo/admin-credentials.json` exists keeps its admin
+    (existing lanes are not changed), and a named slot without a lane and the shared stack never use it.
 - `stack_setup(owner, lane | slot, steps?, tenants?, renew?, session?)` runs the steps again - all by default, or some
   (`steps=["login"]` when the token expired; the answer's `shell` holds lines that let octo-cli re-acquire it by itself,
   reading the secret from the file). `tenants` adds contexts for further tenants (in a child tenant the client has roles
