@@ -39,6 +39,31 @@ public sealed class InfraStatusTests : IDisposable
         pwsh.Calls.Should().BeEmpty("no pwsh and no kubectl wait on a Docker that is down");
     }
 
+    [Theory]
+    [InlineData(true, "no answer within 60 s")]
+    [InlineData(false, "returned no JSON (exit code 1)")]
+    public async Task With_docker_up_the_status_run_gets_the_timeout_and_a_run_without_json_has_a_reason(bool timedOut, string reason)
+    {
+        var store = _checkout.WriteConfig("""
+                                            alpha:
+                                              repo: octo-a
+                                              command: pwsh
+                                          """);
+        var pwsh = new FakePwsh
+        {
+            Build = (_, _, _) => Task.FromResult(timedOut ? new PwshResult(-1, "", TimedOut: true, Canceled: false) : new PwshResult(1, "something broke\n", false, false))
+        };
+        var docker = new DockerVm(store, args => args.StartsWith("info", StringComparison.Ordinal) ? (0, """{"NCPU":8,"MemTotal":16745033728}""") : (0, ""));
+
+        var result = await new InfoTools(store, docker, pwsh).Infra(cancellationToken: Ct);
+
+        var (body, options) = pwsh.Calls.Should().ContainSingle().Which;
+        body.Should().Contain("Get-OctoKubernetesStatus -SkipS3Probe -Json");
+        options.Timeout.Should().Be(TimeSpan.FromSeconds(60), "the status run is limited, so a hanging cmdlet cannot hang infra_status");
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Contain(reason);
+    }
+
     [Fact]
     public void A_timed_out_run_without_json_names_the_timeout()
     {

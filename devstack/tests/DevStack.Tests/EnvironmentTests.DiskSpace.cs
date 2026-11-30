@@ -55,6 +55,25 @@ public sealed partial class EnvironmentTests
     }
 
     [Fact]
+    public void A_refusal_right_after_a_restart_waits_for_the_first_measurements_and_names_the_largest_lanes_with_size()
+    {
+        var (_, _, store) = CreateQueue();
+        Env("ab1-big", ["octo-a"]);
+        Env("ab2-small", ["octo-b"]);
+        var sizes = new Dictionary<string, double> { ["ab1-big"] = 21.4, ["ab2-small"] = 3 };
+        var disk = new DiskSpace(store, _ => (long)(12.5 * GiB), folder =>
+        {
+            Thread.Sleep(200); // a measurement that is not done when the guard first looks
+            return ((long)(sizes[Path.GetFileName(folder).Replace("wt-", "", StringComparison.Ordinal)] * GiB), null);
+        }) { MeasureInBackground = true };
+
+        var refused = ((Action)(() => disk.Guard("lane_create"))).Should().Throw<InvalidOperationException>().Which.Message;
+
+        refused.Should().Contain("ab1-big 21.4 GiB").And.Contain("ab2-small 3 GiB").And.NotContain("size not measured yet");
+        refused.IndexOf("ab1-big", StringComparison.Ordinal).Should().BeLessThan(refused.IndexOf("ab2-small", StringComparison.Ordinal), "largest first");
+    }
+
+    [Fact]
     public async Task Lane_create_runs_between_the_thresholds_and_its_answer_warns()
     {
         var (queue, supervisor, store) = CreateQueue();

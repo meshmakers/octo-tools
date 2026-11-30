@@ -82,6 +82,28 @@ Describe 'Get-OctoKubernetesStatus -Json when something does not answer' {
         Should -Invoke Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus -ParameterFilter { $FilePath -eq 'kubectl' } -Times 5 -Exactly
     }
 
+    It 'reports step kind, not a missing cluster, when kind get clusters <case>' -ForEach @(
+        @{ case = 'times out'; ExitCode = -1; TimedOut = $true; Expected = 'did not answer within 5 s' }
+        @{ case = 'fails or kind is missing'; ExitCode = -1; TimedOut = $false; Expected = 'exit code -1.*PATH' }
+    ) {
+        Mock Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus -ParameterFilter { $FilePath -eq 'docker' } {
+            [pscustomobject]@{ ExitCode = 0; Output = "28.0.1`n"; TimedOut = $false }
+        }
+        Mock Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus -ParameterFilter { $FilePath -eq 'kind' } {
+            [pscustomobject]@{ ExitCode = $ExitCode; Output = ''; TimedOut = $TimedOut }
+        }
+        Mock Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus -ParameterFilter { $FilePath -notin 'docker', 'kind' } {
+            throw 'no call may follow a kind that did not answer'
+        }
+
+        $result = (Get-OctoKubernetesStatus -Json | ConvertFrom-Json).data
+        $result.dockerReachable | Should -BeTrue
+        $result.PSObject.Properties.Name | Should -Not -Contain 'clusterExists'
+        $result.step | Should -Be 'kind'
+        $result.reason | Should -Match $Expected
+        $result.nextStep | Should -Match 'kind version'
+    }
+
     It 'says the cluster does not exist without asking kubectl' {
         Mock Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus -ParameterFilter { $FilePath -eq 'docker' } {
             [pscustomobject]@{ ExitCode = 0; Output = "28.0.1`n"; TimedOut = $false }

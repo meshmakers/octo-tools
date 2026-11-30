@@ -65,10 +65,16 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
     /// <summary>A size older than this is measured again (in the background).</summary>
     public static TimeSpan SizeMaxAge { get; set; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>How long a refusal waits for lane sizes that are not measured yet, so it can name the largest lanes.</summary>
+    public static TimeSpan RefuseMeasureWait { get; set; } = TimeSpan.FromSeconds(5);
+
     private readonly ConcurrentDictionary<string, LaneDiskUsage> _sizes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Task> _measuring = new(StringComparer.Ordinal);
 
-    private DateTimeOffset Now => (clock ?? (() => DateTimeOffset.Now))();
+    /// <summary>Tests: measure with the fake in the background, as the daemon does with the real measurement.</summary>
+    internal bool MeasureInBackground { get; init; }
+
+    private DateTimeOffset Now =>(clock ?? (() => DateTimeOffset.Now))();
 
     /// <summary>Free GiB of the volume that holds <paramref name="path" />; null when it cannot be read.</summary>
     public double? FreeGb(string path)
@@ -120,7 +126,7 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
         });
         if (_measuring.TryAdd(lane, task))
         {
-            if (measure != null)
+            if (measure != null && !MeasureInBackground)
             {
                 task.RunSynchronously(); // tests: deterministic
             }
@@ -175,6 +181,22 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
     public string? Guard(string call)
     {
         var check = Check();
+        if (check.Verdict == "refuse" && check.LargestLanes.Any(l => l.SizeGb == null))
+        {
+            // A refusal must name the largest lanes with their size: after a daemon restart no lane is measured yet, so wait
+            // briefly for the measurements Check just started and judge again.
+            try
+            {
+                MeasuringDone().Wait(RefuseMeasureWait);
+            }
+            catch (AggregateException)
+            {
+                // a failed measurement leaves that lane without a size
+            }
+
+            check = Check();
+        }
+
         return check.Verdict switch
         {
             "refuse" => throw new InvalidOperationException($"{call} refused: {check.Message}"),
@@ -219,7 +241,10 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
         }
     }
 
-    /// <summary>Bytes of every file below <paramref name="folder" /> (symbolic links not followed) and the newest write.</summary>
+    /// <summary>
+    ///     Bytes of every file below <paramref name="folder" /> (symbolic links not followed) and the newest write. This is the
+    ///     apparent size: a file the file system shares with another (an APFS clone of a package cache) counts in full.
+    /// </summary>
     internal static (long Bytes, DateTimeOffset? LastWrite) Measure(string folder)
     {
         long bytes = 0;

@@ -40,9 +40,11 @@ the other octo-tools cmdlets. `infra_status` shows its state.
 `infra_status` fails fast instead of hanging: it asks `docker info` first (5 s), and a Docker engine that does not
 answer returns within about 10 s `success: false` with `reason` "Docker engine not reachable ..." and the next step (start
 Docker Desktop, then call it again) - no pwsh and no kubectl run then. `Get-OctoKubernetesStatus -Json` gives every docker,
-kind, kubectl and helm call a timeout (`-RequestTimeoutSeconds`, default 5; kubectl also gets `--request-timeout`) and checks the
-API server (`/readyz`) before it reads pods: an API server that does not answer ends the read within about 15 s with `step:
-apiServer`, `reason` and `nextStep`. The whole run is limited to 60 s; a timeout, a run without JSON or a missing cluster always
+kind, kubectl and helm call of the status read a timeout (`-RequestTimeoutSeconds`, default 5; kubectl also gets
+`--request-timeout`; the S3 store probe, which `infra_status` skips, has none of its own) and checks the API server
+(`/readyz`) before it reads pods: a `kind get clusters` that times out or fails ends the read with `step: kind` (never as a
+missing cluster), an API server that does not answer ends it within about 15 s with `step: apiServer`, each with `reason` and
+`nextStep`. The whole run is limited to 60 s; a timeout, a run without JSON or a missing cluster always
 come back with a non-empty `reason`. `stack_attention` lists a Docker engine that does not answer (`kind: infra`) and
 `setup_check` its Docker item, both from the same `docker info` probe.
 
@@ -1154,7 +1156,10 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   else `caution`), and also a Docker VM disk below `diskSpace.warnFreeGb` and a Docker engine that does not answer (`kind:
   infra`, `stop`). `lane_list` shows per lane `disk` (`sizeGb`, `measuredAt`, `ageMinutes`, `lastActivity` = newest write in
   the folder) and `volumeFreeGb`: sizes are measured in the background (symbolic links not followed) and refreshed when older
-  than 10 minutes, so a call never waits for them; a lane measured for the first time has no size yet. To free space: remove
+  than 10 minutes, so a call never waits for them; a lane measured for the first time has no size yet - only a refusal waits up
+  to 5 s for the first measurements, so it names the largest lanes with their size also right after a daemon restart. The
+  size is the apparent size (the sum of the file lengths): a package cache the lane cloned from the base lane (APFS clone)
+  counts in full, so `lane_remove` may free less than `sizeGb` says. To free space: remove
   merged lanes with `lane_remove`, then `docker system prune` for unused images; `config_get` shows the thresholds.
 - **Tenant management in a lane stack without a browser** (AB#8834): the `login` step of the setup (see "Setup of a lane
   stack"); `stack_setup(owner, lane, steps=["login"])` logs the contexts in again when the token expired.

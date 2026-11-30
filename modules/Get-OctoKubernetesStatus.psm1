@@ -58,13 +58,22 @@ function Get-OctoKubernetesStatusProblem {
     .SYNOPSIS
         Why the status cannot be read (pure): step, reason and next step; null when the probe answered.
     #>
-    param($DockerProbe, $ApiProbe, [string]$ClusterName = 'kind', [int]$TimeoutSeconds = 5)
+    param($DockerProbe, $KindProbe, $ApiProbe, [string]$ClusterName = 'kind', [int]$TimeoutSeconds = 5)
     if ($null -ne $DockerProbe -and ($DockerProbe.ExitCode -ne 0 -or -not "$($DockerProbe.Output)".Trim())) {
         $why = if ($DockerProbe.TimedOut) { "did not answer within $TimeoutSeconds s" } else { 'is not running or not reachable' }
         return [ordered]@{
             step     = 'docker'
             reason   = "Docker engine not reachable: docker info $why."
             nextStep = 'Start Docker Desktop (or the Docker engine), wait until it runs, then read the status again.'
+        }
+    }
+    if ($null -ne $KindProbe -and $KindProbe.ExitCode -ne 0) {
+        # A kind that does not answer or is missing must not read as "no cluster": that would send the caller to an install.
+        $why = if ($KindProbe.TimedOut) { "did not answer within $TimeoutSeconds s" } else { "failed with exit code $($KindProbe.ExitCode) (is kind installed and on PATH?)" }
+        return [ordered]@{
+            step     = 'kind'
+            reason   = "kind get clusters $why (Docker runs)."
+            nextStep = 'Check that kind is installed and on PATH (kind version); restart Docker Desktop when kind hangs, then read the status again.'
         }
     }
     if ($null -ne $ApiProbe -and $ApiProbe.ExitCode -ne 0) {
@@ -100,6 +109,11 @@ function Get-OctoKubernetesStatus {
             return
         }
         $clusters = Invoke-OctoStatusProbe -FilePath 'kind' -Arguments @('get', 'clusters') -TimeoutSeconds $RequestTimeoutSeconds
+        $problem = Get-OctoKubernetesStatusProblem -KindProbe $clusters -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
+        if ($problem) {
+            Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true } + $problem)
+            return
+        }
         if (-not ((("$($clusters.Output)" -split "`n") | ForEach-Object { $_.Trim() }) -contains $ClusterName)) {
             Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $false })
             return

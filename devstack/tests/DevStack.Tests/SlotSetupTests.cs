@@ -577,9 +577,9 @@ public sealed class SlotSetupTests : IDisposable
                                                         throw "unexpected $Uri"
                                                     }
                                                     function Register-OctoCliContext {
-                                                        param($Installation, [string[]]$TenantId, [switch]$NoSwitch, [switch]$NoLogin, [switch]$Json)
+                                                        param($Installation, [string[]]$TenantId, [switch]$NoSwitch, [switch]$NoLogin, [switch]$Json, [switch]$IncludeAi, [switch]$IncludeMcp)
                                                         $s = Get-Content -Raw -LiteralPath $env:FAKE_OCTO_STATE | ConvertFrom-Json -AsHashtable
-                                                        $s.calls += "Register $Installation $($TenantId -join ',')"
+                                                        $s.calls += "Register $Installation $($TenantId -join ',')" + $(if ($IncludeAi) { ' +ai' }) + $(if ($IncludeMcp) { ' +mcp' })
                                                         if (-not {{(registerFails ? "$true" : "$false")}}) {
                                                             foreach ($t in $TenantId) { $s.contexts["${Installation}_$t"] = @{ refresh = $false; client = $false } }
                                                         }
@@ -590,7 +590,8 @@ public sealed class SlotSetupTests : IDisposable
 
                                                     """;
 
-    private async Task<(JsonObject Marker, JsonObject State)> RunLoginScriptAsync(bool createClient, bool registerFails = false, bool failCreate = false)
+    private async Task<(JsonObject Marker, JsonObject State)> RunLoginScriptAsync(bool createClient, bool registerFails = false, bool failCreate = false,
+        string? includePrelude = null)
     {
         var folder = Path.Combine(_checkout.Root, "login");
         Directory.CreateDirectory(folder);
@@ -605,7 +606,8 @@ public sealed class SlotSetupTests : IDisposable
         var adminFile = Path.Combine(folder, SlotOperations.CredentialsFileName);
         File.WriteAllText(adminFile, """{"email":"admin@ab1-one.local","password":"Pw-Very-Secret-123!"}""");
         var script = SlotOperations.LoginScript("devstack-ab1-one", Lane, secretFile, adminFile, "https://localhost:1", "octosystem", "local-ab1-one",
-            ["local-ab1-one_octosystem", "local-ab1-one_meshtest"], createClient, renew: false, octoCli: ["pwsh", "-NoProfile", "-NonInteractive", "-File", fake]);
+            ["local-ab1-one_octosystem", "local-ab1-one_meshtest"], createClient, renew: false, octoCli: ["pwsh", "-NoProfile", "-NonInteractive", "-File", fake],
+            includePrelude: includePrelude);
 
         var psi = new System.Diagnostics.ProcessStartInfo("pwsh") { WorkingDirectory = folder };
         foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", Fakes(registerFails) + script })
@@ -646,6 +648,18 @@ public sealed class SlotSetupTests : IDisposable
         next["contexts"]!.AsArray().Should().OnlyContain(c => c!["loggedIn"]!.GetValue<bool>());
         nextState["calls"]!.AsArray().Select(c => c!.GetValue<string>()).Should().Equal(
             "LogInClientCredentials local-ab1-one_octosystem", "LogInClientCredentials local-ab1-one_meshtest");
+    }
+
+    [Fact]
+    public async Task The_system_context_registered_anew_after_the_admin_login_keeps_the_include_switches_the_checkout_knows()
+    {
+        // The fake Register-OctoCliContext knows -IncludeAi and -IncludeMcp but not -IncludeReporting (an older checkout).
+        var entry = new JsonObject { ["services"] = new JsonObject { ["reporting"] = new JsonObject(), ["ai"] = new JsonObject(), ["mcp"] = new JsonObject() } };
+
+        var (marker, state) = await RunLoginScriptAsync(createClient: true, includePrelude: SlotOperations.IncludePrelude(entry));
+
+        marker["error"].Should().BeNull();
+        state["calls"]!.AsArray().Select(c => c!.GetValue<string>()).Should().Contain("Register local-ab1-one octosystem +ai +mcp");
     }
 
     [Fact]

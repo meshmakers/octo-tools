@@ -42,7 +42,7 @@ public sealed class InfoTools(ConfigStore store, DockerVm? docker = null, IPwshR
     [Description("Shows the status of the local kind infrastructure every stack shares (MongoDB, CrateDB, RabbitMQ pods, Helm releases, host " +
                  "ports) via Get-OctoKubernetesStatus -SkipS3Probe -Json, and the Docker VM (docker: memory, CPUs, diskFreeGb of its disk, which " +
                  "holds the CrateDB and MongoDB data; diskWarning below diskSpace.warnFreeGb). Fails fast with a reason: Docker not running " +
-                 "answers within about 10 s (step docker), an API server that does not answer within about 15 s (step apiServer, every kubectl " +
+                 "answers within about 10 s (step docker), a kind that does not answer or is missing gives step kind, an API server that does not answer within about 15 s (step apiServer, every kubectl " +
                  "call has a request timeout); success=false always carries 'reason' with the next step. The infrastructure itself is not " +
                  "managed by this server. Read-only.")]
     public Task<InfraStatusResult> Infra(
@@ -80,7 +80,7 @@ public sealed class InfoTools(ConfigStore store, DockerVm? docker = null, IPwshR
         string? reason = null;
         if (data?["reason"]?.GetValue<string>() is { } stepReason)
         {
-            // The cmdlet stopped at a step that did not answer (docker, apiServer) and said why.
+            // The cmdlet stopped at a step that did not answer (docker, kind, apiServer) and said why.
             reason = data["nextStep"]?.GetValue<string>() is { } next ? $"{stepReason} {next}" : stepReason;
         }
         else if (result.TimedOut || result.IdleTimedOut)
