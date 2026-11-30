@@ -89,25 +89,43 @@ public sealed class SlotDeriverTests
     }
 
     [Fact]
-    public void The_communication_controller_skips_its_CK_method_validation_in_every_non_default_slot_only()
+    public void The_communication_controller_keeps_its_CK_method_validation_in_every_slot()
     {
-        // A new slot's system database has no System.Communication model, and the validation refuses the start (platform bug).
+        // With ValidateRegistrations=false no registration gets its definition, and the controller refuses
+        // every CK method call (METHOD_FORBIDDEN, UnknownMethod). No slot may switch the validation off.
+        var config = DefaultConfig();
+
+        foreach (var slot in new[] { Second, new SlotInfo("third", 2, 200, "s2"), new SlotInfo("lane", 24, 2400, "s24") })
+        {
+            var derived = SlotDeriver.Apply(config, slot, SlotDir);
+            derived.Env.Should().NotContainKey("OCTO_METHODS__VALIDATEREGISTRATIONS");
+            derived.Config.Services.Should().OnlyContain(s => !s.Value.Env.ContainsKey("OCTO_METHODS__VALIDATEREGISTRATIONS"),
+                $"slot {slot.Name} must not switch the controller's validation off");
+            var plan = ServicePlanner.Plan(derived.Config, Context(derived.Config), "communicationControllerServices", null,
+                ServicePlanner.StackEnv(derived.Config, ["communicationControllerServices"], new Dictionary<string, string?>(), derived.Env,
+                    new Dictionary<string, string?>()));
+            plan.Env.Should().NotContainKey("OCTO_METHODS__VALIDATEREGISTRATIONS");
+        }
+    }
+
+    [Fact]
+    public void The_identity_service_offers_its_password_methods_in_every_non_default_slot_only()
+    {
+        // The login step of a slot's setup creates its client with System.Identity/Client.CreateClient-1,
+        // which identity offers only with Methods:Identity:EnablePasswordMethods=true.
         var config = DefaultConfig();
 
         var derived = SlotDeriver.Apply(config, Second, SlotDir);
-        var third = SlotDeriver.Apply(config, new SlotInfo("third", 2, 200, "s2"), "/state/slots/third");
         var main = SlotDeriver.Apply(config, SlotInfo.Default, SlotDir);
 
-        derived.Config.Services["communicationControllerServices"].Env.Should().Contain("OCTO_METHODS__VALIDATEREGISTRATIONS", "false");
-        third.Config.Services["communicationControllerServices"].Env.Should().Contain("OCTO_METHODS__VALIDATEREGISTRATIONS", "false");
-        derived.Env.Should().NotContainKey("OCTO_METHODS__VALIDATEREGISTRATIONS", "only the communication controller gets it");
-        derived.Config.Services.Where(s => s.Key != "communicationControllerServices")
-            .Should().OnlyContain(s => !s.Value.Env.ContainsKey("OCTO_METHODS__VALIDATEREGISTRATIONS"));
-        main.Config.Services["communicationControllerServices"].Env.Should().NotContainKey("OCTO_METHODS__VALIDATEREGISTRATIONS",
-            "the default slot derives nothing and keeps the validation");
-        var plan = ServicePlanner.Plan(derived.Config, Context(derived.Config), "communicationControllerServices", null,
-            ServicePlanner.StackEnv(derived.Config, ["communicationControllerServices"], new Dictionary<string, string?>(), derived.Env, new Dictionary<string, string?>()));
-        plan.Env.Should().Contain("OCTO_METHODS__VALIDATEREGISTRATIONS", "false");
+        derived.Config.Services["identityServices"].Env.Should().Contain("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS", "true");
+        derived.Config.Services.Where(s => s.Key != "identityServices")
+            .Should().OnlyContain(s => !s.Value.Env.ContainsKey("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS"), "only identity reads it");
+        main.Config.Services["identityServices"].Env.Should().NotContainKey("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS",
+            "the default slot derives nothing");
+        var plan = ServicePlanner.Plan(derived.Config, Context(derived.Config), "identityServices", null,
+            ServicePlanner.StackEnv(derived.Config, ["identityServices"], new Dictionary<string, string?>(), derived.Env, new Dictionary<string, string?>()));
+        plan.Env.Should().Contain("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS", "true");
     }
 
     [Fact]

@@ -798,7 +798,9 @@ The default starts every backend service (asset repository, adapters, bot, commu
 reporting, MCP, AI) after `identityServices`: in a fresh slot (new system database) identity creates the system database,
 and an asset repository started at the same time exits with "System tenant database does not exist, is not accessible
 or the system model is missing" (AB#8951). The communication controller also starts after `assetRepoServices` (its
-CK method check needs the system tenant the asset repository sets up). The `startAfter` of the built-in service of the
+CK method check needs the system tenant the asset repository sets up) and after `botServices` (System.Communication needs
+System.Bot, which the bot installs; in a fresh slot a controller started before it stops with "missing dependencies:
+System.Bot"), so `services=["communicationControllerServices"]` brings the bot along. The `startAfter` of the built-in service of the
 same name is always kept (restricted to the services the file configures), so a `devstack.yaml` written by an older
 daemon gets a new dependency without an edit; an own list adds to it. `admin_config_import_defaults` keeps only the
 dependencies the file configures.
@@ -903,10 +905,13 @@ the slot's index:
   built-in rows of the same id (`disabled: true` removes one); a new devstack.yaml does not copy the table, so new rows
   reach you. Explicit values always win: settings, profile/`stack_start` env and service env beat a derived value, and a
   derived value beats env provider output (e.g. the S3 store's artifact prefix).
-- Work-around rows: `communicationMethodValidation` sets `OCTO_METHODS__VALIDATEREGISTRATIONS=false` for the communication
-  controller in every non-default slot. A new slot's system database has no CK model System.Communication (nothing installs
-  it there, a platform bug), and the controller's CK method validation at its start (`Methods:ValidateRegistrations`,
-  octo-common-services) refuses the start without it. The shared stack keeps the validation.
+- CK method rows: no slot switches the communication controller's CK method validation off (`Methods:ValidateRegistrations`
+  keeps its default `true`; without it every CK method call of the controller fails with `METHOD_FORBIDDEN`). The
+  controller starts after the asset repository, which installs System.Communication into the slot's system tenant.
+  `identityPasswordMethods` sets `OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS=true` for the identity service of every
+  non-default slot: the login step of the slot's setup creates its client with `System.Identity/Client.CreateClient-1`,
+  which identity offers only then. The login step also checks the identity service's System.Identity version
+  first (see "Lane stacks").
 - Rules, checked at the start: no port of the slot is used by another slot (alive or starting) or lands on a kind port;
   every `isolate` value (system database, prefixes, folders) differs from every other running slot's and from the default
   slot's configured value; an adapter tenant is served by one slot only (the tenant's database is shared); frontends
@@ -966,6 +971,22 @@ reports every step's outcome in the start result (`setup`, a one-line note, a wa
   `renew=true` deletes and recreates the client (a new system database, a lost secret). It needs the stack's lease (a
   lane's stack holds its own) and the slot's identity service running; the shared stack is refused (its installation is
   `local`, set up by octo-tools).
+- The contexts carry every service URI the slot has: the installation entry lists `reporting`, `ai` and `mcp` next to
+  the core services, and the `octoCli` step passes `-IncludeReporting -IncludeAi -IncludeMcp` for those it lists, so
+  `EnableAi` and MCP calls work with `--context local-<slot>_<tenant>`.
+- Before it creates the client, the `login` step reads the System.Identity version of the repository the slot's identity
+  service runs from (`src/Persistence.IdentityCkModel/ConstructionKit/ckModel.yaml`). The client is created with
+  `System.Identity/Client.CreateClient-1`, which needs System.Identity 3.8.0 or newer and identity's password methods
+  (`identityPasswordMethods` in "Stack slots" turns them on). An older identity - a lane that runs identity from a stale
+  base lane - fails the step at once, without running octo-cli, and names the way out: add `octo-identity-services` to
+  the lane as a consumer at origin/main (`lane_add_repo(owner, lane, repo="octo-identity-services", role="consumer")`),
+  `lane_build`, restart `identityServices` and repeat the step. A version it cannot read is not checked.
+- License keys of a lane stack (e.g. the mesh adapter's `OCTO_ADAPTER__IRONOCRLICENSEKEY` for `PdfOcrExtraction@1`,
+  identity's `OCTO_IDENTITY__IdentityServerLicenseKey`): set them once as environment variables in your private
+  PowerShell profile. The env provider `profileEnv` hands every `OCTO_*` variable of the octo-tools session to the services
+  of every slot, so the lane stack gets them like the shared stack; no agent copies a key, and no tool returns its value
+  (`service_env` masks it). `service_env(service, lane)` shows whether a key reached the service (masked); when it did not,
+  put it into the profile and restart the service.
 - A failed step's summary is the message of the first PowerShell error record of the step (e.g. "Register-OctoCliContext:
   The term 'octo-cli' is not recognized ..."), not the last, wrapped line of the output. That one means the daemon's own
   PATH lacks octo-cli - a daemon keeps the PATH of the shell it was started from; `setup_check` reports it with the fix.

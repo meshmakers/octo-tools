@@ -258,5 +258,61 @@ function Compare-OctoBuildStamp {
     return & $result $true 'unchanged' "sources and consumed packages as at the last build ($($stamp['builtAt']))"
 }
 
+function Get-OctoStampChangedPackages {
+    <#
+    .SYNOPSIS
+        The ids of the feed packages a repository consumes whose nupkg differs from its last successful build (added and
+        dropped ones too), sorted. Empty without a stamp: there is nothing to compare with.
+    #>
+    param([AllowNull()] $stamp, [Parameter(Mandatory = $true)] $inputs)
+    if ($null -eq $stamp) { return @() }
+    $recorded = if ($stamp['packages']) { $stamp['packages'] } else { @{} }
+    $changed = @()
+    foreach ($id in $inputs.Packages.Keys) { if ([string]$recorded[$id] -ne [string]$inputs.Packages[$id]) { $changed += [string]$id } }
+    foreach ($id in @($recorded.Keys)) { if (-not $inputs.Packages.Contains($id)) { $changed += [string]$id } }
+    return @($changed | Sort-Object -Unique)
+}
+
+$script:RestoreScanSkippedFolders = [System.Collections.Generic.HashSet[string]]::new([string[]]@('node_modules', 'bin', 'obj', '.git', '.vs', '.idea', 'TestResults', 'packages', '.nuget-packages', 'dist', '.angular', 'artifacts', 'coverage', '.nx', '.cache'), [StringComparer]::OrdinalIgnoreCase)
+
+function Clear-OctoRestoreNoOpCache {
+    <#
+    .SYNOPSIS
+        Deletes the obj/project.nuget.cache files below a repository folder, so its next restore is a real one.
+
+    .DESCRIPTION
+        Every local build is version 999.0.0: when a consumed package is rebuilt with other dependencies, neither the
+        version nor the project's dgspec changes, and with that file in place NuGet reports "no-op" and keeps the old
+        project.assets.json - the build then compiles and the tests run against the old dependency graph. Without it
+        the next restore reads the packages again (from the package cache, which the range build purges for every
+        package it rewrites). project.assets.json stays (the restore rewrites it). The walk never enters node_modules,
+        bin, .git or the other generated folders, nor symbolic links. Returns the number of files deleted.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$path)
+    $removed = 0
+    $stack = [System.Collections.Generic.Stack[string]]::new()
+    $stack.Push($path)
+    while ($stack.Count -gt 0) {
+        $directory = $stack.Pop()
+        try {
+            foreach ($child in [IO.Directory]::EnumerateDirectories($directory)) {
+                if (([IO.File]::GetAttributes($child) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                $name = [IO.Path]::GetFileName($child)
+                if ($name -ieq 'obj') {
+                    $cache = Join-Path $child 'project.nuget.cache'
+                    if ([IO.File]::Exists($cache)) { [IO.File]::Delete($cache); $removed++ }
+                    continue
+                }
+                if ($script:RestoreScanSkippedFolders.Contains($name)) { continue }
+                $stack.Push($child)
+            }
+        }
+        catch [System.UnauthorizedAccessException] { continue }
+        catch [System.IO.IOException] { continue }
+    }
+    return $removed
+}
+
 Export-ModuleMember -Function @('Get-OctoRepoSourceState', 'Get-OctoFeedPackageHashes', 'Get-OctoBuildStampPath', 'Read-OctoBuildStamp', 'Remove-OctoBuildStamp',
-    'Write-OctoBuildStamp', 'Get-OctoRepoBuildInputs', 'Get-OctoMsBuildPropertiesHash', 'Test-OctoRepoHasBuildOutput', 'Compare-OctoBuildStamp')
+    'Write-OctoBuildStamp', 'Get-OctoRepoBuildInputs', 'Get-OctoMsBuildPropertiesHash', 'Test-OctoRepoHasBuildOutput', 'Compare-OctoBuildStamp',
+    'Get-OctoStampChangedPackages', 'Clear-OctoRestoreNoOpCache')

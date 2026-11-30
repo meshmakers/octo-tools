@@ -101,6 +101,39 @@ Describe 'Invoke-BuildEnvironment builds only what changed (AB#8814)' {
         $script:built.Count | Should -Be 0
     }
 
+    It 'a consumer whose consumed packages changed restores for real: its NuGet no-op cache is deleted before its build' {
+        $noOp = { param($repo) Join-Path $envPath "$repo/src/Project/obj/project.nuget.cache" }
+        $plant = { foreach ($name in $all) { New-Item -ItemType Directory -Force -Path (Split-Path (& $noOp $name)) | Out-Null; Set-Content -Path (& $noOp $name) -Value '{"dgSpecHash":"old"}' } }
+        & $plant
+        $first = Get-Doc (Invoke-BuildEnvironment -env 'env-n' -Json)
+        foreach ($name in $all) { Test-Path (& $noOp $name) | Should -BeFalse -Because "$name was never built in the lane: its obj/ was restored elsewhere" }
+        $first.data.restoreCachesCleared.'octo-sdk' | Should -Be 1
+
+        & $plant
+        Add-Content -Path (Join-Path $envPath 'octo-sdk/src/Sdk.Common/Sdk.Common.csproj') -Value '<!-- edit -->'
+        $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-n' -Json)
+        Test-Path (& $noOp 'octo-sdk') | Should -BeTrue -Because 'its own sources changed, not the packages it consumes'
+        Test-Path (& $noOp 'octo-asset-repo-services') | Should -BeFalse -Because 'the sdk package it consumes was rebuilt as 999.0.0'
+        Test-Path (& $noOp 'octo-cli') | Should -BeFalse
+        Test-Path (& $noOp 'octo-construction-kit-engine') | Should -BeTrue -Because 'skipped, unchanged'
+        Test-Path (& $noOp 'octo-identity-services') | Should -BeTrue
+        @($doc.data.restoreCachesCleared.PSObject.Properties.Name) | Should -Be @('octo-asset-repo-services', 'octo-cli')
+
+        & $plant
+        $again = Get-Doc (Invoke-BuildEnvironment -env 'env-n' -buildUnchanged -Json)
+        @($script:built)[-5..-1] | Should -Be $all -Because '-buildUnchanged builds every repository'
+        # The fake engine build writes a new package every time: everything that consumes it restores for real, the rest not.
+        Test-Path (& $noOp 'octo-construction-kit-engine') | Should -BeTrue
+        Test-Path (& $noOp 'octo-identity-services') | Should -BeTrue -Because 'mm-common, the one package it consumes, did not change'
+        @($again.data.restoreCachesCleared.PSObject.Properties.Name) | Should -Be @('octo-sdk', 'octo-asset-repo-services', 'octo-cli')
+    }
+
+    It 'passes -purgeStaleCache: a package cache folder that differs from the lane feed is purged before the first build' {
+        Mock -ModuleName OctoEnvironment Invoke-BuildRange { Write-OctoJson -Command 'Invoke-BuildRange' -Data ([ordered]@{ success = $true; repositories = @() }) }
+        Invoke-BuildEnvironment -env 'env-n' -Json | Out-Null
+        Should -Invoke -ModuleName OctoEnvironment Invoke-BuildRange -Times 1 -ParameterFilter { [bool]$purgeStaleCache }
+    }
+
     It '-repos builds only the named repositories in build order, -skip leaves repositories out, unknown names are refused' {
         $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-n' -repos 'cli,octo-construction-kit-engine' -Json)
         $doc.data.success | Should -BeTrue

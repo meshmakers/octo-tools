@@ -152,11 +152,12 @@ public class ConfigurationTests
         }
 
         // AB#9377: the controller validates its CK method handlers against the system tenant the asset repository sets up.
-        config.Services["communicationControllerServices"].StartAfter.Should().Equal("identityServices", "assetRepoServices");
+        // System.Communication needs System.Bot, which the bot installs into the system tenant.
+        config.Services["communicationControllerServices"].StartAfter.Should().Equal("identityServices", "assetRepoServices", "botServices");
 
         ServicePlanner.Order(config, ["assetRepoServices", "botServices", "identityServices"]).First().Should().Be("identityServices");
-        ServicePlanner.Order(config, ["communicationControllerServices", "assetRepoServices", "identityServices"])
-            .Should().Equal("identityServices", "assetRepoServices", "communicationControllerServices");
+        ServicePlanner.Order(config, ["communicationControllerServices", "botServices", "assetRepoServices", "identityServices"])
+            .Should().HaveCount(4).And.StartWith("identityServices").And.EndWith("communicationControllerServices");
     }
 
     [Fact]
@@ -173,8 +174,8 @@ public class ConfigurationTests
                                        """);
         config.Services["assetRepoServices"].StartAfter.Should().Equal("identityServices");
         config.Services["botServices"].StartAfter.Should().Equal(["assetRepoServices", "identityServices"], "an own list adds to the built-in one");
-        config.Services["communicationControllerServices"].StartAfter.Should().Equal(["identityServices", "assetRepoServices"],
-            "a file of an older daemon gets the dependency added later (AB#9377)");
+        config.Services["communicationControllerServices"].StartAfter.Should().Equal(["identityServices", "assetRepoServices", "botServices"],
+            "a file of an older daemon gets the dependencies added later");
         config.Services["custom"].StartAfter.Should().BeEmpty();
 
         var withoutIdentity = ConfigStore.Parse("services:\n  assetRepoServices: { repo: r, args: [x] }\n");

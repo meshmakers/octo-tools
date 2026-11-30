@@ -421,6 +421,66 @@ public sealed class SlotSetupTests : IDisposable
     }
 
     [Fact]
+    public async Task The_first_start_with_an_identity_service_older_than_System_Identity_3_8_0_names_the_way_out_before_the_login()
+    {
+        // The lane's identity runs from a repository whose System.Identity has no Client.CreateClient-1.
+        var port = TestPorts.Free();
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        using var stop = new CancellationTokenSource();
+        var serve = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    var context = await listener.GetContextAsync();
+                    context.Response.StatusCode = 200;
+                    context.Response.Close();
+                }
+                catch (Exception e) when (e is HttpListenerException or ObjectDisposedException or InvalidOperationException)
+                {
+                    return;
+                }
+            }
+        }, Ct);
+        try
+        {
+            var ports = TestPorts.Free();
+            var identity = IdentityService.Replace("5003", ports.ToString()).Replace("5002", (ports + 1).ToString()) +
+                           $"\n    healthUrl: http://127.0.0.1:{port}/health\n";
+            var setup = Create(identity);
+            var model = Path.Combine(_checkout.Root, "wt-" + Lane, "octo-a", IdentityModelVersion.ModelFile);
+            Directory.CreateDirectory(Path.GetDirectoryName(model)!);
+            File.WriteAllText(model, "modelId: System.Identity-3.6.0\n");
+            Answer();
+
+            var started = await setup.Supervisor.StartStackAsync("lane:ab1-one", new StartSpec { Slot = Lane, Checkout = "wt-" + Lane, Services = ["identityServices"] },
+                null, false, true, TimeSpan.FromSeconds(30), Ct);
+
+            started.Setup!.Steps.Select(s => (s.Step, s.Status)).Should().Equal(("admin", "done"), ("octoCli", "done"), ("login", "failed"), ("overlay", "skipped"));
+            var login = started.Setup.Steps[2].Summary;
+            login.Should().Contain("System.Identity 3.6.0").And.Contain("3.8.0")
+                .And.Contain("lane_add_repo(owner, lane=\"ab1-one\", repo=\"octo-identity-services\", role=\"consumer\")");
+            started.Setup.Warnings.Should().Contain(w => w.Contains("Setup step 'login'") && w.Contains("System.Identity 3.6.0"));
+            Scripts().Should().NotContain(s => s.Contains("LogInClientCredentials"), "nothing runs that octo-cli would refuse after a minute");
+            File.Exists(Path.Combine(setup.Octo, SlotOperations.ClientSecretFileName)).Should().BeFalse("no client secret without a client");
+
+            // The repository at a current version: the next login runs.
+            File.WriteAllText(model, "modelId: System.Identity-3.9.0\n");
+            var again = await setup.Ops.SetupAsync("agent-1", Lane, null, ["login"], [], false, Ct);
+            again.Steps.Single().Status.Should().Be("done");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            listener.Close();
+            await serve;
+        }
+    }
+
+    [Fact]
     public async Task Without_auto_setup_a_start_only_names_stack_setup_and_the_shared_stack_never_gets_one()
     {
         var setup = Create(IdentityService.Replace("ports: [5003, 5002]", "ports: []"), extra: "slotOptions: { autoSetup: false, smokeCheck: false }");

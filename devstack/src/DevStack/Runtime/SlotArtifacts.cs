@@ -120,7 +120,8 @@ public sealed class SlotArtifacts
         foreach (var (key, service) in new[]
                  {
                      ("assets", "assetRepoServices"), ("identity", "identityServices"), ("bots", "botServices"),
-                     ("communication", "communicationControllerServices"), ("reporting", "reportingServices"), ("ai", "aiServices")
+                     ("communication", "communicationControllerServices"), ("reporting", "reportingServices"), ("ai", "aiServices"),
+                     ("mcp", "mcpServices")
                  })
         {
             try
