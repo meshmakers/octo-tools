@@ -147,11 +147,17 @@ with their own data (see "Stack slots").
 ## Install and run
 
 Requirements: .NET 10 SDK, PowerShell 7 (`pwsh`) and the octo-tools checkout (env providers and builds load its
-profile), `lsof` and `ps` (macOS/Linux). Windows: see "Windows".
+profile), the PowerShell module `powershell-yaml` (`Install-Module -Name powershell-yaml -Scope CurrentUser`; the setup
+step `overlay` of a lane stack's first start reads the identity overlay with it, and without it the lane's identity
+clients get no redirect URIs on the lane's ports), `lsof` and `ps` (macOS/Linux). Windows: see "Windows".
+`setup_check` names each missing requirement with the command that installs it.
 
-Install and run the shared daemon only from the main octo-tools checkout (`Start-OctoDevStackDaemon` and
-`Install-OctoDevStackDaemonService` default to its `devstack/`; `-Path` picks another folder). Never from a worktree
-(`wt-*`, `.claude/worktrees`): a worktree of octo-tools has its own `devstack/`, and `Remove-OctoEnvironment` deletes it.
+Install and run the shared daemon from a clone of octo-tools of its own that stays clean on `main` (e.g.
+`<root>/octo-tools-daemon`; `Install-OctoDevStackDaemonService -Path <clone>/devstack` and `Start-OctoDevStackDaemon -Path`
+pick it, and the daemon then asks that clone's octo-tools for the workspace). Not from the developer's working checkout of
+octo-tools: a branch switch, a pull or an unfinished edit there would change the cmdlets every session's builds and lanes
+run with. Never from a worktree (`wt-*`, `.claude/worktrees`): a worktree of octo-tools has its own `devstack/`, and
+`Remove-OctoEnvironment` deletes it.
 
 ```bash
 dotnet build src/DevStack/DevStack.csproj -c Release
@@ -246,6 +252,20 @@ breaks: a tool call in flight, and a build that is stopping or restarting servic
 - A signal cannot be refused by the daemon. The check belongs into what sends it: octo-tools'
   `Stop-OctoDevStackDaemon` / `Start-OctoDevStackDaemon` read `GET /api/daemon` first and refuse while
   `restart.safe` is false unless `-Force` is given.
+
+### Updating the shared daemon after a merge
+
+A change to `devstack/` or to the octo-tools cmdlets reaches the sessions only when the daemon's own clone has it:
+
+1. Pull the daemon's clone: `git -C <clone> pull --ff-only` (it stays on `main` and clean; the cmdlets the daemon runs
+   change at once, so pull only merged work).
+2. Rebuild it: `dotnet build <clone>/devstack/src/DevStack/DevStack.csproj -c Release` (on Windows stop the daemon first,
+   step 3, because the running daemon locks its files).
+3. Restart it as above: `daemon_status` until `restart.safe` is true (or the developer says so), then
+   `Stop-OctoDevStackDaemon`; the service manager starts it again (macOS LaunchAgent, systemd unit: `systemctl --user
+   restart octo-devstack`), otherwise `Start-OctoDevStackDaemon -Path <clone>/devstack`. `daemon_status` shows the new
+   commit and build time.
+4. Every Claude Code session reconnects its MCP server with `/mcp` (a session keeps the old connection otherwise).
 
 ## Status page
 
@@ -381,7 +401,8 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | | `lane_affected(lane, target?)` | `Get-OctoAffectedRepos [-target]`: the repos the lane's changes reach (read-only) |
 | | `lane_build(owner, lane, repos, skip, verifyTests = true, syncMain, stopServices, restartServices, buildUnchanged, includeTests, maxParallel, refreshCatalogs, dryRun, session)` | `Invoke-BuildEnvironment`: the lane's repos that changed into its own feed, test projects compiled; a job (see "Lanes") |
 | | `lane_test(owner, lane, repo, project, filter, rerunFailed, includeSlow, ..., session)` | `Invoke-OctoTestRun` of one repo of the lane as a job; leaves the slow categories Performance and Stress out unless `includeSlow=true` (see "Test runs") |
-| | `lane_remove(owner, lane, keepData, keepBranches, session)` | Remove a lane, leaving nothing behind: refused while a process the daemon did not start holds files below it; stop the lane stack, release its lease, `Remove-OctoEnvironment` (refuses dirty or unpushed worktrees), then drop the lane stack's data (`dataDrop`; `leftovers` list what remains) and delete the feature branches without commits (`branches`) - see "Removing a lane" |
+| | `lane_remove(owner, lane, keepData, keepBranches, keepForeign, session)` | Remove a lane, leaving nothing behind: refused while a process the daemon did not start holds files below it; stop the lane stack, release its lease, `Remove-OctoEnvironment` (refuses dirty or unpushed worktrees, and foreign checkouts in the folder with work no remote has unless `keepForeign=true`), then drop the lane stack's data (`dataDrop`; `leftovers` list what remains) and delete the feature branches without commits (`branches`) - see "Removing a lane" |
+| | `lane_remove_repo(owner, lane, repo, session)` | `Remove-OctoEnvironmentRepo`: drop a repo from a lane (the way back from `lane_add_repo`): an in-place worktree only from the manifest, never touched; the lane's own worktree removed with `git worktree remove`, refused while dirty or unpushed; its branch stays; refused while a service of the repo runs in the lane stack or a job of the lane runs |
 | Base lane | `base_build(owner, kind = repo \| range \| all \| profile, path, baseLane, from, to, include, exclude, profile, publish, confirm, stopServices, restartServices, ..., session)` | Builds of the base lane (see "Builds"); `range` (`publish=true`) and `all` (`confirm=true`) only with the developer's go |
 | | `base_test(owner, repo, baseLane?, project, filter, rerunFailed, includeSlow, ..., session)` | `Invoke-OctoTestRun` of one repo of the base lane as a job (slow categories as `lane_test`) |
 | Jobs | `job_status(id, waitSeconds, repo, project, errorsOnly, include, live, includePassed)` | A build or test run in a compact shape (progress, ETA, seconds per repo and phase, parsed errors; a test run's failed tests by name); `waitSeconds` (max 50, a longer value is capped with a note) waits until the job ends and says `timedOut` when it did not. `job_status` / `job_output` / `job_cancel` take the full id (`b351-081503`) or the short one (`b351`, `351`; exactly that sequence, an ambiguous one is refused) |
@@ -1177,6 +1198,34 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   Refinery Studio, the frontend libraries, the HTTP activator or operator workloads.
 
 ### Removing a lane
+
+**Foreign checkouts**: a git worktree added into `wt-<lane>/` by hand or a separate clone there is no repository
+of the lane. `Remove-OctoEnvironment` never deletes one. It looks at the folder's entries and one level below; one with
+uncommitted changes or commits on no remote branch refuses the removal before a worktree or data is removed (the lane
+stack is stopped by then), naming path, kind
+(worktree of which main checkout, or clone), branch, the changes and the unpushed commits, and the ways out: push the work,
+move the checkout out of the folder, adopt it into the lane (`lane_add_repo(path=...)`), or `keepForeign=true` - the lane
+goes, the folder stays with `.octo/KEPT-UNPUSHED-WORK` naming the checkouts. Clean, fully pushed ones are kept and named in
+a note (`data.foreignCheckouts`); a clean nested one (below) goes with the lane's worktree and the note names it as removed. `lane_list(lane)` lists them under `details.foreignCheckouts`. `lane_list` without `lane`
+also lists `wt-*` folders without a lane (no manifest; a flat worktree `wt-<lane>-<repo>` is a checkout itself and no lane
+folder) that still hold checkouts with uncommitted changes or unpushed commits, or the marker: a row with `orphaned: true`
+and a `problem` naming them (the scan runs git per checkout and is kept for a minute); `stack_attention` lists each as
+`kind: lane`. Push or move that work before such a folder is deleted. Claude Code worktrees inside the lane's own
+worktrees (`<repo>/.claude/worktrees/*`, git-ignored) are checked too: removing the lane's worktree would delete them, so
+one with such work refuses the removal also with `keepForeign`. The worktree sweep of octo-claude-pm removes only
+worktrees whose HEAD is merged and that are clean in tracked files, so it never takes a checkout with unpushed commits.
+
+**Dropping one repo**: `lane_remove_repo(owner, lane, repo)` (`Remove-OctoEnvironmentRepo`) takes a repo out of
+a lane - e.g. a worktree of another lane adopted in place by mistake, which a lane build would otherwise build. An in-place
+worktree is only dropped from the manifest and never touched; the lane's own worktree is removed with `git worktree remove`
+after the checks of `lane_remove`: refused while dirty or with commits no remote has (merged commits do not count; the state
+is read again right before the removal), while a Claude Code worktree inside it holds such work, or while a process holds
+files in it (a service of another stack started from the lane, a shell, an MSBuild node). Its feature branch is deleted when
+it holds no commit beyond its base commit (else kept, `branches`), its build stamp goes, and its 999.0.0 packages built in
+the lane are dropped from the lane's feed and package cache with the base lane's copies synced back
+(`data.removed.packagesReset`), so the lane's consumers no longer build against it. Refused while a service of the repo runs
+in the lane stack, a job of the lane runs or the lane is being removed (and `lane_remove` waits for no `lane_remove_repo`: it
+is refused while one runs). `lane_add_repo` can add the repo again afterwards.
 
 `lane_remove(owner, lane, keepData?, keepBranches?, session?)` removes a lane after its work is merged and leaves nothing behind: no folder, no
 process, no data of its lane stack, no retired slot index. While it runs, the lane is marked as being removed

@@ -32,7 +32,7 @@ public sealed class ToolSurfaceTests
     public void The_tools_are_the_target_surface()
     {
         Tools.Select(t => t.Name).Should().BeEquivalentTo(
-            "lane_list", "lane_create", "lane_add_repo", "lane_sync", "lane_affected", "lane_build", "lane_test", "lane_remove",
+            "lane_list", "lane_create", "lane_add_repo", "lane_sync", "lane_affected", "lane_build", "lane_test", "lane_remove", "lane_remove_repo",
             "base_build", "base_test",
             "job_status", "job_list", "job_cancel", "job_output", "job_refusals", "job_stats", "build_plan",
             "stack_status", "stack_start", "stack_stop", "stack_attention", "stack_list", "stack_setup", "stack_verify",

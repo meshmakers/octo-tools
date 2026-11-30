@@ -25,6 +25,10 @@ It references **no Octo package** (MongoDB.Driver only for `stack_verify` and th
 with `octo-tools/modules/profile.ps1`) and the file system. Keep it that way unless there is a strong reason;
 `Directory.Build.props` explains what to add with the first Octo package.
 
+Machine requirements are in README "Install and run" (.NET 10 SDK, `pwsh`, the PowerShell module `powershell-yaml` for the
+lane setup's identity overlay, `lsof`/`ps`); each one is an item of `setup_check` (`SetupCheck`), so a new requirement
+gets an item with its install command there too.
+
 ## Build & Test
 
 ```bash

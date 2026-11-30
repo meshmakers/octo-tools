@@ -110,6 +110,13 @@ public static class Attention
             }
         }
 
+        // lane folders without a lane that still hold work no remote has.
+        foreach (var orphan in o.Environments.Where(e => e.Orphaned))
+        {
+            items.Add(new AttentionItem("caution", "lane", $"Lane folder {orphan.Path}: {orphan.Problem}", "#/lanes")
+                { Hint = "lane_list lists it (orphaned=true); push or move the work, then delete the folder by hand." });
+        }
+
         // the disk the lanes fill, and the Docker VM's disk that holds CrateDB and MongoDB.
         if (o.Disk is { Verdict: "refuse" or "warn" } disk)
         {
@@ -236,7 +243,7 @@ public static class Attention
             rows.Insert(0, new SlotRow(SlotInfo.DefaultName, true, null, DefaultServices(o)));
         }
 
-        foreach (var env in o.Environments.Where(e => rows.All(r => r.Name != e.Slot)))
+        foreach (var env in o.Environments.Where(e => !e.Orphaned && rows.All(r => r.Name != e.Slot)))
         {
             rows.Add(new SlotRow(env.Slot, false, env, []));
         }

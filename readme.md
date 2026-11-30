@@ -538,6 +538,16 @@ Remove-OctoEnvironment -env enum-null
 - `Remove-OctoEnvironment` deletes only what the environment owns. Claims stay in the base lane,
   `<base>/.octo/claims/<repo>.md` (`branches/main/.octo/claims` or `$rootPath/.octo/claims`; with `Environment:` /
   `Worktree:` lines, format documented by octo-claude-pm), never in the environment folder.
+- Foreign checkouts (a worktree added into `wt-<env>/` by hand, a separate clone; no repository of the manifest) are never
+  deleted. One with uncommitted changes or commits on no remote branch refuses `Remove-OctoEnvironment` before anything
+  changes, naming it and the ways out; `-keepForeign` removes the environment anyway and leaves
+  `.octo/KEPT-UNPUSHED-WORK` in the kept folder. `-Json` reports `foreignCheckouts` (path, kind, mainCheckout, branch,
+  dirty, unpushed) and `keptUnpushedMarker`; `Get-OctoEnvironment -env` lists them too
+  (`Get-OctoEnvironmentForeignCheckouts`). Tests: `tests/OctoEnvironment.Foreign.Tests.ps1`.
+- `Remove-OctoEnvironmentRepo -env <env> -repo <repo>` drops one repository: an in-place worktree only from the manifest
+  (the folder is never touched), the environment's own worktree with `git worktree remove` after the checks of
+  `Remove-OctoEnvironment` (refused while dirty or unpushed); the branch stays, the build stamp goes, and
+  `Add-OctoEnvironmentRepo` can add the repository again.
 
 # Pre-release lines (test branches)
 

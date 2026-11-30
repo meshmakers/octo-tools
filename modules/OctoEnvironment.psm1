@@ -557,6 +557,91 @@ function Get-OctoEnvironmentRepoState {
     return [pscustomobject]$state
 }
 
+function Get-OctoEnvironmentForeignCheckouts {
+    <#
+        Git checkouts in an environment folder that are not repositories of its manifest: a worktree somebody
+        added by hand (git worktree add into wt-<env>/) or a separate clone. Remove-OctoEnvironment never deletes them;
+        it refuses while one is dirty or holds commits no remote has, so the work is not left behind in a folder that looks
+        orphaned. Looks at the folder's entries and one level below folders that are no checkout themselves (the
+        environment's own items - nuget, .nuget-packages, logFiles, .octo - are skipped). Per checkout: path, kind
+        (worktree | clone), mainCheckout (worktree: the checkout that owns it), branch (null when detached), dirty,
+        unpushed (commits on no remote branch), unpushedCommits ('<short sha> <subject>', at most 5) and problem.
+        Also the Claude Code worktrees inside the lane's own worktrees (<repo>/.claude/worktrees/*, git-ignored, so the
+        worktree looks clean): nested = $true - removing the lane's worktree (git worktree remove --force) would delete them.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$environmentPath, $manifest = $null)
+    if (-not (Test-Path -LiteralPath $environmentPath -PathType Container)) { return @() }
+    $own = @('nuget', '.nuget-packages', 'logFiles', '.octo', 'Octo.User.props')
+    $known = @{}
+    foreach ($repo in @($manifest['repos'] | Where-Object { $_ })) {
+        $known[[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([string]$repo['path'])).ToLowerInvariant()] = $true
+    }
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in @(Get-ChildItem -LiteralPath $environmentPath -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($own -contains $entry.Name) { continue }
+        if (Test-Path -LiteralPath (Join-Path $entry.FullName '.git')) { $candidates.Add($entry.FullName); continue }
+        foreach ($inner in @(Get-ChildItem -LiteralPath $entry.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $inner.FullName '.git')) { $candidates.Add($inner.FullName) }
+        }
+    }
+    $nestedPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($repo in @($manifest['repos'] | Where-Object { $_ })) {
+        if (Test-OctoEnvironmentRepoInPlace -repo $repo -environmentPath $environmentPath) { continue }
+        $claude = Join-Path ([string]$repo['path']) '.claude/worktrees'
+        foreach ($inner in @(Get-ChildItem -LiteralPath $claude -Directory -Force -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $inner.FullName '.git')) { $candidates.Add($inner.FullName); [void]$nestedPaths.Add($inner.FullName) }
+        }
+    }
+    $result = @()
+    foreach ($path in $candidates) {
+        $full = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($path))
+        if ($known.ContainsKey($full.ToLowerInvariant())) { continue }
+        $isWorktree = Test-Path -LiteralPath (Join-Path $full '.git') -PathType Leaf
+        $row = [ordered]@{
+            path = $full; kind = if ($isWorktree) { 'worktree' } else { 'clone' }; mainCheckout = $null; branch = $null
+            dirty = $false; unpushed = 0; unpushedCommits = @(); problem = $null; nested = $nestedPaths.Contains($path)
+        }
+        if ($isWorktree) {
+            $common = Invoke-OctoEnvironmentGit -path $full -arguments @('rev-parse', '--path-format=absolute', '--git-common-dir')
+            if ($common.ExitCode -eq 0) { $row.mainCheckout = Split-Path -Parent ([IO.Path]::TrimEndingDirectorySeparator([string]($common.Output | Select-Object -Last 1))) }
+        }
+        $branch = Invoke-OctoEnvironmentGit -path $full -arguments @('symbolic-ref', '--quiet', '--short', 'HEAD')
+        if ($branch.ExitCode -eq 0) { $row.branch = [string]($branch.Output | Select-Object -Last 1) }
+        $status = Invoke-OctoEnvironmentGit -path $full -arguments @('status', '--porcelain')
+        if ($status.ExitCode -ne 0) { $row.problem = "git status failed: $($status.Output -join ' ')" }
+        else { $row.dirty = @($status.Output | Where-Object { $_ }).Count -gt 0 }
+        $hasHead = (Invoke-OctoEnvironmentGit -path $full -arguments @('rev-parse', '--verify', '--quiet', 'HEAD')).ExitCode -eq 0
+        if ($hasHead) {
+            $unpushed = Invoke-OctoEnvironmentGit -path $full -arguments @('rev-list', '--format=%h %s', '--no-commit-header', 'HEAD', '--not', '--remotes')
+            if ($unpushed.ExitCode -ne 0) { $row.problem = "git rev-list failed: $($unpushed.Output -join ' ')" }
+            else {
+                $commits = @($unpushed.Output | Where-Object { $_ })
+                $row.unpushed = $commits.Count
+                $row.unpushedCommits = @($commits | Select-Object -First 5)
+            }
+        }
+        $result += [pscustomobject]$row
+    }
+    return $result
+}
+
+function Test-OctoForeignCheckoutAtRisk {
+    # A foreign checkout whose work would be left behind unprotected: dirty, commits no remote has, or unreadable.
+    param($checkout)
+    return [bool]($checkout.dirty -or $checkout.unpushed -gt 0 -or $checkout.problem)
+}
+
+function Format-OctoForeignCheckout {
+    param($checkout)
+    $what = @($checkout.kind + $(if ($checkout.mainCheckout) { " of $($checkout.mainCheckout)" } else { '' }))
+    $what += if ($checkout.branch) { "branch $($checkout.branch)" } else { 'detached' }
+    if ($checkout.dirty) { $what += 'uncommitted changes' }
+    if ($checkout.unpushed -gt 0) { $what += "$($checkout.unpushed) unpushed commit(s): $(@($checkout.unpushedCommits) -join ' | ')" }
+    if ($checkout.problem) { $what += $checkout.problem }
+    if ($checkout.nested) { $what += 'inside a worktree of the lane, removed with it' }
+    return "$($checkout.path) ($($what -join ', '))"
+}
+
 function Test-OctoWorktreeLeftover {
     <#
         Can the leftover folder of a half-removed worktree (no .git entry, no longer registered) be deleted without
@@ -2324,6 +2409,8 @@ function Get-OctoEnvironment {
                     $state = Get-OctoEnvironmentRepoState -repo $_
                     [ordered]@{ name = $_['name']; role = $_['role']; branch = $_['branch']; path = $_['path']; baseCommit = $_['baseCommit']; baseRef = $_['baseRef']; inPlace = (Test-OctoEnvironmentRepoInPlace -repo $_ -environmentPath (Get-OctoEnvironmentPath -env $name)); exists = $state.exists; dirty = $state.dirty; unpushed = $state.unpushed }
                 })
+            # checkouts in the folder that are no repository of the lane (never removed with it).
+            $row['foreignCheckouts'] = @(Get-OctoEnvironmentForeignCheckouts -environmentPath (Get-OctoEnvironmentPath -env $name) -manifest $manifest)
         }
         $rows += [pscustomobject]$row
     }
@@ -2349,6 +2436,7 @@ function Get-OctoEnvironment {
             if ($repo.Contains('unpushed') -and $repo['unpushed'] -gt 0) { $flags += "$($repo['unpushed']) unpushed" }
             Write-Host ("  {0,-9} {1,-40} {2} {3}" -f $repo['role'], $repo['name'], $(if ($repo['branch']) { $repo['branch'] } else { 'detached' }), ($flags -join ', '))
         }
+        foreach ($foreign in @($row.foreignCheckouts | Where-Object { $_ })) { Write-Host "  foreign   $(Format-OctoForeignCheckout -checkout $foreign)" -ForegroundColor Yellow }
     }
 }
 
@@ -2755,12 +2843,16 @@ function Remove-OctoEnvironment {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [Parameter(Mandatory = $true)] [string]$env,
+        # Remove the lane although its folder holds foreign checkouts with work no remote has: they stay, and
+        # .octo/KEPT-UNPUSHED-WORK in the kept folder names them.
+        [switch]$keepForeign,
         [switch]$Json
     )
+    $foreign = @()
     $fail = {
         param([string]$message, $states)
         $global:LASTEXITCODE = 1
-        if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $false -ExitCode 1 -Extra @{ environment = $env; error = $message; repos = $states }) }
+        if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $false -ExitCode 1 -Extra @{ environment = $env; error = $message; repos = $states; foreignCheckouts = @($foreign) }) }
         else { Write-Error $message }
     }
     try {
@@ -2778,6 +2870,25 @@ function Remove-OctoEnvironment {
     # GitHub deleted the branch) do not block (AB#8953).
     # A folder left by an interrupted removal (no .git) is checked against the repository (-checkLeftover, AB#9864).
     $states = @($owned | ForEach-Object { Get-OctoEnvironmentRepoState -repo $_ -checkMerged -checkLeftover -basePath $basePath })
+    # worktrees and clones in the folder that are no repository of the lane are never removed; one with work no
+    # remote has refuses the removal, so it is not left behind in a folder without a lane.
+    $foreign = @(Get-OctoEnvironmentForeignCheckouts -environmentPath $environmentPath -manifest $manifest)
+    $foreignAtRisk = @($foreign | Where-Object { Test-OctoForeignCheckoutAtRisk -checkout $_ })
+    # A checkout inside one of the lane's worktrees goes with that worktree: -keepForeign cannot keep it.
+    $nestedAtRisk = @($foreignAtRisk | Where-Object { $_.nested })
+    if ($nestedAtRisk.Count -gt 0) {
+        $list = @($nestedAtRisk | ForEach-Object { Format-OctoForeignCheckout -checkout $_ }) -join '; '
+        & $fail ("Remove-OctoEnvironment refused, nothing removed: checkouts inside the lane's worktrees hold work no remote has and would be deleted with them: $list. " +
+            "Push that work or move the checkout out of the lane folder (git worktree move), then remove the lane again.") $states
+        return
+    }
+    if ($foreignAtRisk.Count -gt 0 -and -not $keepForeign) {
+        $list = @($foreignAtRisk | ForEach-Object { Format-OctoForeignCheckout -checkout $_ }) -join '; '
+        & $fail ("Remove-OctoEnvironment refused, nothing removed: the lane folder holds checkouts that are no repository of the lane and hold work no remote has: $list. " +
+            "Push or commit and push that work, move the checkout out of $environmentPath, or adopt it into the lane (Add-OctoEnvironmentRepo -path); " +
+            "-keepForeign removes the lane and keeps the folder with .octo/KEPT-UNPUSHED-WORK naming them.") $states
+        return
+    }
     $blocking = @($states | Where-Object { $_.dirty -or ($_.unpushed -gt 0 -and -not $_.merged) -or $_.problem })
     if ($blocking.Count -gt 0) {
         $reasons = @($blocking | ForEach-Object {
@@ -2819,7 +2930,7 @@ function Remove-OctoEnvironment {
             foreach ($process in $kill.processes) { Write-Host "  would stop dotnet process $($process.pid) $($process.name) ($($process.reason))" }
             if ($killError) { Write-Warning "Remove-OctoEnvironment: the processes of $environmentPath could not be listed: $killError" }
         }
-        if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironment' -Data ([ordered]@{ success = $true; exitCode = 0; dryRun = $true; environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; kill = $kill }) }
+        if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironment' -Data ([ordered]@{ success = $true; exitCode = 0; dryRun = $true; environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; foreignCheckouts = @($foreign); kill = $kill }) }
         return
     }
     # The merge checks above fetch and may ask gh, which takes a while: read the state again right before anything is
@@ -2885,6 +2996,7 @@ function Remove-OctoEnvironment {
         if (Test-Path -LiteralPath $owner) { [void](Invoke-OctoEnvironmentGit -path $owner -arguments @('worktree', 'prune')) }
     }
     $leftOver = @()
+    $keptMarker = $null
     if ($errors.Count -eq 0) {
         # Only what the environment owns; anything else somebody put there stays, the folder goes only when empty.
         # (Claims are not here: they live in the base lane, branches/main/.octo/claims/<repo>.md.)
@@ -2895,12 +3007,22 @@ function Remove-OctoEnvironment {
         foreach ($folder in @((Join-Path $environmentPath '.octo'), $environmentPath)) {
             if ((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -Force).Count -eq 0) { Remove-Item -LiteralPath $folder -Force }
         }
+        if ($foreignAtRisk.Count -gt 0) {
+            # -keepForeign: the folder stays for the foreign checkouts; the marker says why, for whoever finds it.
+            $markerDir = Join-Path $environmentPath '.octo'
+            New-Item -ItemType Directory -Path $markerDir -Force | Out-Null
+            $marker = Join-Path $markerDir 'KEPT-UNPUSHED-WORK'
+            $lines = @("Lane $env was removed with -keepForeign on $((Get-Date).ToString('o')). These checkouts hold work no remote has; do not delete this folder before it is pushed or moved:")
+            $lines += @($foreignAtRisk | ForEach-Object { '- ' + (Format-OctoForeignCheckout -checkout $_) })
+            Set-Content -LiteralPath $marker -Value $lines -Encoding utf8
+            $keptMarker = $marker
+        }
         if (Test-Path -LiteralPath $environmentPath) { $leftOver = @(Get-ChildItem -LiteralPath $environmentPath -Force | ForEach-Object Name) }
     }
     $success = $errors.Count -eq 0
     $global:LASTEXITCODE = if ($success) { 0 } else { 1 }
     if ($Json) {
-        Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; leftOver = $leftOver; leftovers = $leftovers; errors = $errors; kill = $kill })
+        Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; leftOver = $leftOver; leftovers = $leftovers; errors = $errors; kill = $kill; foreignCheckouts = @($foreign); keptUnpushedMarker = $keptMarker })
         return
     }
     if ($success) { Write-Host "Removed environment $env ($environmentPath); feature branches are kept." -ForegroundColor Green }
@@ -2911,7 +3033,136 @@ function Remove-OctoEnvironment {
     foreach ($kept in $keptInPlace) { Write-Host "  kept in-place worktree $kept" }
     foreach ($note in $leftovers) { Write-Host "  $note" }
     if ($leftOver.Count -gt 0) { Write-Host "  lane folder kept, it still holds: $($leftOver -join ', ')" }
+    # a nested checkout (.claude/worktrees inside a worktree of the lane) went with that worktree; it was clean and pushed,
+    # else the removal would have been refused. Format-OctoForeignCheckout says 'removed with it' for those.
+    foreach ($checkout in @($foreign | Where-Object { -not $_.nested })) { Write-Host "  kept foreign checkout $(Format-OctoForeignCheckout -checkout $checkout)" -ForegroundColor Yellow }
+    foreach ($checkout in @($foreign | Where-Object { $_.nested })) { Write-Host "  removed with the lane's worktree (clean and pushed): $(Format-OctoForeignCheckout -checkout $checkout)" }
+    if ($keptMarker) { Write-Host "  $keptMarker names the checkouts with unpushed work" -ForegroundColor Yellow }
     foreach ($message in $errors) { Write-Error $message }
+}
+
+<#
+.SYNOPSIS
+    Drops a repository from an environment: its manifest entry, and its worktree when the environment owns it.
+.DESCRIPTION
+    The way back from Add-OctoEnvironmentRepo, e.g. for a worktree of another lane adopted in place by mistake. An
+    in-place worktree (Add-OctoEnvironmentRepo -path -inPlace) belongs to its original owner: only its manifest entry
+    goes, the folder is never touched. The environment's own worktree (<env>/<repo>, feature or consumer) is removed
+    with git worktree remove after the same checks as Remove-OctoEnvironment: refused, with nothing changed, while it
+    has uncommitted changes or commits no remote has (commits already merged into origin's default branch do not
+    count). Its feature branch stays. The repository's build stamp goes, so a later Add-OctoEnvironmentRepo of it
+    builds it again. The repository's 999.0.0 packages built in the environment are deleted from its feed and package cache
+    and the base lane's copies synced back (-Json removed.packagesReset), so its consumers no longer build against the
+    dropped code. A Claude Code worktree inside the worktree (.claude/worktrees) with work no remote has refuses it too, and
+    the worktree's state is read again right before it is removed. -WhatIf shows the plan.
+.EXAMPLE
+    Remove-OctoEnvironmentRepo -env ab8452-starter-tenant -repo octo-cli -Json
+#>
+function Remove-OctoEnvironmentRepo {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)] [string]$env,
+        [Parameter(Mandatory = $true)] [string]$repo,
+        [switch]$Json
+    )
+    $fail = {
+        param([string]$message, $state = $null)
+        $global:LASTEXITCODE = 1
+        if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironmentRepo' -Data (New-OctoActionResult -Success $false -ExitCode 1 -Extra @{ environment = $env; repo = $repo; error = $message; state = $state }) }
+        else { Write-Error $message }
+    }
+    try {
+        $manifest = Read-OctoEnvironmentManifest -env $env
+        if ($null -eq $manifest) { throw "Environment $env does not exist." }
+        $environmentPath = Get-OctoEnvironmentPath -env $env
+        $basePath = Get-OctoEnvironmentBasePath -base ([string]$manifest['base'])
+    }
+    catch { & $fail $_.Exception.Message; return }
+    $entries = @($manifest['repos'] | Where-Object { $_ })
+    $entry = @($entries | Where-Object { [string]$_['name'] -ieq $repo -or [string]$_['name'] -ieq "octo-$repo" }) | Select-Object -First 1
+    if ($null -eq $entry) {
+        & $fail "$repo is no repository of $env (it has: $(@($entries | ForEach-Object { $_['name'] }) -join ', '))."
+        return
+    }
+    $name = [string]$entry['name']
+    $path = [string]$entry['path']
+    $inPlace = Test-OctoEnvironmentRepoInPlace -repo $entry -environmentPath $environmentPath
+    $state = $null
+    if (-not $inPlace) {
+        $state = Get-OctoEnvironmentRepoState -repo $entry -checkMerged -checkLeftover -basePath $basePath
+        $why = @()
+        if ($state.dirty) { $why += 'uncommitted changes' }
+        if ($state.unpushed -gt 0 -and -not $state.merged) { $why += "$($state.unpushed) unpushed commit(s): $(@($state.unpushedCommits) -join ' | ')" }
+        if ($state.problem) { $why += $state.problem }
+        $nested = @(Get-OctoEnvironmentForeignCheckouts -environmentPath $environmentPath -manifest @{ repos = @($entry) } |
+            Where-Object { $_.nested -and (Test-OctoForeignCheckoutAtRisk -checkout $_) })
+        foreach ($checkout in $nested) { $why += "a checkout inside it with work no remote has: $(Format-OctoForeignCheckout -checkout $checkout)" }
+        if ($why.Count -gt 0) {
+            & $fail "Remove-OctoEnvironmentRepo refused, nothing changed: $name ($path) has $($why -join ', '). Commit and push the work, or discard it, first." $state
+            return
+        }
+    }
+    $action = if ($inPlace) { "Drop the in-place worktree $path from the manifest (the folder stays)" } else { "Remove the worktree $path and drop $name from the manifest" }
+    if (-not $PSCmdlet.ShouldProcess($environmentPath, $action)) {
+        if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironmentRepo' -Data ([ordered]@{ success = $true; exitCode = 0; dryRun = $true; environment = $env; repo = $name; path = $path; inPlace = $inPlace; state = $state }) }
+        return
+    }
+    # The repository's packages built in the lane: they go with it, the base lane's copies come back (Sync-OctoEnvironment
+    # rules), so the lane's consumers no longer build against the dropped repository's code.
+    $produced = if (Test-Path -LiteralPath $path) { @((Get-OctoRepoPackageInfo -path $path).Produces) } else { @() }
+    $worktreeRemoved = $false
+    if (-not $inPlace -and (Test-Path -LiteralPath $path)) {
+        # Read again right before the forced remove (the merge check above fetches and may take a while): an edit or a
+        # commit made meanwhile is never deleted.
+        $fresh = Get-OctoEnvironmentRepoState -repo $entry -checkLeftover -basePath $basePath
+        if ($fresh.dirty -or $fresh.problem -or $fresh.head -ne $state.head) {
+            $why = if ($fresh.problem) { $fresh.problem } elseif ($fresh.dirty) { 'uncommitted changes' } else { 'HEAD moved during the check (new commits), run it again' }
+            & $fail "Remove-OctoEnvironmentRepo refused, nothing changed: ${name}: $why." $fresh
+            return
+        }
+    }
+    if (-not $inPlace -and (Test-Path -LiteralPath $path)) {
+        if ($state.leftover) {
+            try { Remove-OctoDirectoryTree -path $path; $worktreeRemoved = $true }
+            catch { & $fail "The leftover folder $path could not be deleted: $($_.Exception.Message)" $state; return }
+        }
+        else {
+            $owner = Get-OctoEnvironmentRepoSource -repo $name -basePath $basePath
+            try { $owner = (Get-OctoWorktreeInfo -path $path).MainCheckout } catch { $null = $_ }
+            if (-not $owner) { $owner = Join-Path $basePath $name }
+            # Clean by the check above; --force only lets git remove a worktree with submodules or ignored build output.
+            $remove = Invoke-OctoEnvironmentGit -path $owner -arguments @('worktree', 'remove', '--force', $path)
+            if ($remove.ExitCode -ne 0) { & $fail "git worktree remove failed for ${name}: $($remove.Output -join ' ')" $state; return }
+            [void](Invoke-OctoEnvironmentGit -path $owner -arguments @('worktree', 'prune'))
+            $worktreeRemoved = $true
+        }
+    }
+    $manifest['repos'] = @($entries | Where-Object { [string]$_['name'] -ne $name })
+    Write-OctoEnvironmentManifest -environmentPath $environmentPath -manifest $manifest
+    $stamp = Join-Path $environmentPath ".octo/build-stamps/$name.json"
+    if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force }
+    $packagesReset = @()
+    foreach ($id in $produced) {
+        $nupkg = Join-Path $environmentPath "nuget/$id.999.0.0.nupkg"
+        $cached = Join-Path $environmentPath ".nuget-packages/$($id.ToLowerInvariant())/999.0.0"
+        $hit = $false
+        if (Test-Path -LiteralPath $nupkg) { Remove-Item -LiteralPath $nupkg -Force; $hit = $true }
+        if (Test-Path -LiteralPath $cached) { Remove-Item -LiteralPath $cached -Recurse -Force; $hit = $true }
+        if ($hit) { $packagesReset += $id }
+    }
+    $syncError = $null
+    if ($packagesReset.Count -gt 0) {
+        try { [void](Invoke-OctoEnvironmentSync -environmentPath $environmentPath -basePath $basePath) }
+        catch { $syncError = "the base lane's packages could not be copied back ($($_.Exception.Message)); run Sync-OctoEnvironment -env $env" }
+    }
+    $global:LASTEXITCODE = 0
+    $removed = [ordered]@{ name = $name; role = $entry['role']; path = $path; inPlace = $inPlace; worktreeRemoved = $worktreeRemoved; branch = $entry['branch']; packagesReset = $packagesReset; syncError = $syncError }
+    if ($Json) {
+        Write-OctoJson -Command 'Remove-OctoEnvironmentRepo' -Data (New-OctoActionResult -Success $true -ExitCode 0 -Extra @{ environment = $env; removed = $removed; repos = @($manifest['repos'] | ForEach-Object { $_['name'] }) })
+        return
+    }
+    if ($inPlace) { Write-Host "Dropped $name from $env; the in-place worktree $path stays where it is." -ForegroundColor Green }
+    else { Write-Host "Removed $name from $env ($path)$(if ($entry['branch']) { "; branch $($entry['branch']) is kept" })." -ForegroundColor Green }
 }
 
 <#
@@ -3304,6 +3555,8 @@ Export-ModuleMember -Function @(
     'Sync-OctoEnvironment',
     'Get-OctoAffectedRepos',
     'Remove-OctoEnvironment',
+    'Remove-OctoEnvironmentRepo',
+    'Get-OctoEnvironmentForeignCheckouts',
     'Initialize-OctoEnvironmentPackageCache',
     'Invoke-BuildEnvironment',
     'Get-OctoWorkspace'

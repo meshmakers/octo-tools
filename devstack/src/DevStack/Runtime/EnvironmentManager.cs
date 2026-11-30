@@ -61,6 +61,13 @@ public sealed record EnvironmentRow(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LaneDiskUsage? Disk { get; init; }
 
+    /// <summary>
+    ///     no lane, but a lane folder that still holds checkouts with work no remote has (problem names them); only
+    ///     lane_list without lane lists these.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Orphaned { get; init; }
+
     /// <summary>Free GiB of the volume that holds the lanes.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? VolumeFreeGb { get; init; }
@@ -117,7 +124,7 @@ public sealed record EnvironmentCommandResult(
 /// <param name="processLinks">(pid, parent pid) of every process (<see cref="ProcessTree.Links"/>; tests pass their own).</param>
 public sealed class EnvironmentManager(ConfigStore store, StackSupervisor supervisor, BuildQueue queue, IPwshRunner pwsh, SlotDataCleanup cleanup,
     ILogger<EnvironmentManager>? logger = null, Func<DevStackConfig, ISlotInventory>? inventory = null, Func<IEnumerable<(int Pid, int ParentPid)>>? processLinks = null,
-    DiskSpace? disk = null)
+    DiskSpace? disk = null, OrphanedLaneFolders? orphans = null)
 {
     /// <summary>The free-space guard and the lane sizes; null: not checked (tests that do not test it).</summary>
     public DiskSpace? Disk => disk;
@@ -135,7 +142,16 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         var free = disk?.FreeGb(ServicePlanner.RootPath(config));
         if (env == null)
         {
-            return all.Select(e => WithDisk(Row(e, slots), e, free)).ToList();
+            var rows = all.Select(e => WithDisk(Row(e, slots), e, free)).ToList();
+            // folders whose lane is gone but that still hold work no remote has.
+            foreach (var orphan in (orphans == null ? null : await orphans.FindAsync(config)) ?? [])
+            {
+                var name = Path.GetFileName(orphan.Folder);
+                rows.Add(new EnvironmentRow(name.StartsWith(EnvironmentDiscovery.FolderPrefix, StringComparison.Ordinal) ? name[EnvironmentDiscovery.FolderPrefix.Length..] : name,
+                    orphan.Folder, null, null, null, null, [], "", false, 0, 0, null, [], OrphanedLaneFolders.Problem(orphan)) { Orphaned = true });
+            }
+
+            return rows;
         }
 
         var info = all.FirstOrDefault(e => e.Name == env) ?? throw new InvalidOperationException($"Unknown lane '{env}' (lane_list).");
@@ -641,7 +657,8 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
     ///     The cmdlet refuses dirty or unpushed worktrees; the daemon has no way around that. It keeps the feature branches: the
     ///     daemon deletes the ones that hold nothing (<see cref="LaneBranches"/>; <paramref name="keepBranches"/> keeps all).
     /// </summary>
-    public async Task<EnvironmentCommandResult> RemoveAsync(string owner, string name, bool keepData, CancellationToken cancellationToken, bool keepBranches = false)
+    public async Task<EnvironmentCommandResult> RemoveAsync(string owner, string name, bool keepData, CancellationToken cancellationToken, bool keepBranches = false,
+        bool keepForeign = false)
     {
         RequireOwner(owner);
         var config = store.Load();
@@ -654,15 +671,24 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
             throw new InvalidOperationException($"lane_remove needs the cmdlet {EnvironmentCapabilities.Unavailable(probed, "Remove-OctoEnvironment")}.");
         }
 
+        if (keepForeign && !caps.RemoveKeepForeign)
+        {
+            throw new InvalidOperationException($"lane_remove keepForeign needs Remove-OctoEnvironment -keepForeign: {EnvironmentCapabilities.TooOld}.");
+        }
+
         // AB#9673: marked first - every session of the lane acts as the lane, so its lease does not keep them out. From here
         // on nothing new starts on it; the mark ends in the finally, whatever the removal did.
         using var removing = supervisor.Removals.Begin(env.Name, owner, LeaseSession.Of(owner), env.Slot, [env.Path, ..env.RepoPaths().Values]);
+        // Checked after the mark (lane_remove_repo marks its change, then checks for a removal): of two calls that start at
+        // once at least one sees the other. A lane_add_repo / lane_remove_repo that runs would write the manifest the
+        // removal deletes.
+        supervisor.Changes.Refuse(name);
         RefuseWhileJobs(name);
-        return await RemoveMarkedAsync(owner, name, env, config, probed, keepData, keepBranches, cancellationToken);
+        return await RemoveMarkedAsync(owner, name, env, config, probed, keepData, keepBranches, keepForeign, cancellationToken);
     }
 
     private async Task<EnvironmentCommandResult> RemoveMarkedAsync(string owner, string name, EnvironmentInfo env, DevStackConfig config, BuildCapabilities probed,
-        bool keepData, bool keepBranches, CancellationToken cancellationToken)
+        bool keepData, bool keepBranches, bool keepForeign, CancellationToken cancellationToken)
     {
         var caps = probed.Environments;
         var notes = new List<string>();
@@ -727,7 +753,7 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
 
         // Read while the worktrees still exist: which repository holds each feature branch.
         var branchTargets = await LaneBranches.TargetsAsync(env);
-        var call = $"Remove-OctoEnvironment -{caps.RemoveNameParameter} {PwshRunner.Quote(name)} -Json";
+        var call = $"Remove-OctoEnvironment -{caps.RemoveNameParameter} {PwshRunner.Quote(name)}{(keepForeign ? " -keepForeign" : "")} -Json";
         var (success, exitCode, command, data, tail) = await RunAsync(config, call, "Remove-OctoEnvironment", cancellationToken);
         List<SlotLeftover>? leftovers = null;
         SlotDataDrop? drop = null;
@@ -801,6 +827,10 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
             // The cmdlet listed what was left in the folder before the daemon removed the lane's secret files (and with
             // them the folder): only what is still there stays in the list.
             PruneLeftOver(data, env.Path);
+            if (ForeignNote(data, env.Path) is { } foreignNote)
+            {
+                notes.Add(foreignNote);
+            }
             branches = await LaneBranches.CleanAsync(branchTargets, keepBranches);
             if (BranchNote(branches) is { } branchNote)
             {
@@ -813,6 +843,140 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         {
             Leftovers = leftovers, DataDrop = drop, Branches = branches is { Count: > 0 } ? branches : null
         };
+    }
+
+    /// <summary>
+    ///     the checkouts in the lane folder that were no repository of the lane and stay (Remove-OctoEnvironment never
+    ///     deletes them): named with what they hold, and the marker file when keepForeign kept unpushed work.
+    /// </summary>
+    internal static string? ForeignNote(JsonNode? data, string laneFolder)
+    {
+        if (data?["foreignCheckouts"] is not JsonArray foreign || foreign.Count == 0)
+        {
+            return null;
+        }
+
+        var all = foreign.OfType<JsonObject>().ToList();
+        // a checkout inside one of the lane's worktrees (.claude/worktrees) is deleted with that worktree; the cmdlet refuses
+        // the removal while one holds work no remote has, so the ones left here were clean and pushed.
+        var nested = all.Where(f => f["nested"]?.GetValue<bool>() == true).ToList();
+        var kept = all.Except(nested).ToList();
+        var parts = new List<string>();
+        if (kept.Count > 0)
+        {
+            var marker = BuildPlanner.Str(data["keptUnpushedMarker"]);
+            parts.Add($"Kept in {laneFolder} (no repository of the lane, never deleted): {string.Join("; ", kept.Select(Describe))}." +
+                      (marker != null ? $" {marker} names the unpushed work; push or move it, then delete the folder." : " Delete the folder once you no longer need them."));
+        }
+
+        if (nested.Count > 0)
+        {
+            parts.Add($"Removed with the lane's worktrees (inside them, clean and pushed, nothing lost; their branches stay): {string.Join("; ", nested.Select(Describe))}.");
+        }
+
+        return string.Join(" ", parts);
+
+        static string Describe(JsonObject f)
+        {
+            var what = new List<string> { BuildPlanner.Str(f["kind"]) ?? "checkout" };
+            if (f["dirty"]?.GetValue<bool>() == true)
+            {
+                what.Add("uncommitted changes");
+            }
+
+            if (f["unpushed"]?.GetValue<int>() is > 0 and var n)
+            {
+                what.Add($"{n} unpushed commit(s)");
+            }
+
+            return $"{BuildPlanner.Str(f["path"])} ({string.Join(", ", what)})";
+        }
+    }
+
+    /// <summary>
+    ///     Remove-OctoEnvironmentRepo: drops a repo from a lane - an in-place worktree only from the manifest, the lane's own
+    ///     worktree also from disk (the cmdlet refuses it while dirty or unpushed). Refused while a service of the repo runs in the
+    ///     lane's stack or a job of the lane runs; afterwards lane_add_repo can add the repo again.
+    /// </summary>
+    public async Task<EnvironmentCommandResult> RemoveRepoAsync(string owner, string env, string repo, CancellationToken cancellationToken)
+    {
+        // Like lane_add_repo: the work runs to its end when the caller's MCP call times out.
+        cancellationToken = CancellationToken.None;
+        RequireOwner(owner);
+        var config = store.Load();
+        var info = EnvironmentDiscovery.Find(config, env);
+        var probed = await queue.Capabilities.GetAsync(ServicePlanner.OctoToolsPath(config), cancellationToken);
+        if (!probed.Environments.RemoveRepo)
+        {
+            throw new InvalidOperationException($"lane_remove_repo needs the cmdlet {EnvironmentCapabilities.Unavailable(probed, "Remove-OctoEnvironmentRepo -env -repo")}.");
+        }
+
+        var repoName = info.Manifest?.Repos.Select(r => r.Name)
+                           .FirstOrDefault(n => string.Equals(n, repo, StringComparison.OrdinalIgnoreCase) || string.Equals(n, "octo-" + repo, StringComparison.OrdinalIgnoreCase))
+                       ?? throw new InvalidOperationException($"{repo} is no repository of lane '{env}' (lane_list(lane=\"{env}\") lists them).");
+        using var change = supervisor.Changes.Begin(info.Name, "lane_remove_repo", owner);
+        supervisor.Removals.Refuse(env); // a lane that is being removed takes no change
+        RefuseWhileJobs(env);
+        var services = config.Services.Where(s => string.Equals(s.Value.Repo, repoName, StringComparison.OrdinalIgnoreCase)).Select(s => s.Key).ToHashSet();
+        if (supervisor.Registry.Known().Any(k => k.Slot.Name == info.Slot))
+        {
+            var running = (await supervisor.Slot(info.Slot).StatusAsync(includeLogTail: false, ExternalSnapshot.Empty)).Services
+                .Where(s => s.State != "exited" && services.Contains(s.Name)).Select(s => s.Name).ToList();
+            if (running.Count > 0)
+            {
+                throw new InvalidOperationException($"{string.Join(", ", running)} of {repoName} run(s) in the stack of lane '{env}'; " +
+                                                    $"stop them first (service_stop(owner, services=[...], lane=\"{env}\")), then remove the repo.");
+            }
+        }
+
+        // The lane's own worktree goes from disk: nothing may run from it - a service of another stack started from the lane
+        // (source lane:<name>), a shell, an IDE, an MSBuild node. An in-place worktree stays, so its processes do not matter.
+        var repoPath = info.RepoPaths().GetValueOrDefault(repoName);
+        if (repoPath != null && PathScope.IsUnder(repoPath, info.Path) && Directory.Exists(repoPath) && probed.Environments.ProcessesUnderFolder)
+        {
+            var found = LaneProcesses.Parse(await pwsh.RunAsync(ServicePlanner.OctoToolsPath(config),
+                BuildPlanner.RootPrelude(ServicePlanner.RootPath(config)) + LaneProcesses.Script([repoPath]), new PwshRunOptions { Timeout = TimeSpan.FromMinutes(3) },
+                cancellationToken));
+            if (found.Count > 0)
+            {
+                throw new InvalidOperationException($"lane_remove_repo refused, nothing changed: process(es) hold files in {repoPath}: " +
+                                                    $"{string.Join("; ", found.Select(p => p.ToString()))}. Stop them first (a service: service_stop; " +
+                                                    "an MSBuild node: dotnet build-server shutdown), then remove the repo.");
+            }
+        }
+
+        // Read while the worktree still exists: the repository that holds its feature branch.
+        var branchTargets = (await LaneBranches.TargetsAsync(info)).Where(t => t.Repo == repoName).ToList();
+        var (success, exitCode, command, data, tail) = await RunAsync(config,
+            $"Remove-OctoEnvironmentRepo -env {PwshRunner.Quote(env)} -repo {PwshRunner.Quote(repoName)} -Json", "Remove-OctoEnvironmentRepo", cancellationToken);
+        logger?.LogInformation("{Owner} removed {Repo} from lane {Env}: {Result}", owner, repoName, env, success ? "ok" : $"failed ({exitCode})");
+        var row = success ? (await ListAsync(null, cancellationToken)).FirstOrDefault(r => r.Name == env) : null;
+        var notes = new List<string>();
+        if (success)
+        {
+            var removed = data?["removed"];
+            notes.Add(removed?["inPlace"]?.GetValue<bool>() == true
+                ? $"Dropped {repoName} from lane '{env}'; the in-place worktree {BuildPlanner.Str(removed["path"])} was not touched."
+                : $"Removed {repoName}'s worktree from lane '{env}'.");
+            if (BuildPlanner.Str(removed?["syncError"]) is { } syncError)
+            {
+                notes.Add($"The lane's packages of {repoName} were dropped, but {syncError}.");
+            }
+
+            notes.Add($"Add it again with lane_add_repo(owner, lane=\"{env}\", repo=\"{repoName}\"), then lane_build.");
+        }
+
+        // Like lane_remove: a feature branch without a commit beyond its base commit goes, one with commits stays (named).
+        var branches = success && removedWorktree(data) ? await LaneBranches.CleanAsync(branchTargets, false) : null;
+        if (branches is { Count: > 0 } && BranchNote(branches) is { } branchNote)
+        {
+            notes.Add(branchNote);
+        }
+
+        return new EnvironmentCommandResult(success, exitCode, command, row, data, notes, success ? null : tail)
+            { Branches = branches is { Count: > 0 } ? branches : null };
+
+        static bool removedWorktree(JsonNode? d) => d?["removed"]?["worktreeRemoved"]?.GetValue<bool>() == true;
     }
 
     /// <summary>Drops the entries of Remove-OctoEnvironment's leftOver (names in the lane folder) that no longer exist.</summary>
