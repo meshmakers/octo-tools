@@ -10,6 +10,16 @@ public sealed class DockerVmLimits
     public int MinCpus { get; set; } = 6;
 }
 
+/// <summary>
+///     diskSpace: free space of the volume that holds the lanes. Below minFreeGb lane_create, lane_add_repo and lane_build refuse;
+///     below warnFreeGb they run with a warning and stack_attention lists it (the Docker VM's disk is held to warnFreeGb too).
+/// </summary>
+public sealed class DiskSpaceLimits
+{
+    public double MinFreeGb { get; set; } = 30;
+    public double WarnFreeGb { get; set; } = 60;
+}
+
 public sealed class DevStackConfig
 {
     public ServerConfig Server { get; set; } = new();
@@ -79,6 +89,9 @@ public sealed class DevStackConfig
 
     /// <summary>Below these the Docker VM is called small for test runs that start containers next to the kind cluster (a warning, AB#8835).</summary>
     public DockerVmLimits DockerVm { get; set; } = new();
+
+    /// <summary>The free-space guard of lane_create, lane_add_repo and lane_build.</summary>
+    public DiskSpaceLimits DiskSpace { get; set; } = new();
 
     /// <summary>
     ///     Environment variables builds need (AB#9464), by name only: setup_check names a missing one. The built-in list of

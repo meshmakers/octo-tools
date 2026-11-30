@@ -455,6 +455,8 @@ public sealed partial class BuildQueue : IBuildGuard
             };
         }
         _supervisor.Changes.Refuse(request.Environment); // AB#9808: no build or test run of a lane that lane_create / lane_add_repo is changing
+        // a lane build writes GiB (bin/obj, feed, cache): refused below the hard free-space threshold, warned below the soft one.
+        var diskWarning = request.Kind == BuildKind.Env ? _options.Disk?.Guard("lane_build") : null;
         var planned = await _planner.PlanAsync(request, forPlanTool: false, cancellationToken);
         string? rerunNote = null;
         if (request.Kind == BuildKind.Test && request.RerunFailed)
@@ -540,6 +542,11 @@ public sealed partial class BuildQueue : IBuildGuard
             if (rerunNote != null)
             {
                 job.AddNote(rerunNote);
+            }
+
+            if (diskWarning != null)
+            {
+                job.AddNote(diskWarning);
             }
 
             _jobs[id] = job;

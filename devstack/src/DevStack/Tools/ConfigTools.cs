@@ -39,7 +39,14 @@ public sealed record ConfigView(
     IReadOnlyList<string> Profiles,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     WorkspaceInfo? Workspace = null,
-    IReadOnlyList<string>? Overrides = null);
+    IReadOnlyList<string>? Overrides = null)
+{
+    /// <summary>The free-space thresholds of lane_create, lane_add_repo and lane_build (diskSpace).</summary>
+    public DiskSpaceLimits? DiskSpace { get; init; }
+
+    /// <summary>The Docker VM size below which test runs next to kind get a warning (dockerVm).</summary>
+    public DockerVmLimits? DockerVm { get; init; }
+}
 
 /// <summary>What admin_config_import_defaults copied, and what the built-in default still has that the file lacks.</summary>
 public sealed record DefaultsImport(IReadOnlyList<string> ImportedServices, IReadOnlyList<string> ImportedProfiles, IReadOnlyList<string> MissingServices,
@@ -51,7 +58,7 @@ public sealed class ConfigTools(ConfigStore store, ILogger<ConfigTools> logger)
 {
     [McpServerTool(Name = "config_get", ReadOnly = true)]
     [Description("Shows the devstack configuration as written: defaults (base lane = defaultCheckout, configuration), global environment " +
-                 "variables, env providers and every service with repo, command, arguments, environment variables, variables, ports, and the " +
+                 "variables, env providers, the diskSpace and dockerVm thresholds, and every service with repo, command, arguments, environment variables, variables, ports, and the " +
                  "profile names (details: profile_get). Service names here are what stack_start / service_* take. Secret-looking values are " +
                  "masked. Read-only.")]
     public ConfigView Get() => ToolGuard.Run(() => View(store.Load()));
@@ -322,7 +329,7 @@ public sealed class ConfigTools(ConfigStore store, ILogger<ConfigTools> logger)
         c.Profiles.Keys.ToList(),
         workspace,
         new[] { ("rootPath", c.RootPathSetting), ("defaultCheckout", c.DefaultCheckoutSetting) }
-            .Where(o => o.Item2 != null).Select(o => o.Item1).ToList());
+            .Where(o => o.Item2 != null).Select(o => o.Item1).ToList()) { DiskSpace = c.DiskSpace, DockerVm = c.DockerVm };
 
     internal static ServiceView ViewService(string name, ServiceConfig s) => new(
         name, s.Description, s.Repo, s.WorkingDirectory, s.Command, SecretMask.MaskArgs(s.Args), SecretMask.Mask(s.Env), SecretMask.Mask(s.Variables), SecretMask.Mask(s.AnnounceEnv), s.Ports,

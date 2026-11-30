@@ -17,21 +17,101 @@ function Test-HostPortOpen([string]$hostName, [int]$port) {
     finally { $client.Dispose() }
 }
 
+function Invoke-OctoStatusProbe {
+    <#
+    .SYNOPSIS
+        Runs one native command (docker, kind, kubectl) and gives up after a timeout, so a status read never hangs on a Docker
+        engine or an API server that does not answer. Returns ExitCode, Output and TimedOut.
+    #>
+    param(
+        [Parameter(Mandatory)] [string]$FilePath,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSeconds = 5
+    )
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($FilePath)
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    try {
+        $process = [System.Diagnostics.Process]::Start($psi)
+    }
+    catch {
+        return [pscustomobject]@{ ExitCode = -1; Output = ''; TimedOut = $false }
+    }
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $null = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            try { $process.Kill($true) } catch { $null = $_ }
+            return [pscustomobject]@{ ExitCode = -1; Output = ''; TimedOut = $true }
+        }
+        $process.WaitForExit()
+        return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdout.GetAwaiter().GetResult(); TimedOut = $false }
+    }
+    finally { $process.Dispose() }
+}
+
+function Get-OctoKubernetesStatusProblem {
+    <#
+    .SYNOPSIS
+        Why the status cannot be read (pure): step, reason and next step; null when the probe answered.
+    #>
+    param($DockerProbe, $ApiProbe, [string]$ClusterName = 'kind', [int]$TimeoutSeconds = 5)
+    if ($null -ne $DockerProbe -and ($DockerProbe.ExitCode -ne 0 -or -not "$($DockerProbe.Output)".Trim())) {
+        $why = if ($DockerProbe.TimedOut) { "did not answer within $TimeoutSeconds s" } else { 'is not running or not reachable' }
+        return [ordered]@{
+            step     = 'docker'
+            reason   = "Docker engine not reachable: docker info $why."
+            nextStep = 'Start Docker Desktop (or the Docker engine), wait until it runs, then read the status again.'
+        }
+    }
+    if ($null -ne $ApiProbe -and $ApiProbe.ExitCode -ne 0) {
+        $why = if ($ApiProbe.TimedOut) { "did not answer within $TimeoutSeconds s" } else { 'did not answer /readyz' }
+        return [ordered]@{
+            step     = 'apiServer'
+            reason   = "The API server of the kind cluster '$ClusterName' $why (Docker runs)."
+            nextStep = "Check the kind node container (docker ps --filter name=$ClusterName-control-plane); restart Docker Desktop when it hangs, then read the status again."
+        }
+    }
+    return $null
+}
+
 function Get-OctoKubernetesStatus {
     param(
         [Parameter()] [string]$ClusterName = "kind",
         # The S3 store check writes one small probe object (a COPY TO of a system table) and deletes it
         # again; -SkipS3Probe keeps the whole status read-only.
         [switch]$SkipS3Probe,
-        [switch]$Json
+        [switch]$Json,
+        # Seconds each docker/kind/kubectl call of the -Json read may take: an engine or API server that does not answer
+        # makes the read fail fast with step, reason and nextStep instead of hanging.
+        [ValidateRange(1, 120)] [int]$RequestTimeoutSeconds = 5
     )
     $ctx = "kind-$ClusterName"
+    $kubeTimeout = "--request-timeout=$($RequestTimeoutSeconds)s"
 
-    if (-not ((& kind get clusters 2>$null) -split "`n" | Where-Object { $_ -eq $ClusterName })) {
-        if ($Json) {
-            Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data @{ clusterExists = $false }
+    if ($Json) {
+        $docker = Invoke-OctoStatusProbe -FilePath 'docker' -Arguments @('info', '--format', '{{.ServerVersion}}') -TimeoutSeconds $RequestTimeoutSeconds
+        $problem = Get-OctoKubernetesStatusProblem -DockerProbe $docker -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
+        if ($problem) {
+            Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $false } + $problem)
             return
         }
+        $clusters = Invoke-OctoStatusProbe -FilePath 'kind' -Arguments @('get', 'clusters') -TimeoutSeconds $RequestTimeoutSeconds
+        if (-not ((("$($clusters.Output)" -split "`n") | ForEach-Object { $_.Trim() }) -contains $ClusterName)) {
+            Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $false })
+            return
+        }
+        $api = Invoke-OctoStatusProbe -FilePath 'kubectl' -Arguments @('--context', $ctx, $kubeTimeout, 'get', '--raw', '/readyz') -TimeoutSeconds ($RequestTimeoutSeconds + 1)
+        $problem = Get-OctoKubernetesStatusProblem -ApiProbe $api -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
+        if ($problem) {
+            Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $true; apiServerReachable = $false } + $problem)
+            return
+        }
+    }
+    elseif (-not ((& kind get clusters 2>$null) -split "`n" | Where-Object { $_ -eq $ClusterName })) {
         Write-Host "kind cluster '$ClusterName' does not exist." -ForegroundColor Yellow
         return
     }
@@ -39,9 +119,9 @@ function Get-OctoKubernetesStatus {
     if ($Json) {
         $podsByNs = [ordered]@{}
         foreach ($ns in @("octo-infra", "octo-operator-system", "octo")) {
-            $podJson = & kubectl --context $ctx -n $ns get pods -o json 2>$null
-            if ($LASTEXITCODE -eq 0 -and $podJson) {
-                $parsed = $podJson | ConvertFrom-Json
+            $pods = Invoke-OctoStatusProbe -FilePath 'kubectl' -Arguments @('--context', $ctx, $kubeTimeout, '-n', $ns, 'get', 'pods', '-o', 'json') -TimeoutSeconds ($RequestTimeoutSeconds + 2)
+            if ($pods.ExitCode -eq 0 -and $pods.Output) {
+                $parsed = $pods.Output | ConvertFrom-Json
                 $podsByNs[$ns] = @($parsed.items)
             }
             else {
@@ -50,9 +130,9 @@ function Get-OctoKubernetesStatus {
         }
 
         $helmReleases = @()
-        $helmJson = & helm --kube-context $ctx list -A -o json 2>$null
-        if ($LASTEXITCODE -eq 0 -and $helmJson) {
-            $helmReleases = @($helmJson | ConvertFrom-Json)
+        $helm = Invoke-OctoStatusProbe -FilePath 'helm' -Arguments @('--kube-context', $ctx, 'list', '-A', '-o', 'json') -TimeoutSeconds ($RequestTimeoutSeconds * 2)
+        if ($helm.ExitCode -eq 0 -and $helm.Output) {
+            $helmReleases = @($helm.Output | ConvertFrom-Json)
         }
 
         $ports = @()
@@ -61,12 +141,14 @@ function Get-OctoKubernetesStatus {
         }
 
         $s3 = $null
-        & kubectl --context $ctx -n octo-infra get statefulset seaweedfs 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) {
+        $seaweed = Invoke-OctoStatusProbe -FilePath 'kubectl' -Arguments @('--context', $ctx, $kubeTimeout, '-n', 'octo-infra', 'get', 'statefulset', 'seaweedfs') -TimeoutSeconds ($RequestTimeoutSeconds + 2)
+        if ($seaweed.ExitCode -eq 0) {
             $s3 = (Test-OctoKubernetesS3Store -ClusterName $ClusterName -SkipCopyProbe:$SkipS3Probe -Json | ConvertFrom-Json).data
         }
 
         $data = [ordered]@{
+            dockerReachable    = $true
+            apiServerReachable = $true
             clusterExists = $true
             pods          = $podsByNs
             helmReleases  = $helmReleases
@@ -102,4 +184,4 @@ function Get-OctoKubernetesStatus {
     }
 }
 
-Export-ModuleMember -Function @('Get-OctoKubernetesStatus')
+Export-ModuleMember -Function @('Get-OctoKubernetesStatus', 'Invoke-OctoStatusProbe', 'Get-OctoKubernetesStatusProblem')

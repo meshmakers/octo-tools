@@ -309,12 +309,21 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
     ///     The Register-OctoCliContext switches for the optional services the installation entry has: without them the
     ///     contexts lack reportingServicesUri, aiServicesUri and mcpServicesUri, and EnableAi or an MCP call fails on them.
     /// </summary>
-    internal static string IncludeSwitches(JsonObject entry)
+    internal static IReadOnlyList<string> IncludeSwitches(JsonObject entry)
     {
         var services = entry["services"] as JsonObject;
-        return string.Concat(new[] { ("reporting", " -IncludeReporting"), ("ai", " -IncludeAi"), ("mcp", " -IncludeMcp") }
-            .Where(s => services?.ContainsKey(s.Item1) == true).Select(s => s.Item2));
+        return new[] { ("reporting", "IncludeReporting"), ("ai", "IncludeAi"), ("mcp", "IncludeMcp") }
+            .Where(s => services?.ContainsKey(s.Item1) == true).Select(s => s.Item2).ToList();
     }
+
+    /// <summary>
+    ///     pwsh that collects the Include* switches the installation needs in $__include, only those the checkout's
+    ///     Register-OctoCliContext knows: an older octo-tools has no -IncludeMcp, and an unknown parameter would fail the octoCli
+    ///     and login steps of every lane stack. The call splats @__include.
+    /// </summary>
+    internal static string IncludePrelude(JsonObject entry) =>
+        $"$__include = @{{}}; foreach ($__name in @({string.Join(",", IncludeSwitches(entry).Select(PwshRunner.Quote))})) {{ " +
+        "if ((Get-Command Register-OctoCliContext).Parameters.ContainsKey($__name)) { $__include[$__name] = $true } }\n";
 
     private async Task<OctoCliRegistration> RegisterOctoCliCoreAsync(SlotTarget target, IReadOnlyList<string> tenants, bool login, CancellationToken cancellationToken)
     {
@@ -334,8 +343,9 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
             return new OctoCliRegistration(name, file, backup, replaced, [], true, notes, null);
         }
 
-        var call = $"Register-OctoCliContext -Installation {PwshRunner.Quote(name)} -TenantId @({string.Join(",", tenants.Select(PwshRunner.Quote))}) -NoSwitch" +
-                   IncludeSwitches(entry) + (login ? "" : " -NoLogin") + " -Json";
+        var call = IncludePrelude(entry) +
+                   $"Register-OctoCliContext -Installation {PwshRunner.Quote(name)} -TenantId @({string.Join(",", tenants.Select(PwshRunner.Quote))}) -NoSwitch" +
+                   " @__include" + (login ? "" : " -NoLogin") + " -Json";
         var result = await pwsh.RunAsync(ServicePlanner.OctoToolsPath(config), BuildPlanner.RootPrelude(ServicePlanner.RootPath(config)) + call,
             new PwshRunOptions { Timeout = TimeSpan.FromMinutes(login ? 10 : 2), Environment = new Dictionary<string, string?> { ["OCTO_TOOLS_CONFIG"] = file } },
             cancellationToken);

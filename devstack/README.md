@@ -35,6 +35,17 @@ your cockpit      ─┘      ├─ stack supervisor: own processes, PIDs, logs
 The kind infrastructure (MongoDB, CrateDB, RabbitMQ, operator) is not managed here; use `Install-OctoKubernetes` and
 the other octo-tools cmdlets. `infra_status` shows its state.
 
+### infra_status
+
+`infra_status` fails fast instead of hanging: it asks `docker info` first (5 s), and a Docker engine that does not
+answer returns within about 10 s `success: false` with `reason` "Docker engine not reachable ..." and the next step (start
+Docker Desktop, then call it again) - no pwsh and no kubectl run then. `Get-OctoKubernetesStatus -Json` gives every docker,
+kind, kubectl and helm call a timeout (`-RequestTimeoutSeconds`, default 5; kubectl also gets `--request-timeout`) and checks the
+API server (`/readyz`) before it reads pods: an API server that does not answer ends the read within about 15 s with `step:
+apiServer`, `reason` and `nextStep`. The whole run is limited to 60 s; a timeout, a run without JSON or a missing cluster always
+come back with a non-empty `reason`. `stack_attention` lists a Docker engine that does not answer (`kind: infra`) and
+`setup_check` its Docker item, both from the same `docker info` probe.
+
 ## For agents (octo-claude-pm)
 
 The agents of octo-claude-pm - the workers Daidalos, Ariadne, Penelope, Argos and Odysseus, the coordinators Odin,
@@ -361,7 +372,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 
 | Area | Tool | What it does |
 |---|---|---|
-| Lanes | `lane_list(lane?)` | The lanes (`<rootPath>/wt-<lane>` folders with a manifest): work item, base lane, owner, repos with their paths (edit there), the lane stack with health and lease (`lane:<name>`, its session, `lastActivityAt`, `idleMinutes`), queued/running jobs, `inSharedStack` (the shared stack's services that run the lane's build), problems; with `lane`: that one plus `Get-OctoEnvironment`'s details (per repo exists, dirty, unpushed) |
+| Lanes | `lane_list(lane?)` | The lanes (`<rootPath>/wt-<lane>` folders with a manifest): work item, base lane, owner, repos with their paths (edit there), the lane stack with health and lease (`lane:<name>`, its session, `lastActivityAt`, `idleMinutes`), queued/running jobs, `inSharedStack` (the shared stack's services that run the lane's build), `disk` (size on disk, its age, last write) and `volumeFreeGb`, problems; with `lane`: that one plus `Get-OctoEnvironment`'s details (per repo exists, dirty, unpushed) |
 | | `lane_create(owner, lane, repos, branch, workItem, session, addAffected, skipPackageCacheSeed)` | `New-OctoEnvironment`: feature worktrees on `branch`, own feed and package cache (filled from a local cache), its slot reserved; a note names libraries outside the lane whose base-lane packages were built from a commit behind their upstream (nuspec commit, else the checkout HEAD), with the fix `lane_add_repo(role=consumer)`, and says when that check failed |
 | | `lane_add_repo(owner, lane, repo \| path, role, addAffected, inPlace, session)` | `Add-OctoEnvironmentRepo`: a new feature/consumer worktree, or an existing worktree adopted; waits up to 45 s for the lane's running or queued jobs (then `success=false`, `retryAfterJob=<id>`: call again after `job_status` says it ended); deletes the added repo's `obj/project.nuget.cache` so the next `lane_build` restores it against the lane feed; refused while a service of that repo runs in its stack; notes name stale base-lane packages |
 | | `lane_sync(owner, lane, session)` | `Sync-OctoEnvironment`: refresh the snapshot of the base lane's feed and catalogs; refused while a range/all build of the base lane runs or waits, or the lane builds |
@@ -392,7 +403,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | | `config_get` | The configuration as written (`baseLane`, `envVars`, the services with their `envVars`), secret-looking values masked |
 | | `daemon_status` | The daemon itself: pid, version and commit of the running binaries, `restart.safe` (no job runs or waits) with blockers and lease holders, the last starts and stops (same document as `GET /api/daemon`) |
 | | `setup_check` | What this machine still needs, each with its fix: octo-tools (found, describes the workspace), base lane, `installations.json`, pwsh, .NET 10 SDK, lsof (macOS; Linux reads `/proc` without it), trusted dev certificate, Docker, kind infrastructure, octo-cli contexts, whether octo-cli resolves on the daemon's own PATH (its process environment, not the caller's: a daemon started from a shell with an old PATH keeps it - restart it from a new shell with `Start-OctoDevStackDaemon -Restart`), stale paths (checkout and repository folders the daemon's state or a lane's manifest still names but that no longer exist - a checkout that moved, AB#9555), the Claude Code registration (AB#9377), and the build variables the repos of the base lane need, as the daemon's builds see them (names only, AB#9464). Run it first on a new machine, and when a lane stack's setup fails |
-| | `infra_status` | `Get-OctoKubernetesStatus -SkipS3Probe -Json`, pods summarized |
+| | `infra_status` | `Get-OctoKubernetesStatus -SkipS3Probe -Json`, pods summarized, plus `docker` (the Docker VM with its free disk) and `diskWarning`; fails fast with `reason` (see "infra_status") |
 | Developer | `dashboard_open(view?, lane?)` | Open the status page in the developer's default browser (only when the developer asks; the command `/mcp__octo-devstack__dashboard`): `url`, `opened`, `note` - see "Status page". Changes nothing, takes no owner; not in the agent view |
 | | `test_lock` | Who holds the machine-wide docker test lock (see "Test runs"; the owner's `baseLane` and `lane`) |
 | Admin (the developer's go) | `admin_profile_save` / `admin_profile_delete` | Save a profile from a spec or capture the running stack (`capture="daemon"` or an external group key); delete one (refused while extended) |
@@ -978,9 +989,10 @@ reports every step's outcome in the start result (`setup`, a one-line note, a wa
   service runs from (`src/Persistence.IdentityCkModel/ConstructionKit/ckModel.yaml`). The client is created with
   `System.Identity/Client.CreateClient-1`, which needs System.Identity 3.8.0 or newer and identity's password methods
   (`identityPasswordMethods` in "Stack slots" turns them on). An older identity - a lane that runs identity from a stale
-  base lane - fails the step at once, without running octo-cli, and names the way out: add `octo-identity-services` to
-  the lane as a consumer at origin/main (`lane_add_repo(owner, lane, repo="octo-identity-services", role="consumer")`),
-  `lane_build`, restart `identityServices` and repeat the step. A version it cannot read is not checked.
+  base lane - fails the step at once, without running octo-cli, and names the way out: stop `identityServices`
+  (`lane_add_repo` refuses a repo whose service runs), add `octo-identity-services` to the lane as a consumer at origin/main
+  (`lane_add_repo(owner, lane, repo="octo-identity-services", role="consumer")`), `lane_build`, start `identityServices`
+  and repeat the step. A version it cannot read is not checked.
 - License keys of a lane stack (e.g. the mesh adapter's `OCTO_ADAPTER__IRONOCRLICENSEKEY` for `PdfOcrExtraction@1`,
   identity's `OCTO_IDENTITY__IdentityServerLicenseKey`): set them once as environment variables in your private
   PowerShell profile. The env provider `profileEnv` hands every `OCTO_*` variable of the octo-tools session to the services
@@ -1131,7 +1143,19 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   `warning` when kind runs and the VM is below `dockerVm.minMemoryGb` / `dockerVm.minCpus` of the configuration (default
   12 GiB / 6 CPUs). `lane_test` / `base_test` add that warning as a note, `job_status` as `tests.dockerWarning` while a project that starts
   containers is part of the run. A warning only - nothing is refused; container limits are the test cmdlet's business. Read
-  with `docker info` and `docker ps`, kept for a minute.
+  with `docker info` and `docker ps`, kept for a minute. When kind runs, `docker` also has `diskFreeGb` / `diskTotalGb` of the
+  VM disk (`df` of the kind node's `/var`, which lies on that disk).
+- **Free disk**: a lane takes about 20 GiB (worktrees, bin/obj, its feed and package cache, catalogs), and a full
+  disk crashes Docker Desktop's VM and costs the local CrateDB and MongoDB their data. `lane_create`, `lane_add_repo` and
+  `lane_build` check the free space of the volume that holds the lanes (`rootPath`) first: below `diskSpace.minFreeGb`
+  (default 30) they refuse before they write anything, naming the free space, the threshold, the five largest lanes with size
+  and last write and the way out (`lane_remove` of merged lanes); below `diskSpace.warnFreeGb` (default 60) they run and the
+  answer carries a `disk:` note with the same list. `stack_attention` lists it (`kind: disk`, `stop` when the calls are refused,
+  else `caution`), and also a Docker VM disk below `diskSpace.warnFreeGb` and a Docker engine that does not answer (`kind:
+  infra`, `stop`). `lane_list` shows per lane `disk` (`sizeGb`, `measuredAt`, `ageMinutes`, `lastActivity` = newest write in
+  the folder) and `volumeFreeGb`: sizes are measured in the background (symbolic links not followed) and refreshed when older
+  than 10 minutes, so a call never waits for them; a lane measured for the first time has no size yet. To free space: remove
+  merged lanes with `lane_remove`, then `docker system prune` for unused images; `config_get` shows the thresholds.
 - **Tenant management in a lane stack without a browser** (AB#8834): the `login` step of the setup (see "Setup of a lane
   stack"); `stack_setup(owner, lane, steps=["login"])` logs the contexts in again when the token expired.
 - **Tenant databases**: every slot gets its own tenant-database prefix `<slot prefix>_` (derivation row `tenantDatabasePrefix`,

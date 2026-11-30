@@ -1761,7 +1761,7 @@ public sealed partial class EnvironmentTests : IDisposable
         merged["installations"]!.AsArray().Select(i => i!["name"]!.GetValue<string>()).Should().Equal("local", "local-ab1-one");
         merged["installations"]![1]!["services"]!.ToJsonString().Should().Contain("5103", "the entry carries the shifted URLs");
         var call = _fake.Calls.Last();
-        FakePwsh.Strip(call.Body).Should().Be("Register-OctoCliContext -Installation 'local-ab1-one' -TenantId @('octosystem','meshtest') -NoSwitch -NoLogin -Json");
+        FakePwsh.Strip(call.Body).Should().Be("Register-OctoCliContext -Installation 'local-ab1-one' -TenantId @('octosystem','meshtest') -NoSwitch @__include -NoLogin -Json");
         call.Options.Environment!["OCTO_TOOLS_CONFIG"].Should().Be(config);
     }
 
@@ -1809,7 +1809,7 @@ public sealed partial class EnvironmentTests : IDisposable
         JsonSerializer.Serialize(result).Should().NotContain(secret, "the secret never leaves the file");
         result.Shell.Should().Contain("export OCTO_CLI_CLIENT_ID=devstack-ab1-one").And.Contain(l => l.Contains(result.SecretFile));
         FakePwsh.Strip(_fake.Calls[^2].Body).Should()
-            .Be("Register-OctoCliContext -Installation 'local-ab1-one' -TenantId @('octosystem','meshtest') -NoSwitch -NoLogin -Json", "the system tenant comes first");
+            .Be("Register-OctoCliContext -Installation 'local-ab1-one' -TenantId @('octosystem','meshtest') -NoSwitch @__include -NoLogin -Json", "the system tenant comes first");
         var (script, options) = _fake.Calls[^1];
         script.Should().NotContain(secret).And.NotContain("Pw-Very-Secret-123!", "both are read from their files inside the script");
         options.Environment.Should().Equal(new Dictionary<string, string?> { ["OCTO_TOOLS_CONFIG"] = config },

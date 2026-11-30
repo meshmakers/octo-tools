@@ -23,7 +23,16 @@ public sealed record DockerVmInfo(
     int MinCpus,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? Warning,
-    DateTimeOffset CheckedAt);
+    DateTimeOffset CheckedAt)
+{
+    /// <summary>Free disk of the Docker VM (df of the kind node's /var, which lies on the VM disk); null when kind does not run.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? DiskFreeGb { get; init; }
+
+    /// <summary>Size of the Docker VM disk (same source as <see cref="DiskFreeGb"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? DiskTotalGb { get; init; }
+}
 
 /// <summary>Reads the Docker VM size with the docker CLI (read-only: docker info, docker ps); the answer is kept for a minute.</summary>
 public sealed class DockerVm(ConfigStore store, Func<string, (int ExitCode, string Output)>? docker = null, Func<DateTimeOffset>? clock = null)
@@ -32,12 +41,17 @@ public sealed class DockerVm(ConfigStore store, Func<string, (int ExitCode, stri
     private readonly Lock _lock = new();
     private DockerVmInfo? _last;
 
-    public DockerVmInfo Current()
+    public DockerVmInfo Current() => Read(false);
+
+    /// <summary>Asks docker again now (infra_status: a Docker that just came up or went down is not hidden by the cache).</summary>
+    public DockerVmInfo Refresh() => Read(true);
+
+    private DockerVmInfo Read(bool fresh)
     {
         lock (_lock)
         {
             var now = (clock ?? (() => DateTimeOffset.Now))();
-            if (_last == null || now - _last.CheckedAt > MaxAge)
+            if (fresh || _last == null || now - _last.CheckedAt > MaxAge)
             {
                 var limits = store.Load().DockerVm;
                 _last = Probe(docker ?? Run, limits.MinMemoryGb, limits.MinCpus, now);
@@ -92,7 +106,38 @@ public sealed class DockerVm(ConfigStore store, Func<string, (int ExitCode, stri
         }
 
         var gb = memory == null ? (double?)null : Math.Round(memory.Value / 1024d / 1024d / 1024d, 1);
-        return new DockerVmInfo(true, gb, cpus, os, kind, minMemoryGb, minCpus, WarningOf(gb, cpus, kind, minMemoryGb, minCpus), now);
+        var (diskFree, diskTotal) = kind ? KindNodeDisk(docker) : (null, null);
+        return new DockerVmInfo(true, gb, cpus, os, kind, minMemoryGb, minCpus, WarningOf(gb, cpus, kind, minMemoryGb, minCpus), now)
+            { DiskFreeGb = diskFree, DiskTotalGb = diskTotal };
+    }
+
+    /// <summary>The kind node's /var is a volume on the Docker VM disk: its df says how much the VM disk has free (read-only).</summary>
+    private static (double? Free, double? Total) KindNodeDisk(Func<string, (int ExitCode, string Output)> docker)
+    {
+        try
+        {
+            var (exit, output) = docker("exec kind-control-plane df -Pk /var");
+            return exit == 0 ? ParseDf(output) : (null, null);
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            return (null, null);
+        }
+    }
+
+    /// <summary>df -Pk: the data line's 1024-blocks (total) and available columns, in GiB (pure).</summary>
+    internal static (double? Free, double? Total) ParseDf(string output)
+    {
+        foreach (var line in output.Split('\n').Skip(1))
+        {
+            var cols = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (cols.Length >= 4 && long.TryParse(cols[1], out var total) && long.TryParse(cols[3], out var available))
+            {
+                return (Math.Round(available / 1024d / 1024d, 1), Math.Round(total / 1024d / 1024d, 1));
+            }
+        }
+
+        return (null, null);
     }
 
     /// <summary>The rule (pure): kind runs in the VM and it has less memory or fewer CPUs than the limits.</summary>
