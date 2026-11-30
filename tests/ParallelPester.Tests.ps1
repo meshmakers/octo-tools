@@ -89,6 +89,31 @@ Describe 'Invoke-ParallelPester' {
         $LASTEXITCODE | Should -Be 0
     }
 
+    It 'picks the highest Pester 5.5-5.99 and never Pester 6 when none is loaded: <case>' -ForEach @(
+        @{ case = 'Pester 6 next to Pester 5'; Installed = @('6.2.0', '5.6.0', '5.7.1', '5.3.0'); Expected = '5.7.1' }
+        @{ case = 'only Pester 6'; Installed = @('6.2.0'); Expected = $null }
+    ) {
+        $modules = Join-Path $TestDrive "modules-$($Installed -join '-')"
+        foreach ($version in $Installed) {
+            $folder = Join-Path $modules "Pester/$version"
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+            Set-Content -Path (Join-Path $folder 'Pester.psd1') -Value "@{ ModuleVersion = '$version'; GUID = 'a699dea5-2c73-4616-a270-1f7abb777e71' }"
+        }
+        $suite = New-SampleSuite "pick-$($Installed -join '-')" @{ 'A.Tests.ps1' = $script:Passing }
+        # A fresh pwsh that sees only the fake modules: no Pester is loaded there.
+        $command = "`$env:PSModulePath = '$modules'; try { & '$script:Runner' -Path '$suite' -ShowPester | ForEach-Object { 'picked ' + `$_.Version } } catch { 'error ' + `$_.Exception.Message }"
+
+        $answer = (& pwsh -NoProfile -NonInteractive -Command $command) -join "`n"
+
+        if ($Expected) {
+            $answer | Should -Be "picked $Expected"
+        }
+        else {
+            $answer | Should -Match '^error Invoke-ParallelPester: Pester 5\.5-5\.99 is not installed'
+            $answer | Should -Match 'Install-Module Pester -MinimumVersion 5\.5 -MaximumVersion 5\.99'
+        }
+    }
+
     It 'takes single files and refuses a path that does not exist or holds no test file' {
         $suite = New-SampleSuite 'single' @{ 'A.Tests.ps1' = $script:Passing; 'B.Tests.ps1' = $script:Failing }
 

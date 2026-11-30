@@ -694,7 +694,9 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
 - **What runs**: every test project of the repository, or the ones in `project`; `filter` is a `dotnet test --filter`
   expression; `rerunFailed=true` runs only the tests that failed in each project's last result. No full rebuild: a
   project whose build is current runs with `--no-build`, otherwise `dotnet test` builds it incrementally (`buildReason`).
-  A repository with `tests/*.Tests.ps1` has the test project `Pester` (runner `pester`; Pester 5 in a pwsh of its own).
+  A repository with `tests/*.Tests.ps1` has the test project `Pester` (runner `pester`; Pester 5.5-5.99 in a pwsh of its own, also when Pester 6 is
+  installed next to it; the log names the version; with only Pester 6 the project fails with the install command, see
+  octo-tools `docs/testing.md`).
 - **Slow tests are left out by default** (octo-tools AB#9829): a run without `filter` and `rerunFailed` leaves out the tests
   with trait `Category=Performance` or `Category=Stress` - the wall-clock budget and memory-pressure tests that CI leaves
   out as well (`--filter "Category!=Performance&Category!=Stress"`) and runs in its performance pipelines. VSTest projects

@@ -1521,7 +1521,7 @@ Describe 'Invoke-OctoTestRun' {
             $script:PesterCalls.Count | Should -Be 0
             $project = @($doc.data.projects) | Where-Object project -EQ 'Pester'
             $project.state | Should -Be 'error'
-            @($project.errors) | Should -Contain 'Pester 5 is not installed for pwsh - install it with: Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser -Force'
+            @($project.errors) | Should -Contain 'Pester 5.5-5.99 is not installed for pwsh (Pester 6 cannot run these tests) - install it with: Install-Module Pester -MinimumVersion 5.5 -MaximumVersion 5.99 -Scope CurrentUser -Force'
             $doc.data.success | Should -BeFalse
         }
 
@@ -1696,5 +1696,34 @@ Describe 'Invoke-OctoTestRun' {
             $records[0].success | Should -BeFalse
             $records[0].failedStep | Should -Be 'preflight'
         }
+    }
+}
+
+Describe 'The Pester version of the octo-tools tests' {
+    It 'counts only Pester 5.5-5.99 as Pester 5: <case>' -ForEach @(
+        @{ case = 'Pester 6 alone is missing'; Versions = @('6.2.0'); Expected = $false }
+        @{ case = 'Pester 5.7 next to Pester 6 is there'; Versions = @('6.2.0', '5.7.1'); Expected = $true }
+        @{ case = 'Pester 5.3 is too old'; Versions = @('5.3.0'); Expected = $false }
+        @{ case = 'Pester 3 of Windows PowerShell is missing'; Versions = @('3.4.0'); Expected = $false }
+    ) {
+        Mock -ModuleName OctoTests Get-Module -ParameterFilter { $ListAvailable -and $Name -eq 'Pester' } {
+            foreach ($v in $Versions) { [pscustomobject]@{ Name = 'Pester'; Version = [version]$v } }
+        }
+
+        InModuleScope OctoTests -Parameters @{ Expected = $Expected } { param($Expected) Test-OctoPester5 | Should -Be $Expected }
+    }
+
+    It 'imports Pester 5.5-5.99 in the child when the repository has no parallel runner' {
+        $folder = Join-Path $TestDrive 'plain-tests'
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        $script:ChildScript = $null
+        Mock -ModuleName OctoTests pwsh { $script:ChildScript = $args[-1]; $global:LASTEXITCODE = 0 }
+
+        InModuleScope OctoTests -Parameters @{ Folder = $folder; Drive = $TestDrive } {
+            param($Folder, $Drive)
+            $null = Invoke-OctoPesterTest -directory $Folder -resultFile (Join-Path $Drive 'r.json') -logFile (Join-Path $Drive 'p.log')
+        }
+
+        $script:ChildScript | Should -Match 'Import-Module Pester -MinimumVersion 5\.5 -MaximumVersion 5\.99;'
     }
 }
