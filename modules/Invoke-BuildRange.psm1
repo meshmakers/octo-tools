@@ -1489,8 +1489,9 @@ function Invoke-OctoBuildRangeCore {
         if (-not $skipUnchangedEnabled) { return [pscustomobject]@{ Action = 'build'; Reason = 'always'; Detail = 'unchanged repositories are not skipped in this run'; Inputs = $inputs } }
         $compare = Compare-OctoBuildStamp -stamp (Read-OctoBuildStamp -stampRoot $stampRoot -repo $entry.Name) -inputs $inputs -configuration $configuration -tests $stampTests -outputPath $(if ($entry.Mode -eq 'dotnet') { $entry.Path } else { '' })
         # AB#8819: a consumer app builds against the sibling octo-frontend-libraries (its build.ps1 installs their dist),
-        # an input neither its own sources nor the feed show. Built before the libraries' last build = stale.
-        if ($compare.Unchanged -and $entry.Group -eq 'app') {
+        # an input neither its own sources nor the feed show. Built before the libraries' last build = stale. The same for
+        # every repository whose build.ps1 builds that sibling (octo-frontend-refinery-studio, an octo-* repository).
+        if ($compare.Unchanged -and ($entry.Group -eq 'app' -or @(Get-OctoSiblingBuildDependencies -repositoryPath $entry.Path -candidates @('octo-frontend-libraries')).Count -gt 0)) {
             $own = Read-OctoBuildStamp -stampRoot $stampRoot -repo $entry.Name
             $libraries = Read-OctoBuildStamp -stampRoot $stampRoot -repo 'octo-frontend-libraries'
             if ($null -ne $own -and $null -ne $libraries) {

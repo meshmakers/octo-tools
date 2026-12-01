@@ -272,6 +272,13 @@ public sealed class ServiceConfig
     /// <summary>Repositories that must be in a feature environment together with this service's repo (its build uses them as siblings).</summary>
     public List<string> RequiresRepos { get; set; } = new();
 
+    /// <summary>
+    ///     The fields <see cref="ConfigStore.ApplyBuiltInSlotVariant"/> took from the built-in service at load time; they are
+    ///     not written back into devstack.yaml while they still equal the built-in values (a later built-in fix reaches the file).
+    /// </summary>
+    [YamlDotNet.Serialization.YamlIgnore]
+    internal HashSet<string> FromBuiltIn { get; set; } = new();
+
     /// <summary>A deep copy (materialized profile instances are clones of their base service).</summary>
     public ServiceConfig Clone() => new()
     {

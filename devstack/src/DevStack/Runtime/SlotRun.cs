@@ -1539,8 +1539,19 @@ public sealed class SlotRun
             // ["refineryStudio"])): its redirect URIs on this slot's port go into this slot's identity now - the overlay of the
             // last setup did not have them. Through this slot's own octo-cli context only, never the shared stack's.
             var clients = started.Where(i => HasSystemClient(config, i.Plan.Name)).ToList();
-            if (clients.Count == 0 || !config.SlotOptions.AutoSetup || health == null || clients.Any(c => health.Exited.Contains(c) || health.TimedOut.Contains(c)))
+            if (clients.Count == 0)
             {
+                return null;
+            }
+
+            var notApplied = !config.SlotOptions.AutoSetup ? "slotOptions.autoSetup is off"
+                : health == null ? "the start did not wait for health"
+                : clients.Any(c => health.Exited.Contains(c) || health.TimedOut.Contains(c)) ? "it is not healthy"
+                : null;
+            if (notApplied != null)
+            {
+                notes.Add($"The OIDC redirect URIs of {string.Join(", ", clients.Select(c => c.Plan.Name))} were not applied to {StackLabel()}'s identity " +
+                          $"({notApplied}); {SlotOperations.RepairCall(stack.Context.Environment, Slot.Name, SlotSetupSteps.Overlay)} applies them.");
                 return null;
             }
 

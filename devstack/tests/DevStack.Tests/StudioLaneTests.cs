@@ -256,6 +256,129 @@ public sealed class StudioLaneTests : IDisposable
         await supervisor.StopServicesAsync("b", null, Ct, "second");
     }
 
+    /// <summary>Records the setup calls of a supervisor instead of running octo-cli.</summary>
+    private sealed class RecordingSetup : ISlotSetup
+    {
+        public List<(string Slot, string? Lane, IReadOnlyList<string> Services)> ClientStarts { get; } = [];
+        public List<string> FullSetups { get; } = [];
+
+        public Task<SlotSetupResult> AfterHealthyStartAsync(SlotRun run, string? lane, CancellationToken cancellationToken)
+        {
+            FullSetups.Add(run.Slot.Name);
+            return Task.FromResult(new SlotSetupResult(run.Slot.Name, run.Slot.Index, lane, "after the start", DateTimeOffset.Now, true, [], []));
+        }
+
+        public Task<SlotSetupResult> AfterClientServiceStartAsync(SlotRun run, string? lane, IReadOnlyList<string> services, CancellationToken cancellationToken)
+        {
+            ClientStarts.Add((run.Slot.Name, lane, services));
+            return Task.FromResult(new SlotSetupResult(run.Slot.Name, run.Slot.Index, lane, "after the start of x", DateTimeOffset.Now, true, [], []));
+        }
+    }
+
+    private (StackSupervisor Supervisor, RecordingSetup Setup) ClientSupervisor(string extra = "")
+    {
+        var store = _checkout.WriteConfig("""
+                                            studio:
+                                              repo: octo-a
+                                              exclusive: true
+                                              workingDirectory: .
+                                              command: pwsh
+                                              args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 30"]
+                                              slot:
+                                                args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 31"]
+                                              identityClients:
+                                                - clientId: studio-client
+                                                  redirectUris: ["https://localhost:{shift:4250}/"]
+                                            app:
+                                              repo: octo-a
+                                              workingDirectory: .
+                                              command: pwsh
+                                              args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 30"]
+                                              identityClients:
+                                                - clientId: app-client
+                                                  tenant: apphost
+                                                  redirectUris: ["https://localhost:{shift:4400}/"]
+                                          """, extra);
+        _checkout.Repo("octo-a");
+        var state = new StateStore(new DevStackPaths(_checkout.StateDirectory));
+        state.Load();
+        var supervisor = new StackSupervisor(store, new LeaseManager(), state, NullLogger<StackSupervisor>.Instance, external: new ExternalDetector(store));
+        var setup = new RecordingSetup();
+        supervisor.Setup = setup;
+        _supervisors.Add(supervisor);
+        return (supervisor, setup);
+    }
+
+    [Fact]
+    public async Task A_studio_started_next_to_a_running_identity_applies_the_overlay_of_its_own_slot_only()
+    {
+        var (supervisor, setup) = ClientSupervisor();
+
+        // The shared stack: never.
+        await supervisor.StartServicesAsync("a", ["studio"], null, true, TimeSpan.FromSeconds(10), Ct);
+        setup.ClientStarts.Should().BeEmpty("the shared stack's identity is never written by a start");
+
+        // A tenant's client (an app): not through the system tenant's overlay.
+        await supervisor.StartServicesAsync("b", ["app"], null, true, TimeSpan.FromSeconds(10), Ct, "second");
+        setup.ClientStarts.Should().BeEmpty("a client of another tenant is not the system tenant's overlay");
+
+        // The lane's Studio: its own slot, its own services.
+        await supervisor.StartServicesAsync("b", ["studio"], null, true, TimeSpan.FromSeconds(10), Ct, "second");
+        setup.ClientStarts.Should().ContainSingle().Which.Should().Match<(string Slot, string? Lane, IReadOnlyList<string> Services)>(
+            c => c.Slot == "second" && c.Lane == null && c.Services.SequenceEqual(new[] { "studio" }));
+        setup.FullSetups.Should().BeEmpty("identity did not start here");
+        await supervisor.StopServicesAsync("a", null, Ct);
+        await supervisor.StopServicesAsync("b", null, Ct, "second");
+    }
+
+    [Fact]
+    public async Task Without_auto_setup_the_start_names_the_call_that_applies_the_studio_uris()
+    {
+        var (supervisor, setup) = ClientSupervisor("slotOptions: { autoSetup: false }");
+
+        var started = await supervisor.StartServicesAsync("b", ["studio"], null, true, TimeSpan.FromSeconds(10), Ct, "second");
+
+        setup.ClientStarts.Should().BeEmpty();
+        started.Notes.Should().Contain(n => n.Contains("OIDC redirect URIs of studio were not applied") && n.Contains("slotOptions.autoSetup is off") &&
+                                            n.Contains("stack_setup(owner, slot=\"second\", steps=[\"overlay\"])"));
+        await supervisor.StopServicesAsync("b", null, Ct, "second");
+    }
+
+    [Fact]
+    public void Without_a_studio_variant_the_slot_keeps_the_studio_url_on_its_own_port()
+    {
+        // A refineryStudio of another repository gets no built-in variant and no slot port.
+        var config = ConfigStore.Parse(ConfigStore.ReadDefaultYaml().Replace("repo: octo-frontend-refinery-studio", "repo: my-own-studio"));
+
+        var derivation = SlotDeriver.Apply(config, Lane, "/state/slots/ab1-lane");
+
+        derivation.Env["OCTO_IDENTITY__REFINERYSTUDIOURL"].Should().Be("https://localhost:8050", "never the services' default, the shared stack's 4200");
+    }
+
+    [Fact]
+    public void A_write_of_devstack_yaml_does_not_copy_the_built_in_variant_into_the_file()
+    {
+        var store = _checkout.WriteConfig("""
+                                            refineryStudio:
+                                              repo: octo-frontend-refinery-studio
+                                              workingDirectory: .
+                                              command: pwsh
+                                              args: [-File, octo-start.ps1]
+                                          """);
+        store.Load().Services["refineryStudio"].Slot.Should().NotBeNull("loaded with the built-in variant");
+
+        store.Update(c => c.Services["refineryStudio"].Description = "changed");
+
+        var written = File.ReadAllText(_checkout.ConfigPath);
+        written.Should().Contain("changed").And.NotContain("serve-app").And.NotContain("identityClients").And.NotContain("requiresRepos");
+        store.Load().Services["refineryStudio"].Slot!.Ports.Should().Equal([4250], "it still comes from the built-in service");
+
+        // An own variant is the file's and stays.
+        store.Update(c => c.Services["refineryStudio"].Slot = new ServiceSlotVariant { Ports = [4260] });
+        File.ReadAllText(_checkout.ConfigPath).Should().Contain("4260");
+        store.Load().Services["refineryStudio"].Slot!.Ports.Should().Equal(4260);
+    }
+
     // ---------- an existing devstack.yaml ----------
 
     [Fact]
