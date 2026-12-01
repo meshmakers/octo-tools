@@ -898,6 +898,55 @@ several lines and a repeated key stay yours to fix. The checker still reads the 
 unquoted comma-separated form with the same routing, so older repositories keep working until
 they are converted.
 
+## Migrating a repository
+
+The workflow from a hand-written CLAUDE.md to `AGENTS.md` with routed docs, in this order.
+Run `Test-OctoAgentDocs` after every step; each finding names its rule.
+
+1. **`Initialize-OctoAgentDocs -Path <repo>`** writes `AGENTS-MIGRATION.md`, the brief with
+   the start of `AGENTS.md`, the budgets and every rule ([Starting a repository](#starting-a-repository)).
+2. **Move verbatim.** Create `AGENTS.md` with the title, the opening sentence, the five
+   headings and the routing markers. Move the session-wide material of CLAUDE.md under the
+   matching heading and everything else into `docs/<topic>.md`, one topic per file, with
+   frontmatter. Do not shorten while moving: a reviewer can compare a pure move line by line.
+3. **Trim in a separate commit.** Shortening, merging and deleting come after the move, as
+   their own commit, so the review sees what was dropped. Delete the brief in the migration
+   commit.
+4. **`Test-OctoAgentDocs -Fix`** writes the shim (once CLAUDE.md holds no real content),
+   the routing table, the opening sentence and the canonical frontmatter.
+5. **`Test-OctoAgentDocs -Explain <rule>`** for any finding that is left: why the rule exists
+   and how to fix it. `-Explain -All` lists every rule.
+6. **Overrides** go into `.agent-docs.json` in the repository root, only where the rule is
+   right in general and wrong for this repository. Give the reason in the pull request that adds
+   the override; the file is JSON and has no comments:
+
+   ```json
+   {
+     "schemaVersion": 1,
+     "rules": {
+       "doc-size": ["warn", { "maxCharacters": 30000 }],
+       "globs-match": ["warn"]
+     }
+   }
+   ```
+
+   The same file may raise the mode (`"mode": "enforce"`) but never lower it, and cannot lower a
+   rule listed in `nonRelaxable`.
+
+What the migrations so far taught:
+
+- Check the frontmatter with a real YAML parser, not by eye; rule `frontmatter-yaml` does that
+  for you.
+- Keep the description to one line that lets an agent decide whether to open the file.
+- Give every doc `applies_to` globs, or `background: true` when no path change should load it.
+- Keep `## Rules` for cross-cutting invariants that the code and the tests do not make evident.
+  Anything that matters only for some files goes into the routed doc for those files.
+
+**Modes.** In mode `logOnly` (the default) findings are reported and nothing fails. In mode
+`enforce` an error-severity finding throws and sets exit code 1; warnings never fail. A
+repository opts in with `"mode": "enforce"` in `.agent-docs.json`; a pipeline can pass
+`-Mode enforce`.
+
 ## In a pipeline
 
 `-Ci` writes Azure DevOps logging commands instead of the coloured report: one
@@ -969,6 +1018,26 @@ checker must be added to the template's file list in the same change (a test imp
 files from an otherwise empty folder in a fresh `pwsh -NoProfile`). The Pester suite runs on
 every pull request and push to `main` (`.github/workflows/pester.yml`), so a checker change is
 tested before a template pins it.
+
+### When the CI step reports a failure
+
+The shared pipeline templates run the checker in the step `templates/steps/octo-agent-docs.yml`
+on pull request, `main` and `test/*` builds. The pipeline variable `OctoAgentDocsMode` sets the
+mode: `logOnly` (default) never fails the build, `enforce` fails it on an error-severity
+finding, `off` skips the step. A repository raises the mode with `.agent-docs.json`, never
+lowers it. A repository without `AGENTS.md` gets one warning and nothing else.
+
+- **Findings** appear as build issues: rule id, `file:line` and the message, then why and how to
+  fix once per rule. Reproduce them locally with `Test-OctoAgentDocs -Path <repo> -Explain`, fix
+  them (most often `Test-OctoAgentDocs -Fix` for a stale routing table, the shim or the
+  frontmatter, or a glob that no longer matches after a rename), and push again.
+- **`[agent docs] tool failure:`** means the check could not run at all (download, import or a
+  crash of the checker). It is a warning and the step stays green unless the variable
+  `OctoAgentDocsOnToolFailure` is `fail`. It is not about your files: run the build again, and
+  report it to the template owners if it persists.
+- The step pins this repository at a commit. A new checker rule or a new frontmatter form reaches
+  CI only when the template moves its pin, so convert a repository to a form only after the
+  pinned checker reads it.
 
 ## Starting a repository
 
