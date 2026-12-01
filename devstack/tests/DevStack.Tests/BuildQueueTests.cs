@@ -145,7 +145,7 @@ public sealed class BuildQueueTests : IDisposable
         var tools = new Tools.BuildTools(queue);
 
         var job = await queue.Enqueue(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a" });
-        var done = await tools.Status(job.Id, waitSeconds: 30, cancellationToken: TestContext.Current.CancellationToken);
+        var done = (BuildStatus)await tools.Status(job.Id, waitSeconds: 30, cancellationToken: TestContext.Current.CancellationToken);
 
         done.State.Should().Be("succeeded", "the failed scan does not fail the job");
         done.Notes.Should().ContainSingle(n => n.StartsWith("Processes outside octo-devstack are unknown: the scan failed", StringComparison.Ordinal) &&
@@ -162,7 +162,7 @@ public sealed class BuildQueueTests : IDisposable
         var tools = new Tools.BuildTools(queue);
 
         var job = await queue.Enqueue(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a" });
-        var done = await tools.Status(job.Id, waitSeconds: 30, cancellationToken: TestContext.Current.CancellationToken);
+        var done = (BuildStatus)await tools.Status(job.Id, waitSeconds: 30, cancellationToken: TestContext.Current.CancellationToken);
 
         done.State.Should().Be("succeeded");
         done.Notes.Should().ContainSingle(n => n.Contains("pid 22832 (zenDBSrv.exe, ArgumentException)") && n.Contains("pid 901 (probe.exe, IOException)") &&
@@ -184,7 +184,7 @@ public sealed class BuildQueueTests : IDisposable
         var tools = new Tools.BuildTools(queue);
 
         var job = await queue.Enqueue(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a" });
-        var done = await tools.Status(job.Id, waitSeconds: 30, cancellationToken: TestContext.Current.CancellationToken);
+        var done = (BuildStatus)await tools.Status(job.Id, waitSeconds: 30, cancellationToken: TestContext.Current.CancellationToken);
 
         // NUL-safe form: a failure message holding a raw NUL would drop the test from the result instead of failing it.
         var notes = done.Notes.Select(n => WindowsSupportTests.Visible(n)!).ToList();
@@ -205,16 +205,16 @@ public sealed class BuildQueueTests : IDisposable
         var tools = new Tools.BuildTools(queue);
         var job = await queue.Enqueue(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a" });
 
-        (await tools.Status(job.Id, cancellationToken: TestContext.Current.CancellationToken)).TimedOut.Should().BeNull("without waitSeconds it answers at once");
+        ((BuildStatus)await tools.Status(job.Id, cancellationToken: TestContext.Current.CancellationToken)).TimedOut.Should().BeNull("without waitSeconds it answers at once");
         var started = DateTime.UtcNow;
-        var timedOut = await tools.Status(job.Id, waitSeconds: 1, cancellationToken: TestContext.Current.CancellationToken);
+        var timedOut = (BuildStatus)await tools.Status(job.Id, waitSeconds: 1, cancellationToken: TestContext.Current.CancellationToken);
         timedOut.TimedOut.Should().BeTrue();
         BuildStatus.IsFinal(timedOut.State).Should().BeFalse();
         (DateTime.UtcNow - started).Should().BeGreaterThan(TimeSpan.FromMilliseconds(900));
 
         var waiting = tools.Status(job.Id, waitSeconds: 60, errorsOnly: true, cancellationToken: TestContext.Current.CancellationToken);
         release.SetResult();
-        var done = await waiting;
+        var done = (BuildStatus)await waiting;
         done.TimedOut.Should().BeFalse();
         done.State.Should().Be("succeeded");
         done.Progress.Should().BeNull("the answer is the normal one for the given arguments (errorsOnly)");

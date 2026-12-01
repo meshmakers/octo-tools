@@ -463,6 +463,9 @@ internal static class ServerInstructions
         "Waiting: lane_build, base_build, lane_test and base_test return a job at once; job_status(id, waitSeconds=50) answers when the job " +
         "ended (timedOut says when it did not yet - call it again; 50 s is the maximum, the MCP call of an in-process teammate times out " +
         "after about 60 s). job_list(lane, limit), job_output, job_cancel (short ids such as 'b351' work); builds never run tests. " +
+        "Long calls (stack_start/stop, service_*, stack_setup, lane_create/add_repo/remove_repo/remove/sync, lane_build, lane_test, ...) run " +
+        "on the daemon, not on your call: after about 40 s the answer is the running operation (id 'op12-093015', state running) - " +
+        "job_status(id, waitSeconds=50) gives its result; asking again while it runs starts nothing. " +
         "Coordinators only read (/mcp?view=agent lists no admin_* tool): stack_status, stack_attention (what needs attention), stack_list, lane_list, lane_affected, " +
         "workspace_list, job_status, job_list, job_output, job_refusals, job_stats, build_plan, profile_list, profile_get, config_get, service_logs, " +
         "service_env, lease_status, test_lock, infra_status, daemon_status, setup_check. " +

@@ -41,7 +41,7 @@ public sealed class ApiParityTests : IDisposable
         foreach (var type in new[]
                  {
                      typeof(StackSupervisor), typeof(BuildQueue), typeof(ConfigStore), typeof(EnvironmentManager), typeof(SlotOperations),
-                     typeof(DaemonJournal), typeof(LeaseRegistry), typeof(DockerVm)
+                     typeof(DaemonJournal), typeof(LeaseRegistry), typeof(DockerVm), typeof(LongOperations)
                  })
         {
             builder.Services.AddSingleton(type, _ => throw new InvalidOperationException("not created in this test"));

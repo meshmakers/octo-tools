@@ -57,10 +57,10 @@ public sealed class StatusMaskTests : IDisposable
             NullLogger<StackSupervisor>.Instance);
         var tools = new StackTools(supervisor, store);
 
-        var started = await tools.Start("a", cancellationToken: TestContext.Current.CancellationToken, waitForHealthy: false);
+        var started = (StartResult)await tools.Start("a", cancellationToken: TestContext.Current.CancellationToken, waitForHealthy: false);
         started.Status.Services.Single().Args.Should().Contain("--Octo:ApiKey=***");
         (await tools.Status()).Services.Single().Args.Should().NotContain(a => a.Contains("s3cret"));
         (await supervisor.StatusAsync(false)).Services.Single().Args.Should().Contain("--Octo:ApiKey=s3cret");
-        (await tools.Stop("a", cancellationToken: TestContext.Current.CancellationToken)).Status.Services.Should().BeEmpty();
+        ((StopResult)await tools.Stop("a", cancellationToken: TestContext.Current.CancellationToken)).Status.Services.Should().BeEmpty();
     }
 }

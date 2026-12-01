@@ -16,7 +16,7 @@ namespace Meshmakers.Octo.DevStack.Tests;
 ///     Fakes only: <see cref="FakePwsh"/> for the octo-tools calls, a fake HTTP handler for the identity setup API, a contexts
 ///     file of the test, and for the login script a fake octo-cli run through pwsh - no OctoMesh service, no octo-tools.
 /// </summary>
-public sealed class SlotSetupTests : IDisposable
+public sealed partial class SlotSetupTests : IDisposable
 {
     private readonly TestCheckout _checkout = new();
     private readonly FakePwsh _fake = new() { Capabilities = FakePwsh.EnvironmentParams };
@@ -168,7 +168,7 @@ public sealed class SlotSetupTests : IDisposable
         var setup = Create();
         Answer();
 
-        var result = await new Tools.SlotOpsTools(setup.Ops).Setup("reimar/AB#1234_x", lane: Lane, steps: ["octoCli"], session: "meshmakers-07", cancellationToken: Ct);
+        var result = (SlotSetupResult)await new Tools.SlotOpsTools(setup.Ops).Setup("reimar/AB#1234_x", lane: Lane, steps: ["octoCli"], session: "meshmakers-07", cancellationToken: Ct);
 
         result.Success.Should().BeTrue();
         var lease = setup.Supervisor.Leases.Get(Lane).Current()!;

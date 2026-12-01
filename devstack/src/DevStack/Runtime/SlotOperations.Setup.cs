@@ -58,8 +58,19 @@ public sealed record SlotSetupResult(
     IReadOnlyList<SlotSetupStep> Steps,
     IReadOnlyList<string> Warnings,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<string>? Shell = null)
+    IReadOnlyList<string>? Shell = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? State = null)
 {
+    /// <summary><see cref="State" /> while a setup runs: its steps are not done yet (stack_status and stack_list show it).</summary>
+    public const string Running = "running";
+
+    /// <summary><see cref="State" /> of a setup that was running when the daemon stopped, or ran far longer than any setup can.</summary>
+    public const string Interrupted = "interrupted";
+
+    /// <summary>A running setup older than this did not end in this daemon (its steps time out after 5 minutes each).</summary>
+    internal static readonly TimeSpan RunningAtMost = TimeSpan.FromMinutes(30);
+
     /// <summary>The start result's note: every step in a few words.</summary>
     public string Summary() =>
         $"Setup of {(Lane != null ? $"lane stack '{Lane}'" : $"slot '{Slot}'")} ({Trigger}): " +
@@ -126,6 +137,16 @@ public sealed partial class SlotOperations : ISlotSetup
         try
         {
             var result = File.Exists(file) ? JsonSerializer.Deserialize<SlotSetupResult>(Common.SharedFile.ReadAllText(file), SetupJson) : null;
+            if (result?.State == SlotSetupResult.Running && DateTimeOffset.Now - result.At > SlotSetupResult.RunningAtMost)
+            {
+                result = result with
+                {
+                    State = SlotSetupResult.Interrupted,
+                    Warnings = [..result.Warnings, $"The setup started at {result.At:HH:mm:ss} did not finish (the daemon stopped while it ran); repeat it with " +
+                                                   $"{RepairCall(result.Lane, result.Slot, null)}."]
+                };
+            }
+
             return result?.Index == slot.Index ? result : null;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
@@ -162,7 +183,29 @@ public sealed partial class SlotOperations : ISlotSetup
         await gate.WaitAsync(cancellationToken);
         try
         {
-            var result = await RunStepsAsync(target, steps, tenants, renew, trigger, cancellationToken);
+            // Seen by stack_status and stack_list while the steps run (a caller whose call ended reads the outcome there).
+            var running = new SlotSetupResult(target.Slot.Name, target.Slot.Index, target.Environment, trigger, DateTimeOffset.Now, false,
+                steps.Select(s => new SlotSetupStep(s, "pending", "Not run yet.")).ToList(), [], State: SlotSetupResult.Running);
+            SaveSetup(target.Slot, running);
+            SlotSetupResult result;
+            try
+            {
+                result = await RunStepsAsync(target, steps, tenants, renew, trigger, cancellationToken);
+            }
+            catch (Exception e)
+            {
+                // Said as it is, never left "running" and never as a failed step without output.
+                var why = e is OperationCanceledException && cancellationToken.IsCancellationRequested
+                    ? "it was cancelled before it finished (the daemon stopped)"
+                    : $"it ended with an error: {e.Message.TrimEnd('.')}";
+                SaveSetup(target.Slot, running with
+                {
+                    State = SlotSetupResult.Interrupted, At = DateTimeOffset.Now,
+                    Warnings = [$"The setup did not finish: {why}; repeat it with {RepairCall(target.Environment, target.Slot.Name, null)}."]
+                });
+                throw;
+            }
+
             // Saved under the gate: a later setup of the slot cannot finish first and then be overwritten by this older result.
             SaveSetup(target.Slot, result);
             return result;

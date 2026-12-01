@@ -65,6 +65,26 @@ Builds and test runs are jobs: `lane_build`, `lane_test`, `base_build` and `base
 `job_status(id, waitSeconds=50)` answers when it ended (`timedOut` when it did not yet). 50 s is the maximum: a longer
 value is capped and a note says so - call it again (the MCP call of an in-process teammate times out after about 60 s).
 
+**Long calls are operations.** Claude Code ends every tool call after about 60 s. The calls that can take longer -
+`stack_start`, `stack_stop`, `service_start`, `service_stop`, `service_restart`, `stack_setup`, `lane_create`,
+`lane_add_repo`, `lane_remove_repo`, `lane_remove`, `lane_sync`, `admin_lane_seed_cache`, `lane_build`, `base_build`,
+`lane_test`, `base_test` and `admin_slot_drop_data` - run as an operation of the daemon, on its own lifetime instead of the
+caller's call, so a call that ends never kills a cmdlet, a login script or a start halfway. The call waits up to 40 s:
+when the work ended, the answer is its result as before (a refusal is the same error as before); otherwise the answer is
+the running operation - `id` (`op12-093015`), `kind`, `target`, `state: running` and a note. `job_status(id,
+waitSeconds=50)` gives its result once it `succeeded` (for `lane_build` / `lane_test` the queued job - pass its id
+to `job_status` -), its `error` once it `failed`, and `canceled` when the daemon stopped while it ran. The same
+call asked again by the same owner with the same arguments while it runs (same tool and target: lane or stack, and for
+`service_*` the services, for the test runs the repository and selection) starts nothing and returns that operation with a
+note; another owner's call, or one with other arguments (`renew`, `dryRun`, `keepData`, ...), runs as before (leases and
+gates decide). A running operation cannot be cancelled (`job_cancel` takes jobs only); it ends by itself. Operations are
+kept in memory for a day (at most 100 finished ones), so `daemon_status` counts a running one as a restart blocker
+(`restart.safe` false: a restart would cancel it halfway); after a daemon restart look at the state itself
+(`stack_status`, `lane_list`, `job_list`).
+`lease_acquire` stays a call: a wait longer than the call leaves the queue and changes nothing - wait at most 50 s per call.
+`lane_list(lane)` waits at most 35 s for `Get-OctoEnvironment`'s details; a busy machine costs the details
+(`detailsProblem` says so), never the answer.
+
 **UC-B, a work item in its own lane** (the flow of octo-claude-pm's "Code work in a feature environment"):
 
 ```text
@@ -405,7 +425,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | | `lane_remove_repo(owner, lane, repo, session)` | `Remove-OctoEnvironmentRepo`: drop a repo from a lane (the way back from `lane_add_repo`): an in-place worktree only from the manifest, never touched; the lane's own worktree removed with `git worktree remove`, refused while dirty or unpushed; its feature branch is deleted when it holds no commit beyond its base commit, else kept; refused while a service of the repo runs in the lane stack or a job of the lane runs |
 | Base lane | `base_build(owner, kind = repo \| range \| all \| profile, path, baseLane, from, to, include, exclude, profile, publish, confirm, stopServices, restartServices, ..., session)` | Builds of the base lane (see "Builds"); `range` (`publish=true`) and `all` (`confirm=true`) only with the developer's go |
 | | `base_test(owner, repo, baseLane?, project, filter, rerunFailed, includeSlow, ..., session)` | `Invoke-OctoTestRun` of one repo of the base lane as a job (slow categories as `lane_test`) |
-| Jobs | `job_status(id, waitSeconds, repo, project, errorsOnly, include, live, includePassed)` | A build or test run in a compact shape (progress, ETA, seconds per repo and phase, parsed errors; a test run's failed tests by name); `waitSeconds` (max 50, a longer value is capped with a note) waits until the job ends and says `timedOut` when it did not. `job_status` / `job_output` / `job_cancel` take the full id (`b351-081503`) or the short one (`b351`, `351`; exactly that sequence, an ambiguous one is refused) |
+| Jobs | `job_status(id, waitSeconds, repo, project, errorsOnly, include, live, includePassed)` | A build or test run in a compact shape (progress, ETA, seconds per repo and phase, parsed errors; a test run's failed tests by name); `waitSeconds` (max 50, a longer value is capped with a note) waits until the job ends and says `timedOut` when it did not. An operation id (`op12-093015`, "Long calls are operations" above) shows that operation the same way. `job_status` / `job_output` / `job_cancel` take the full id (`b351-081503`) or the short one (`b351`, `351`; exactly that sequence, an ambiguous one is refused) |
 | | `job_list(lane?, limit=20)` / `job_cancel(owner, id, lane?, session)` | One line per job the daemon knows (also of earlier daemon runs), newest first - id, kind, state, lane, target, summary, queued, seconds, owner; cancel your own (any session of a lane cancels the lane's jobs) |
 | | `job_output(id, repo?, lines)` / `job_refusals` | Up to 5000 log lines of one repo or the job (`GET /api/builds/<id>/output`); the builds refused in the last 2 hours with their conflicts |
 | | `job_stats(repo?)` | What repository builds and test projects usually take on this machine (median, p90, max, last, the overdue limit), slowest first - see "Usual durations and overdue jobs" |
@@ -973,7 +993,10 @@ the slot's index:
 A new lane stack starts with an empty system database. The daemon sets it up by itself: once a start of a non-default
 slot brought its identity service up healthy (the start waits for health), it runs these steps, each idempotent, and
 reports every step's outcome in the start result (`setup`, a one-line note, a warning per failed step). `stack_list` and
-`stack_status(lane)` show the last setup (`<state>/slots/<name>/stack-setup.json`).
+`stack_status(lane)` show the last setup (`<state>/slots/<name>/stack-setup.json`): while one runs it has `state: running`
+and its steps `pending`, a setup the daemon stopped in reads `state: interrupted` with the call that repeats it. The setup
+runs with the start's operation, not with the caller's call ("Long calls are operations"), so a start and setup longer than
+the client's 60 s still finish; a login script that was cancelled says so in its step instead of "no output".
 
 | Step | What it does | Later starts |
 |---|---|---|

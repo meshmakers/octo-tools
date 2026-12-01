@@ -1,13 +1,14 @@
 using System.ComponentModel;
 using System.Text.Json.Nodes;
 using Meshmakers.Octo.DevStack.Builds;
+using Meshmakers.Octo.DevStack.Runtime;
 using ModelContextProtocol.Server;
 
 namespace Meshmakers.Octo.DevStack.Tools;
 
 /// <summary>Test runs through octo-tools' Invoke-OctoTestRun, as jobs of the build queue.</summary>
 [McpServerToolType]
-public sealed class TestTools(BuildQueue queue)
+public sealed class TestTools(BuildQueue queue, LongOperations? operations = null)
 {
     private const string RunDetails =
         "All test projects of the repository or the ones in 'project', optionally with a 'filter', or only the tests that failed last time " +
@@ -56,8 +57,8 @@ public sealed class TestTools(BuildQueue queue)
                  "starts as soon as that build is through with the repository and what it depends on, if the run builds nothing itself (every " +
                  "project noBuild; it then runs with -build Never and says so in a note) - otherwise queue.waitingFor names the project that " +
                  "would build and why (lane_build verifyTests=true compiles test projects). Its target stack is the lane stack, whose lease " +
-                 "the lane holds - plus the shared stack's services that run the lane's repository. " + RunDetails)]
-    public Task<BuildStatus> LaneTest(
+                 "the lane holds - plus the shared stack's services that run the lane's repository. " + RunDetails + ToolGuard.LongCallNote)]
+    public Task<object> LaneTest(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description("Lane (lane_list): its worktree of the repo is tested, with the lane's feed and cache.")] string lane,
         [Description(RepoDescription)] string repo,
@@ -76,12 +77,12 @@ public sealed class TestTools(BuildQueue queue)
         [Description(StackTools.SessionDescription)] string? session = null,
         [Description(IncludeSlowDescription)] bool includeSlow = false,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "lane_test", TestTarget($"lane {lane}", repo, project, filter, rerunFailed), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await queue.EnqueueAsync(Request(owner, repo, string.IsNullOrWhiteSpace(lane) ? throw new ArgumentException("lane is required (lane_list).") : lane.Trim(),
-                null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory), cancellationToken);
-        });
+                null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory), token);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow });
 
     [McpServerTool(Name = "base_test")]
     [Description("Runs the tests of one repository of the base lane (or of another base lane folder) with Invoke-OctoTestRun as a queued job. " +
@@ -89,8 +90,8 @@ public sealed class TestTools(BuildQueue queue)
                  "refused before a job is created; a lane's worktree is tested with lane_test. It waits for a build or test run of the same base " +
                  "lane and for an exclusive base lane build. Its target stack is the shared stack: stopping its services needs the shared " +
                  "stack's lease, taken when it is free; when another session holds it the run is refused before it is queued, naming the " +
-                 "services and the holder. " + RunDetails)]
-    public Task<BuildStatus> BaseTest(
+                 "services and the holder. " + RunDetails + ToolGuard.LongCallNote)]
+    public Task<object> BaseTest(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(RepoDescription)] string repo,
         [Description("The base lane folder, relative to rootPath (default: the configured base lane, e.g. 'branches/main').")] string? baseLane = null,
@@ -109,12 +110,17 @@ public sealed class TestTools(BuildQueue queue)
         [Description(StackTools.SessionDescription)] string? session = null,
         [Description(IncludeSlowDescription)] bool includeSlow = false,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "base_test", TestTarget($"base lane {baseLane ?? "(default)"}", repo, project, filter, rerunFailed), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, null);
             return await queue.EnqueueAsync(Request(owner, repo, null, baseLane, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck,
-                minDockerFreeMemoryGiB, dockerCpus, dockerMemory), cancellationToken);
-        });
+                minDockerFreeMemoryGiB, dockerCpus, dockerMemory), token);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow });
+
+    /// <summary>The target of a test run's operation: what makes two runs the same (a repeat joins, another selection does not).</summary>
+    private static string TestTarget(string where, string repo, List<string>? project, string? filter, bool rerunFailed) =>
+        $"{where} {repo}" + (project is { Count: > 0 } ? $" [{string.Join(", ", project.Order(StringComparer.OrdinalIgnoreCase))}]" : "") +
+        (filter != null ? $" filter {filter}" : "") + (rerunFailed ? " rerunFailed" : "");
 
     private const string DockerMemoryDescription =
         "Opt-in memory limit for every container the tests start, e.g. '4g'; the cmdlet sets none by default ('0' sets none too). Unsafe for " +

@@ -156,21 +156,24 @@ public sealed class DaemonJournal
     }
 
     /// <summary>The daemon, whether a restart is safe now, and its last starts and stops.</summary>
-    public DaemonStatus Status(BuildQueue builds, LeaseRegistry leases, DockerVm? docker = null) =>
-        new(Daemon, Check(builds.Active(), Held(leases)), Recent(), docker?.Current());
+    public DaemonStatus Status(BuildQueue builds, LeaseRegistry leases, DockerVm? docker = null, LongOperations? operations = null) =>
+        new(Daemon, Check(builds.Active(), Held(leases), operations?.Running()), Recent(), docker?.Current());
 
     private static List<HeldLease> Held(LeaseRegistry leases) =>
         leases.All.Select(l => (l.Slot, Holder: l.Current())).Where(x => x.Holder != null)
             .Select(x => new HeldLease(x.Slot, x.Holder!.Owner, x.Holder.Purpose, x.Holder.ExpiresAt.ToLocalTime())).ToList();
 
-    /// <summary>The restart rule (pure): builds block, leases warn.</summary>
-    public static RestartCheck Check(IReadOnlyList<ActiveBuild> builds, IReadOnlyList<HeldLease> leases)
+    /// <summary>The restart rule (pure): builds and running operations block, leases warn.</summary>
+    public static RestartCheck Check(IReadOnlyList<ActiveBuild> builds, IReadOnlyList<HeldLease> leases, IReadOnlyList<OperationStatus>? operations = null)
     {
         var blockers = builds.Select(b => b.State == "queued"
             ? $"build {b.Id} of {b.Owner} ({b.Kind} {b.Target}) is queued; the next start restores it in its place"
             : b.SurvivesRestart
                 ? $"build {b.Id} of {b.Owner} ({b.Kind} {b.Target}) is running (pid {b.Pid}); it would go on and be re-attached, but its owner polls it now"
                 : $"build {b.Id} of {b.Owner} ({b.Kind} {b.Target}) is running{(b.Phase != null ? $" ({b.Phase} services)" : "")} and would NOT survive a restart").ToList();
+        // A tool call that runs as an operation (lane_remove, stack_start, ...) would be cancelled halfway, and it is not kept.
+        blockers.AddRange((operations ?? []).Where(o => !o.IsFinal).Select(o =>
+            $"operation {o.Id} of {o.Owner ?? "?"} ({o.Kind} {o.Target}) runs since {o.StartedAt.ToLocalTime():HH:mm:ss}; a restart would cancel it halfway"));
         var warnings = leases.Select(l =>
             $"slot '{l.Slot}' is leased to {l.Owner}{(l.Purpose != null ? $" ({l.Purpose})" : "")} until {l.ExpiresAt:HH:mm}; the lease and the running services are kept, a tool call in flight fails").ToList();
         return new RestartCheck(blockers.Count == 0, blockers, warnings, builds, leases);

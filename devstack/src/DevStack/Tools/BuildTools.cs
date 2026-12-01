@@ -6,7 +6,7 @@ namespace Meshmakers.Octo.DevStack.Tools;
 
 /// <summary>Jobs of the build queue: builds of the base lane and of lanes through the octo-tools cmdlets, and the job tools.</summary>
 [McpServerToolType]
-public sealed class BuildTools(BuildQueue queue)
+public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operations = null)
 {
     /// <summary>The longest job_status wait (AB#9808): an in-process teammate's MCP call times out after about 60 s.</summary>
     internal const int MaxWaitSeconds = 50;
@@ -123,7 +123,7 @@ public sealed class BuildTools(BuildQueue queue)
                  "kind=repo of a worktree below <repo>/.claude/worktrees/ is refused (its Directory.Build.props imports the main checkout's: " +
                  "NU5118) - move it into a lane with lane_add_repo(path) and build it with lane_build. Range, all and profile refuse a base " +
                  "lane that holds no repository (no folder named octo-* or mm-*). Check build_plan first. dryRun=true returns the plan and " +
-                 "queues nothing.")]
+                 "queues nothing." + ToolGuard.LongCallNote)]
     public Task<object> BaseBuild(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(KindDescription)] string kind = "repo",
@@ -163,7 +163,15 @@ public sealed class BuildTools(BuildQueue queue)
             {
                 RefreshCatalogs = refreshCatalogs
             };
-            return dryRun ? (object)await queue.PlanAsync(request, cancellationToken) : await queue.EnqueueAsync(request, cancellationToken);
+            if (dryRun)
+            {
+                return await queue.PlanAsync(request, cancellationToken);
+            }
+
+            // Planning runs the cmdlets' -WhatIf / -DryRun, which takes more than a minute on a busy machine: an operation, so a
+            // caller that timed out does not kill it and asking again does not queue a second build.
+            return await ToolGuard.Long(operations, "base_build", $"base {kind} {path ?? from ?? profile ?? baseLane ?? ""}".TrimEnd(), owner,
+                token => queue.EnqueueAsync(request, token), cancellationToken, request);
         });
 
     [McpServerTool(Name = "lane_build")]
@@ -176,7 +184,7 @@ public sealed class BuildTools(BuildQueue queue)
                  "per lane, at most 2) and need no developer's go; nothing changes for the base lane or other lanes. When services of the " +
                  "lane's stack run from a repo it builds, pass stopServices=true (restartServices=true starts them again). syncMain=true first " +
                  "refreshes the lane's snapshot of the base lane's packages (refused while a range/all build of the base lane runs or waits). " +
-                 "dryRun=true returns the plan (as build_plan) and queues nothing.")]
+                 "dryRun=true returns the plan (as build_plan) and queues nothing." + ToolGuard.LongCallNote)]
     public Task<object> LaneBuild(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneDescription)] string lane,
@@ -202,7 +210,12 @@ public sealed class BuildTools(BuildQueue queue)
             {
                 Repos = repos ?? [], Skip = skip ?? [], BuildUnchanged = buildUnchanged, MaxParallel = maxParallel, RefreshCatalogs = refreshCatalogs
             };
-            return dryRun ? (object)await queue.PlanAsync(request, cancellationToken) : await queue.EnqueueAsync(request, cancellationToken);
+            if (dryRun)
+            {
+                return await queue.PlanAsync(request, cancellationToken);
+            }
+
+            return await ToolGuard.Long(operations, "lane_build", $"lane {lane}", owner, token => queue.EnqueueAsync(request, token), cancellationToken, request);
         });
 
     [McpServerTool(Name = "job_status", ReadOnly = true)]
@@ -237,8 +250,11 @@ public sealed class BuildTools(BuildQueue queue)
                  "fingerprint (the changed files' names and content); unchanged = the same head and the same changed files at start and end - " +
                  "per repository, and for the whole job once it ended (a comparison of those two points: an edit after the end is not covered; an uncommitted edit " +
                  "made before the job is fine; one made while it ran is not). A job with more than ten repositories lists only those that are " +
-                 "not fine (omitted counts the rest; repo=X or include=['raw'] shows them). Read-only.")]
-    public Task<BuildStatus> Status(
+                 "not fine (omitted counts the rest; repo=X or include=['raw'] shows them). An operation id ('op12-093015', from a call that " +
+                 "answered with a running operation - stack_start, stack_setup, lane_remove and the other long calls) shows that operation: " +
+                 "kind, target, state running|succeeded|failed|canceled, owner, times, its result once it succeeded (for lane_build / lane_test " +
+                 "the queued job - pass its id to job_status) and its error once it failed; waitSeconds works the same. Read-only.")]
+    public Task<object> Status(
         [Description(IdDescription)] string id,
         [Description("Seconds to wait for the job to end before answering (0-50, default 0 = answer at once; more is cut to 50).")] int waitSeconds = 0,
         [Description("A build: only this repo - its progress row and up to 100 of its errors.")] string? repo = null,
@@ -257,9 +273,26 @@ public sealed class BuildTools(BuildQueue queue)
                 throw new ArgumentException("Pass repo (a build's repo) or project (a test run's project), not both.");
             }
 
+            if (operations != null && Runtime.LongOperations.IsOperationId(id))
+            {
+                return await OperationAsync(operations, id, waitSeconds, cancellationToken);
+            }
+
             return await WaitAsync(queue, id, waitSeconds, () => queue.Get(id, repo ?? project, errorsOnly,
                 include?.Contains("raw", StringComparer.OrdinalIgnoreCase) == true, Math.Clamp(tailLines, 0, 2000), live, includePassed), cancellationToken);
         });
+
+    /// <summary>job_status of an operation id: waits like a job (at most <see cref="MaxWaitSeconds" />), then describes it.</summary>
+    internal static async Task<object> OperationAsync(Runtime.LongOperations operations, string id, int waitSeconds, CancellationToken cancellationToken)
+    {
+        var wait = TimeSpan.FromSeconds(Math.Clamp(waitSeconds, 0, MaxWaitSeconds));
+        var status = await operations.WaitAsync(id, wait, cancellationToken)
+                     ?? throw new ArgumentException($"Unknown operation '{id}': it never ran in this daemon, or it ended more than a day ago, or the daemon " +
+                                                    "restarted since (operations are not kept across a restart - look at the state itself: stack_status, lane_list, job_list).");
+        return waitSeconds > MaxWaitSeconds && status.TimedOut == true
+            ? status with { Notes = [..status.Notes, $"waitSeconds={waitSeconds} was capped at {MaxWaitSeconds} s; call job_status(\"{status.Id}\", waitSeconds={MaxWaitSeconds}) again."] }
+            : status;
+    }
 
     /// <summary>
     ///     job_status(waitSeconds): waits until the job ends or the time is up - at most <see cref="MaxWaitSeconds"/>

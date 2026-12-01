@@ -14,7 +14,8 @@ public sealed record SlotListEntry(
 
 /// <summary>The stacks of this machine and the retired slot indices.</summary>
 [McpServerToolType]
-public sealed class SlotTools(StackSupervisor supervisor, ConfigStore store, SlotDataCleanup cleanup, ILogger<SlotTools>? logger = null)
+public sealed class SlotTools(StackSupervisor supervisor, ConfigStore store, SlotDataCleanup cleanup, ILogger<SlotTools>? logger = null,
+    LongOperations? operations = null)
 {
     [McpServerTool(Name = "stack_list", ReadOnly = true)]
     [Description("Lists the stacks of this machine and what keeps them apart: the shared stack (slot 'default', the configured ports) and every lane " +
@@ -54,13 +55,13 @@ public sealed class SlotTools(StackSupervisor supervisor, ConfigStore store, Slo
                  "installation entry and contexts, its state folder, the lane's secret files - for a lane removed with keepData=true, before this " +
                  "existed, or whose drop had a failed step. Tenant databases another stack registers or owns are kept. Every step reports what it " +
                  "dropped; when every step succeeded the index is free again, otherwise it stays retired with the remaining leftovers. S3 artifacts " +
-                 "are only listed. Refused while a stack uses the index or anything listens on its shifted ports.")]
-    public Task<SlotDataDrop> DropData(
+                 "are only listed. Refused while a stack uses the index or anything listens on its shifted ports." + ToolGuard.LongCallNote)]
+    public Task<object> DropData(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description("The retired index (admin_slot_retired).")] int index,
         [Description(StackTools.SessionDescription)] string? session = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(() => cleanup.DropRetiredAsync(owner, index, session, cancellationToken));
+        ToolGuard.Long(operations, "admin_slot_drop_data", $"slot index {index}", owner, token => cleanup.DropRetiredAsync(owner, index, session, token), cancellationToken);
 
     [McpServerTool(Name = "admin_slot_forget", Destructive = true)]
     [Description("Frees a retired slot index without dropping anything (admin, only on the developer's go): only after the developer confirmed " +
