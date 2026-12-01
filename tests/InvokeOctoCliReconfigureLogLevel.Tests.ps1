@@ -12,7 +12,7 @@ BeforeAll {
     function global:octo-cli { $global:LASTEXITCODE = 0 }
     Import-Module (Join-Path $modules 'Invoke-OctoCliReconfigureLogLevel.psm1') -Force
 
-    $script:Services = @('Identity', 'AssetRepository', 'Bot', 'CommunicationController', 'PlatformServices')
+    $script:Services = @('Identity', 'AssetRepository', 'Bot', 'CommunicationController')
 
     function script:Install-CliMock {
         $script:Cli = [System.Collections.Generic.List[object]]::new()
@@ -33,14 +33,14 @@ AfterAll {
 }
 
 Describe 'AC1/AC2: every octo-cli call passes the given -loggerName' {
-    It 'passes the given logger name to all five services, with the levels (<Mode>)' -ForEach @(
+    It 'passes the given logger name to all four services, with the levels (<Mode>)' -ForEach @(
         @{ Mode = 'plain'; Json = $false }
         @{ Mode = 'Json'; Json = $true }
     ) {
         Install-CliMock
         Invoke-OctoCliReconfigureLogLevel -loggerName 'Microsoft.EntityFrameworkCore' -minLogLevel Debug -maxLogLevel Fatal -Json:$Json 6>$null | Out-Null
 
-        $script:Cli.Count | Should -Be 5
+        $script:Cli.Count | Should -Be 4
         @($script:Cli | ForEach-Object { Get-Arg $_ '-n' }) | Should -Be $script:Services
         foreach ($call in $script:Cli) {
             Get-Arg $call '-c' | Should -Be 'ReconfigureLogLevel'
@@ -57,14 +57,14 @@ Describe 'AC1/AC3: -loggerName is optional and defaults to "*"' {
         $param.Attributes.Where({ $_ -is [System.Management.Automation.ParameterAttribute] }).Mandatory | Should -Not -Contain $true
     }
 
-    It 'passes "*" to all five services when -loggerName is left out (<Mode>)' -ForEach @(
+    It 'passes "*" to all four services when -loggerName is left out (<Mode>)' -ForEach @(
         @{ Mode = 'plain'; Json = $false }
         @{ Mode = 'Json'; Json = $true }
     ) {
         Install-CliMock
         Invoke-OctoCliReconfigureLogLevel -minLogLevel Information -maxLogLevel Fatal -Json:$Json 6>$null | Out-Null
 
-        $script:Cli.Count | Should -Be 5
+        $script:Cli.Count | Should -Be 4
         foreach ($call in $script:Cli) {
             Get-Arg $call '-loggerName' | Should -BeExactly '*'
         }

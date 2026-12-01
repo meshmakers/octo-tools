@@ -5,8 +5,8 @@ function Invoke-OctoCliReconfigureLogLevel
     Changes the log level of the running OctoMesh services through octo-cli
 
     .DESCRIPTION
-    Calls `octo-cli -c ReconfigureLogLevel` once for each of the services Identity, AssetRepository, Bot,
-    CommunicationController and PlatformServices of the current octo-cli context, with the same logger name and levels.
+    Calls `octo-cli -c ReconfigureLogLevel` once for each of the services Identity, AssetRepository, Bot and
+    CommunicationController of the current octo-cli context, with the same logger name and levels.
 
     .PARAMETER loggerName
     The logger whose levels are changed, e.g. "Microsoft.EntityFrameworkCore" (default: "*", every logger)
@@ -36,7 +36,7 @@ function Invoke-OctoCliReconfigureLogLevel
         [switch]$Json
     )
 
-    $services = @('Identity', 'AssetRepository', 'Bot', 'CommunicationController', 'PlatformServices')
+    $services = @('Identity', 'AssetRepository', 'Bot', 'CommunicationController')
 
     if ($Json) {
         $exitCode = 0

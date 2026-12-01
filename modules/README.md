@@ -51,8 +51,8 @@ builds, lane problems, profile drift), `setup_check` (machine prerequisites). La
 environments (AB#8700) and are not checked. Tests: `tests/BuildChain.Tests.ps1`.
 
 ### Invoke-OctoCliReconfigureLogLevel
-Changes the log level of the running services Identity, AssetRepository, Bot, CommunicationController and
-PlatformServices through `octo-cli -c ReconfigureLogLevel` in the current octo-cli context, one call per service with
+Changes the log level of the running services Identity, AssetRepository, Bot and CommunicationController through
+`octo-cli -c ReconfigureLogLevel` in the current octo-cli context, one call per service with
 the same logger name and levels.
 
 - `Invoke-OctoCliReconfigureLogLevel.psm1` - PowerShell Module (imported by `profile.ps1`)
