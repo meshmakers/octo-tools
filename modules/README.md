@@ -50,6 +50,27 @@ Not duplicated here (octo-devstack, MCP): `build_plan` (predicted build/skip per
 builds, lane problems, profile drift), `setup_check` (machine prerequisites). Lane conflicts are solved by feature
 environments (AB#8700) and are not checked. Tests: `tests/BuildChain.Tests.ps1`.
 
+### Invoke-OctoCliReconfigureLogLevel
+Changes the log level of the running services Identity, AssetRepository, Bot and CommunicationController through
+`octo-cli -c ReconfigureLogLevel` in the current octo-cli context, one call per service with
+the same logger name and levels.
+
+- `Invoke-OctoCliReconfigureLogLevel.psm1` - PowerShell Module (imported by `profile.ps1`)
+
+```powershell
+Invoke-OctoCliReconfigureLogLevel -minLogLevel Debug -maxLogLevel Fatal                       # every logger ("*")
+Invoke-OctoCliReconfigureLogLevel -loggerName Microsoft.EntityFrameworkCore -minLogLevel Warning -maxLogLevel Fatal
+Invoke-OctoCliReconfigureLogLevel -minLogLevel Information -maxLogLevel Fatal -Json            # one result envelope
+```
+
+- **loggerName** (Optional): The logger whose levels are changed; default `*` (every logger)
+- **minLogLevel** (Required): The minimum log level
+- **maxLogLevel** (Required): The maximum log level
+- **Json** (Optional): Writes one result envelope instead of the octo-cli output; `exitCode` is the last non-zero exit
+  code of octo-cli
+
+Tests: `tests/InvokeOctoCliReconfigureLogLevel.Tests.ps1`.
+
 ## Installation
 
 Both modules are automatically loaded when you source the Octo profile:
