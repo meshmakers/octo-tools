@@ -192,13 +192,16 @@ public sealed partial class SlotOperations : ISlotSetup
             {
                 result = await RunStepsAsync(target, steps, tenants, renew, trigger, cancellationToken);
             }
-            catch (OperationCanceledException)
+            catch (Exception e)
             {
-                // Said as it is, never as a failed step without output.
+                // Said as it is, never left "running" and never as a failed step without output.
+                var why = e is OperationCanceledException && cancellationToken.IsCancellationRequested
+                    ? "it was cancelled before it finished (the daemon stopped)"
+                    : $"it ended with an error: {e.Message.TrimEnd('.')}";
                 SaveSetup(target.Slot, running with
                 {
                     State = SlotSetupResult.Interrupted, At = DateTimeOffset.Now,
-                    Warnings = [$"The setup was cancelled before it finished (the daemon stopped); repeat it with {RepairCall(target.Environment, target.Slot.Name, null)}."]
+                    Warnings = [$"The setup did not finish: {why}; repeat it with {RepairCall(target.Environment, target.Slot.Name, null)}."]
                 });
                 throw;
             }

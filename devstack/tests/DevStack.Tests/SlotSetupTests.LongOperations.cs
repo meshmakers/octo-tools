@@ -90,6 +90,24 @@ public sealed partial class SlotSetupTests
     }
 
     [Fact]
+    public async Task A_setup_that_ends_with_an_error_is_not_left_running_and_names_the_error()
+    {
+        var setup = Create();
+        Answer();
+        var answer = _fake.Build;
+        _fake.Build = (body, options, token) => body.Contains("LogInClientCredentials", StringComparison.Ordinal)
+            ? throw new NotSupportedException("the fake cannot log in")
+            : answer(body, options, token);
+
+        var run = () => setup.Ops.SetupAsync("agent-1", Lane, null, null, [], false, Ct);
+
+        await run.Should().ThrowAsync<NotSupportedException>();
+        var after = (await setup.Supervisor.StatusAsync(slot: Lane)).Setup!;
+        after.State.Should().Be(SlotSetupResult.Interrupted);
+        after.Warnings.Should().ContainSingle().Which.Should().Contain("it ended with an error: the fake cannot log in").And.NotContain("daemon stopped");
+    }
+
+    [Fact]
     public void A_setup_left_running_by_a_stopped_daemon_reads_as_interrupted()
     {
         var setup = Create();

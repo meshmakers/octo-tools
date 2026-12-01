@@ -110,8 +110,8 @@ public static class UiEndpoints
 
         // The daemon itself: version, whether a restart is safe now (no build runs or waits), the last starts and stops.
         // Stop-/Start-OctoDevStackDaemon (octo-tools) read restart.safe before they stop it.
-        app.MapGet("/api/daemon", (DaemonJournal journal, BuildQueue builds, Leasing.LeaseRegistry leases, Runtime.DockerVm docker) =>
-            Results.Ok(journal.Status(builds, leases, docker)));
+        app.MapGet("/api/daemon", (DaemonJournal journal, BuildQueue builds, Leasing.LeaseRegistry leases, Runtime.DockerVm docker, Runtime.LongOperations operations) =>
+            Results.Ok(journal.Status(builds, leases, docker, operations)));
 
         // The output of a build: its repos (errors first) and the log of one repo, or the job log.
         app.MapGet("/api/builds/{id}/output", (string id, string? repo, int? lines, BuildQueue builds) =>

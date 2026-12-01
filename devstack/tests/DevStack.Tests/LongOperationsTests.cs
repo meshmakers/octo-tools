@@ -60,7 +60,7 @@ public sealed class LongOperationsTests
     [Fact]
     public async Task The_same_call_asked_again_while_it_runs_starts_nothing_and_returns_the_running_operation()
     {
-        var operations = new LongOperations(CancellationToken.None, answerWithin: TimeSpan.FromMilliseconds(50));
+        var operations = new LongOperations(CancellationToken.None, answerWithin: TimeSpan.FromSeconds(1));
         var release = new TaskCompletionSource();
         var runs = 0;
 
@@ -74,19 +74,36 @@ public sealed class LongOperationsTests
         var retry = (OperationStatus)await operations.RunAsync("stack_setup", "lane a", "agent-1", Work, Ct);
         var other = (OperationStatus)await operations.RunAsync("stack_setup", "lane b", "agent-1", Work, Ct);
         var otherOwner = (OperationStatus)await operations.RunAsync("stack_setup", "lane a", "agent-2", Work, Ct);
+        var sameArguments = (OperationStatus)await operations.RunAsync("stack_setup", "lane a", "agent-1", Work, Ct, new { renew = false });
+        var otherArguments = (OperationStatus)await operations.RunAsync("stack_setup", "lane a", "agent-1", Work, Ct, new { renew = true });
+        var againWithThem = (OperationStatus)await operations.RunAsync("stack_setup", "lane a", "agent-1", Work, Ct, new { renew = true });
 
         retry.Id.Should().Be(first.Id);
         retry.Notes[0].Should().Contain($"already running as {first.Id}").And.Contain("started nothing");
         other.Id.Should().NotBe(first.Id, "another target is another operation");
         otherOwner.Id.Should().NotBe(first.Id, "another owner never joins (and so never skips the leases and gates) - its call runs as before");
-        runs.Should().Be(3);
+        sameArguments.Id.Should().NotBe(first.Id, "a call with arguments is another call than one without");
+        otherArguments.Id.Should().NotBe(sameArguments.Id, "renew=true must not join a plain setup and lose its renew");
+        againWithThem.Id.Should().Be(otherArguments.Id, "the identical call joins");
+        runs.Should().Be(5);
+        operations.Running().Select(o => o.Id).Should().BeEquivalentTo([first.Id, other.Id, otherOwner.Id, sameArguments.Id, otherArguments.Id]);
+        DaemonJournal.Check([], [], operations.Running()).Should().Match<RestartCheck>(c => !c.Safe && c.Blockers.Count == 5 &&
+            c.Blockers[0].Contains($"operation {first.Id} of agent-1 (stack_setup lane a)") && c.Blockers[0].Contains("cancel it halfway"),
+            "a restart would cancel a running operation halfway, and it is not kept");
 
         release.SetResult();
         (await operations.WaitAsync(first.Id, TimeSpan.FromSeconds(30), Ct))!.Result.Should().Be("set up");
         // Once it ended, the same call runs again.
         (await operations.WaitAsync(otherOwner.Id, TimeSpan.FromSeconds(30), Ct))!.Result.Should().Be("set up");
+        foreach (var id in new[] { other.Id, sameArguments.Id, otherArguments.Id })
+        {
+            await operations.WaitAsync(id, TimeSpan.FromSeconds(30), Ct);
+        }
+
+        operations.Running().Should().BeEmpty();
+        DaemonJournal.Check([], [], operations.Running()).Safe.Should().BeTrue();
         (await operations.RunAsync("stack_setup", "lane a", "agent-1", Work, Ct)).Should().Be("set up");
-        runs.Should().Be(4);
+        runs.Should().Be(6);
     }
 
     [Fact]

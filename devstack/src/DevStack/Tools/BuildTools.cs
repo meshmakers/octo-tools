@@ -171,7 +171,7 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
             // Planning runs the cmdlets' -WhatIf / -DryRun, which takes more than a minute on a busy machine: an operation, so a
             // caller that timed out does not kill it and asking again does not queue a second build.
             return await ToolGuard.Long(operations, "base_build", $"base {kind} {path ?? from ?? profile ?? baseLane ?? ""}".TrimEnd(), owner,
-                token => queue.EnqueueAsync(request, token), cancellationToken);
+                token => queue.EnqueueAsync(request, token), cancellationToken, request);
         });
 
     [McpServerTool(Name = "lane_build")]
@@ -215,7 +215,7 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
                 return await queue.PlanAsync(request, cancellationToken);
             }
 
-            return await ToolGuard.Long(operations, "lane_build", $"lane {lane}", owner, token => queue.EnqueueAsync(request, token), cancellationToken);
+            return await ToolGuard.Long(operations, "lane_build", $"lane {lane}", owner, token => queue.EnqueueAsync(request, token), cancellationToken, request);
         });
 
     [McpServerTool(Name = "job_status", ReadOnly = true)]

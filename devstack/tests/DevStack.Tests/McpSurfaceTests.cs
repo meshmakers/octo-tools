@@ -60,6 +60,31 @@ public sealed class McpSurfaceTests
         await app.StopAsync(Ct);
     }
 
+    [Fact]
+    public async Task The_surface_registers_the_operations_of_the_long_calls_on_the_daemon_s_lifetime()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddDevStackMcp();
+        await using var app = builder.Build();
+        await app.StartAsync(Ct);
+        // The tools take it as an optional constructor argument: without the registration they would run on the caller's call again.
+        var operations = app.Services.GetRequiredService<Runtime.LongOperations>();
+        using var gone = new CancellationTokenSource();
+        await gone.CancelAsync(); // a caller whose call already ended: the answer comes at once
+        var stopped = await operations.RunAsync("lane_remove", "lane a", "agent-1", async token =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return "removed";
+        }, gone.Token);
+        var id = ((Runtime.OperationStatus)stopped).Id;
+
+        await app.StopAsync(Ct);
+
+        (await operations.WaitAsync(id, TimeSpan.FromSeconds(30), Ct))!.State.Should().Be(Runtime.OperationStatus.Canceled, "the daemon's shutdown ends the work");
+    }
+
     private static async Task<McpClient> ConnectAsync(string endpoint) =>
         await McpClient.CreateAsync(new HttpClientTransport(new HttpClientTransportOptions { Endpoint = new Uri(endpoint), TransportMode = HttpTransportMode.StreamableHttp }),
             cancellationToken: Ct);

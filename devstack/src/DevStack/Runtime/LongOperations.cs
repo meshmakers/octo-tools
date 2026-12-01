@@ -43,7 +43,7 @@ public sealed record OperationStatus(
 ///     call: Claude Code cancels a tool call after about 60 s, and an operation run on the request's token was killed halfway
 ///     (a lane setup's login, a lane removal). Here the work runs on the daemon's lifetime token; the call waits for it up to
 ///     <see cref="AnswerWithin" /> and then answers with the running operation (id, kind, target), whose result job_status(id)
-///     gives later. The same call asked again by the same owner while its operation runs (same kind and target) starts nothing and returns that
+///     gives later. The same call asked again by the same owner while its operation runs (same kind, target and arguments) starts nothing and returns that
 ///     operation. A daemon shutdown cancels the work and the operation says so (state canceled).
 /// </summary>
 public sealed class LongOperations
@@ -80,20 +80,25 @@ public sealed class LongOperations
 
     /// <summary>
     ///     Runs <paramref name="work" /> on the daemon's lifetime token as the operation <paramref name="kind" /> of
-    ///     <paramref name="target" />, or joins the one of the same kind, target and owner that runs (another owner gets its own operation, which
+    ///     <paramref name="target" />, or joins the one of the same kind, target, owner and arguments that runs (another call gets its own operation, which
     ///     meets the leases and gates as before). Ends within
     ///     <see cref="AnswerWithin" />: the work's own result (or its exception) when it finished in time and this call
     ///     started it; otherwise the <see cref="OperationStatus" /> - running, or, for a call that joined, finished with its
     ///     result. A cancelled caller only ends the wait, never the work.
     /// </summary>
-    public async Task<object> RunAsync<T>(string kind, string target, string? owner, Func<CancellationToken, Task<T>> work, CancellationToken caller)
+    /// <param name="arguments">
+    ///     The call's other arguments (serialized into the join key): only the identical call joins; one with other arguments
+    ///     runs as its own operation and meets the gates as before.
+    /// </param>
+    public async Task<object> RunAsync<T>(string kind, string target, string? owner, Func<CancellationToken, Task<T>> work, CancellationToken caller,
+        object? arguments = null)
         where T : notnull
     {
         Operation operation;
         bool joined;
         lock (_lock)
         {
-            var key = $"{kind}:{target}:{owner}";
+            var key = $"{kind}:{target}:{owner}:{(arguments == null ? "" : System.Text.Json.JsonSerializer.Serialize(arguments))}";
             if (_runningByKey.TryGetValue(key, out var running))
             {
                 operation = running;
@@ -158,6 +163,15 @@ public sealed class LongOperations
 
         var finished = await WaitAsync(operation, wait, cancellationToken);
         return Describe(operation) with { TimedOut = !finished };
+    }
+
+    /// <summary>The operations that run now, oldest first (daemon_status: a restart would cancel them halfway).</summary>
+    public IReadOnlyList<OperationStatus> Running()
+    {
+        lock (_lock)
+        {
+            return _runningByKey.Values.OrderBy(o => o.StartedAt).Select(Describe).ToList();
+        }
     }
 
     /// <summary>The operations of <paramref name="kind" /> whose target is <paramref name="target" />, newest first.</summary>

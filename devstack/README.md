@@ -74,10 +74,13 @@ when the work ended, the answer is its result as before (a refusal is the same e
 the running operation - `id` (`op12-093015`), `kind`, `target`, `state: running` and a note. `job_status(id,
 waitSeconds=50)` gives its result once it `succeeded` (for `lane_build` / `lane_test` the queued job - pass its id
 to `job_status` -), its `error` once it `failed`, and `canceled` when the daemon stopped while it ran. The same
-call asked again by the same owner while it runs (same tool and target: lane or stack, and for `service_*` the services, for
-the test runs the repository and selection) starts nothing and returns that operation with a note; another owner's call
-runs as before (leases and gates decide). Operations are kept in memory for a day
-(at most 100 finished ones); after a daemon restart look at the state itself (`stack_status`, `lane_list`, `job_list`).
+call asked again by the same owner with the same arguments while it runs (same tool and target: lane or stack, and for
+`service_*` the services, for the test runs the repository and selection) starts nothing and returns that operation with a
+note; another owner's call, or one with other arguments (`renew`, `dryRun`, `keepData`, ...), runs as before (leases and
+gates decide). A running operation cannot be cancelled (`job_cancel` takes jobs only); it ends by itself. Operations are
+kept in memory for a day (at most 100 finished ones), so `daemon_status` counts a running one as a restart blocker
+(`restart.safe` false: a restart would cancel it halfway); after a daemon restart look at the state itself
+(`stack_status`, `lane_list`, `job_list`).
 `lease_acquire` stays a call: a wait longer than the call leaves the queue and changes nothing - wait at most 50 s per call.
 `lane_list(lane)` waits at most 35 s for `Get-OctoEnvironment`'s details; a busy machine costs the details
 (`detailsProblem` says so), never the answer.

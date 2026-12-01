@@ -51,7 +51,7 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await environments.CreateAsync(owner, lane, repos ?? [], workItem, branch, addAffected, token, skipPackageCacheSeed);
-        }, cancellationToken);
+        }, cancellationToken, new { repos, branch, workItem, addAffected, skipPackageCacheSeed });
 
     [McpServerTool(Name = "lane_add_repo")]
     [Description("Adds a repo to a lane with octo-tools Add-OctoEnvironmentRepo: 'repo' creates a feature worktree (or a consumer one, detached at " +
@@ -76,7 +76,7 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await environments.AddRepoAsync(owner, lane, repo, path, role, addAffected, inPlace, token);
-        }, cancellationToken);
+        }, cancellationToken, new { repo, path, role, addAffected, inPlace });
 
     [McpServerTool(Name = "lane_sync")]
     [Description("Refreshes a lane's snapshot of the base lane's packages and catalogs with octo-tools Sync-OctoEnvironment (packages the lane " +
@@ -118,7 +118,7 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await environments.SeedCacheAsync(owner, lane, dryRun, token);
-        }, cancellationToken);
+        }, cancellationToken, new { dryRun });
 
     [McpServerTool(Name = "lane_remove_repo", Destructive = true)]
     [Description("Drops a repo from a lane with octo-tools Remove-OctoEnvironmentRepo - the way back from lane_add_repo, e.g. for a worktree " +
@@ -177,5 +177,5 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await environments.RemoveAsync(owner, lane, keepData, token, keepBranches, keepForeign);
-        }, cancellationToken);
+        }, cancellationToken, new { keepData, keepBranches, keepForeign });
 }

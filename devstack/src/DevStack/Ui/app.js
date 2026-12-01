@@ -704,7 +704,7 @@ function renderStack(o, arg) {
 
 // ---------- lanes view ----------
 
-const SETUP_STATE = { done: "clear", unchanged: null, failed: "stop", skipped: "caution" };
+const SETUP_STATE = { done: "clear", unchanged: null, failed: "stop", skipped: "caution", pending: null };
 
 // The last setup of a lane stack (stack_setup, or the automatic one after its first healthy start): every step's outcome.
 function setupBlock(l, setup) {
@@ -712,14 +712,18 @@ function setupBlock(l, setup) {
         return empty(`No setup ran yet. The first start of the lane stack sets it up by itself (admin, octo-cli contexts, login, identity overlay); ` +
             `stack_setup(owner, session, lane="${l.name}") repeats it.`);
     }
+    // A setup that runs now (state running) or that a stopped daemon left (state interrupted) has no failed step.
+    const headline = setup.state === "running" ? "Running since" : setup.state === "interrupted" ? "Did not finish"
+        : setup.success ? "Every step worked" : "A step failed";
     return el("div", {},
-        el("p", { class: "sub", text: `${setup.success ? "Every step worked" : "A step failed"}: ${dateTime(setup.at)}, ${setup.trigger}.` }),
+        el("p", { class: "sub", text: `${headline}: ${dateTime(setup.at)}, ${setup.trigger}.` }),
         el("div", { class: "plate" }, table([{ text: "Step" }, { text: "Status" }, { text: "What it did" }], setup.steps.map((x) => el("tr", {},
             el("td", { class: "mono", text: x.step }),
             el("td", {}, tag(x.status, SETUP_STATE[x.status])),
             el("td", { text: x.summary }))), "compact")),
         (setup.warnings || []).length ? el("ul", { class: "plain notes" }, setup.warnings.map((w) => el("li", { class: "caution-text", text: w }))) : null,
-        setup.success ? null : note(`stack_setup(owner, session, lane="${l.name}", steps=[...]) repeats a failed step; setup_check names machine causes.`, "caution"));
+        setup.success || setup.state === "running" ? null
+            : note(`stack_setup(owner, session, lane="${l.name}", steps=[...]) repeats a failed step; setup_check names machine causes.`, "caution"));
 }
 
 // What a job ran on (evidence): the verdict, then per repository the short HEAD and whether its work tree was clean.

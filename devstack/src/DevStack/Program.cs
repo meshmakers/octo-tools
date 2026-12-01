@@ -289,10 +289,6 @@ builder.Services.AddSingleton(sp => new EnvironmentManager(store, sp.GetRequired
     sp.GetRequiredService<IPwshRunner>(), sp.GetRequiredService<SlotDataCleanup>(), sp.GetRequiredService<ILogger<EnvironmentManager>>(), disk: diskSpace,
     orphans: new OrphanedLaneFolders()));
 
-// Long tool calls (stack start and setup, lane changes, job planning) run on the daemon's lifetime, not on the caller's MCP call.
-builder.Services.AddSingleton(sp => new LongOperations(sp.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping,
-    sp.GetRequiredService<ILogger<LongOperations>>()));
-
 // dashboard_open: the status page of this daemon in the developer's browser (--no-browser: never).
 builder.Services.AddSingleton(new Dashboard(url, new SystemBrowser(disabled: noBrowser)));
 

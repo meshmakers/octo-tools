@@ -37,8 +37,8 @@ internal static class ToolGuard
     public const string LongCallNote =
         " It runs as an operation of the daemon that does not depend on this call (Claude Code ends a tool call after about 60 s): when it " +
         "takes longer than about 40 s the answer is the running operation instead (id 'op<n>-<time>', kind, target, state running) - " +
-        "job_status(id, waitSeconds=50) gives its result or error later. Asking for the same call again (same owner) while it runs starts " +
-        "nothing and returns that operation.";
+        "job_status(id, waitSeconds=50) gives its result or error later. Asking for the same call again (same owner and arguments) while it " +
+        "runs starts nothing and returns that operation. A running operation cannot be cancelled (job_cancel takes jobs only); it ends by itself.";
 
     /// <summary>
     ///     A tool call that can take longer than the MCP client waits (about 60 s): run as a tracked operation on the daemon's
@@ -46,10 +46,10 @@ internal static class ToolGuard
     ///     with the running operation. Without <paramref name="operations" /> (tests that build a tool by hand) it runs within the call.
     /// </summary>
     public static Task<object> Long<T>(LongOperations? operations, string kind, string target, string? owner, Func<CancellationToken, Task<T>> work,
-        CancellationToken caller) where T : notnull =>
+        CancellationToken caller, object? arguments = null) where T : notnull =>
         operations == null
             ? Run(async () => (object)await work(caller))
-            : Run(() => operations.RunAsync(kind, target, owner, work, caller));
+            : Run(() => operations.RunAsync(kind, target, owner, work, caller, arguments));
 
     /// <summary>The target of a stack operation: the lane, the slot or the shared stack, with the services it names.</summary>
     public static string StackTarget(string? lane, string? slot, IEnumerable<string>? services = null)

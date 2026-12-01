@@ -82,7 +82,7 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
             using var caller = StackTools.Caller(session, owner, lane);
             return await queue.EnqueueAsync(Request(owner, repo, string.IsNullOrWhiteSpace(lane) ? throw new ArgumentException("lane is required (lane_list).") : lane.Trim(),
                 null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory), token);
-        }, cancellationToken);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow });
 
     [McpServerTool(Name = "base_test")]
     [Description("Runs the tests of one repository of the base lane (or of another base lane folder) with Invoke-OctoTestRun as a queued job. " +
@@ -115,7 +115,7 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
             using var caller = StackTools.Caller(session, owner, null);
             return await queue.EnqueueAsync(Request(owner, repo, null, baseLane, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck,
                 minDockerFreeMemoryGiB, dockerCpus, dockerMemory), token);
-        }, cancellationToken);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow });
 
     /// <summary>The target of a test run's operation: what makes two runs the same (a repeat joins, another selection does not).</summary>
     private static string TestTarget(string where, string repo, List<string>? project, string? filter, bool rerunFailed) =>

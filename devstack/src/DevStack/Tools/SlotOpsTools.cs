@@ -39,7 +39,7 @@ public sealed class SlotOpsTools(SlotOperations operations, LongOperations? long
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await operations.SetupAsync(owner, lane, slot, steps, tenants ?? [], renew, token);
-        }, cancellationToken);
+        }, cancellationToken, new { steps, tenants, renew });
 
     [McpServerTool(Name = "service_env", ReadOnly = true)]
     [Description("Shows the environment variables a running service was started with by octo-devstack (on top of the daemon's own), secret-looking " +

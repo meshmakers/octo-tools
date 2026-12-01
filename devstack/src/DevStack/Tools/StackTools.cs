@@ -334,7 +334,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
             }
 
             return result.Masked();
-        }, cancellationToken);
+        }, cancellationToken, new { profile, services, exclude, overrides, envVars, replace, waitForHealthy, timeoutSeconds, baseLane, configuration });
 
     [McpServerTool(Name = "stack_stop", Destructive = true)]
     [Description("Stops every service of the shared stack (no lane) or of a lane's stack (lane=<name>): SIGTERM, SIGKILL after " +
@@ -387,7 +387,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
             var bound = Bind(owner, lane, slot);
             return (await supervisor.StartServicesAsync(bound.LeaseOwner, services, overrides, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), token,
                 bound.Slot, new StackCaller(owner, session))).Masked();
-        }, cancellationToken);
+        }, cancellationToken, new { overrides, waitForHealthy, timeoutSeconds });
 
     [McpServerTool(Name = "service_stop", Destructive = true)]
     [Description("Stops single services of the shared stack (no lane) or of a lane's stack (lane=<name>); the others keep running. Needs the stack's lease." + ToolGuard.LongCallNote)]
@@ -430,7 +430,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
             var bound = Bind(owner, lane, slot);
             return (await supervisor.RestartServicesAsync(bound.LeaseOwner, services, overrides, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), token,
                 bound.Slot, new StackCaller(owner, session))).Masked();
-        }, cancellationToken);
+        }, cancellationToken, new { overrides, waitForHealthy, timeoutSeconds });
 
     [McpServerTool(Name = "service_logs", ReadOnly = true)]
     [Description("Shows the last lines of a service's log, optionally filtered by a case-insensitive regex: <base lane>/logFiles/<logName>.log for " +
