@@ -56,7 +56,8 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
     [McpServerTool(Name = "lane_add_repo")]
     [Description("Adds a repo to a lane with octo-tools Add-OctoEnvironmentRepo: 'repo' creates a feature worktree (or a consumer one, detached at " +
                  "the base commit, with role=consumer; addAffected also adds the repos that consume it), 'path' adopts an existing worktree (a " +
-                 "flat wt-<lane>-<repo> or <repo>/.claude/worktrees/<name>; inPlace keeps it where it is). While a build or test run of the lane " +
+                 "flat wt-<lane>-<repo> or <repo>/.claude/worktrees/<name>; inPlace keeps it where it is). role=feature for a repo that is already in the " +
+                 "lane as a consumer promotes it (its branch is created and recorded; promoted[] in the answer). While a build or test run of the lane " +
                  "runs or waits, the call waits for it up to 45 s (a note says how long); a job still running then is named in " +
                  "retryAfterJob - nothing was added, call again after job_status(<id>, waitSeconds) ended. Refused while a service of that " +
                  "repo runs in the lane's stack (stop it first). The added repo's obj/project.nuget.cache files are deleted, so the next " +
