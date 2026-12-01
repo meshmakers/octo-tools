@@ -289,6 +289,7 @@ Describe 'frontmatter as YAML' {
         @{ case = 'a double quote inside the first item'; fm = 'applies_to: [src/a"b/**, tests/**]'; globs = @('src/a"b/**', 'tests/**') }
         @{ case = 'an apostrophe after a quoted item'; fm = "applies_to: [""src/**"", it's/**]"; globs = @('src/**', "it's/**") }
         @{ case = 'quoted items after blanks, as before'; fm = "applies_to: [ ""src/**"",  'tests/**' ]"; globs = @('src/**', 'tests/**') }
+        @{ case = 'a doubled apostrophe and a comma in a single-quoted item'; fm = "applies_to: ['it''s,docs/**', tests/**]"; globs = @("it's,docs/**", 'tests/**') }
     ) {
         @((Get-Result (Get-YamlFixture "description: D.`n$fm")).data.routes[0].globs) | Should -Be $globs
     }
@@ -297,6 +298,7 @@ Describe 'frontmatter as YAML' {
         @{ case = 'an apostrophe in a list item and a boolean word'; fm = "description: yes`napplies_to: [it's/**, tests/**]" }
         @{ case = 'quotes in the description and a brace alternation'; fm = "description: Say ""hi"": now.`napplies_to: src/{app,lib}.cs, tests/**" }
         @{ case = 'keys without a blank after the colon'; fm = "description:D.`napplies_to:src/**" }
+        @{ case = 'a doubled apostrophe in a single-quoted list item'; fm = "description: D.`napplies_to: ['it''s,docs/**', tests/**]" }
         @{ case = 'a value with a continuation line after a blank line'; fm = "description: D.`napplies_to: ""src/**""`nowner: yes`n`n  more" }
     ) {
         Import-Module powershell-yaml -ErrorAction Stop

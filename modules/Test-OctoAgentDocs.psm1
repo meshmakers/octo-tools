@@ -547,6 +547,7 @@ function Split-FlowSequence {
         $c = $Inner[$i]
         if ($quote) {
             if ($c -eq '\' -and $quote -eq '"' -and $i + 1 -lt $Inner.Length) { [void]$sb.Append($c); $i++; $c = $Inner[$i] }
+            elseif ($c -eq "'" -and $quote -eq "'" -and $i + 1 -lt $Inner.Length -and $Inner[$i + 1] -eq "'") { [void]$sb.Append($c); $i++; $c = $Inner[$i] }
             elseif ($c -eq $quote) { $quote = '' }
         }
         elseif (($c -eq '"' -or $c -eq "'") -and -not $sb.ToString().Trim()) { $quote = [string]$c }

@@ -1047,9 +1047,9 @@ lowers it. A repository without `AGENTS.md` gets one warning and nothing else.
   `OctoAgentDocsOnToolFailure` is `fail`. It is not about your files: run the build again, and
   report it to the template owners if it persists.
 - The step pins this repository at a commit. A new checker rule or a new frontmatter form reaches
-  CI only when the template moves its pin. Until it reads the canonical frontmatter, keep the
-  repository's frontmatter as it is with `"frontmatter-yaml": "off"` in `.agent-docs.json`
-  (see [Frontmatter](#frontmatter)) and convert it once the pin has moved.
+  CI only when the template moves its pin. Until then, keep the repository in the form the pinned
+  checker reads and switch the new rule off in `.agent-docs.json` (for the frontmatter form:
+  `"frontmatter-yaml": "off"`, see [Frontmatter](#frontmatter)); convert once the pin has moved.
 
 ## Starting a repository
 
