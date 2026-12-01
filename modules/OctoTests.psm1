@@ -854,8 +854,12 @@ function Invoke-OctoPesterTest {
     $isParallel = Test-Path -LiteralPath $parallel -PathType Leaf
     # The runner is the tested repository's own: an older one has no -IncludePassed, and its run must not break on it.
     if ($isParallel -and $includePassed) {
-        $runner = Get-Command -Name $parallel -ErrorAction SilentlyContinue
-        $includePassed = [bool]($null -ne $runner -and $runner.Parameters.ContainsKey('IncludePassed'))
+        # A runner that does not parse fails in the child with its own error, not here.
+        try {
+            $runner = Get-Command -Name $parallel -ErrorAction Stop
+            $includePassed = [bool]($null -ne $runner -and $runner.Parameters.ContainsKey('IncludePassed'))
+        }
+        catch { $includePassed = $false }
     }
     $run = if ($isParallel) {
         "`$r = & $(& $quote $parallel) -PassThru$(if ($paths.Count -gt 0) { " -Path $pathList" })$(if ($includePassed) { ' -IncludePassed' }); `$failedTests = @(`$r.Files | ForEach-Object { `$_.FailedTests; if (`$_.Error) { [pscustomobject]@{ Name = [string]`$_.File + ' (file)'; Error = [string]`$_.Error } } } | Where-Object { `$_ } | ForEach-Object { [ordered]@{ name = [string]`$_.Name; message = [string]`$_.Error } }); `$success = [bool]`$r.Success"

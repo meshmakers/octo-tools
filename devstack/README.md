@@ -736,8 +736,8 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   `lane_test(owner, lane, repo="octo-tools", project=["Pester"], filter="StartOctoJobHost")` runs only
   `tests/StartOctoJobHost.Tests.ps1` (minutes instead of the full run). Terms are separated by `,` or `;`, each a file
   name with or without `.Tests.ps1` or a path ending in one, `*` and `?` as wildcards (`"tests/OctoTests.Tests.ps1, Build*"`).
-  The project's `filters` list the selected files and its note says which ran, with their tests; `includePassed=true`
-  lists the passed tests by name. A term that matches no file, or a runner expression (`FullyQualifiedName~X`, `/*/*/X/*`),
+  The project's `filters` list the selected files and its note says which ran, with their test counts; failed tests are
+  named as always, passed ones with `includePassed=true`. A term that matches no file, or a runner expression (`FullyQualifiedName~X`, `/*/*/X/*`),
   makes the project `noMatch` with a note naming the known files - the run never tests less than asked for. Name
   `project=["Pester"]` with it: otherwise the .NET projects of the repository get the same text as their filter.
 - **Slow tests are left out by default** (octo-tools AB#9829): a run without `filter` and `rerunFailed` leaves out the tests

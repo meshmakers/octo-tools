@@ -1865,4 +1865,25 @@ param([string[]]$Path, [switch]$PassThru)
         $result.success | Should -BeTrue
         @($result.passedTests).Count | Should -Be 0
     }
+
+    It 'runs only the selected files with Invoke-Pester when the repository has no parallel runner' {
+        # A real child pwsh with Pester 5: the file list and the per-container counts must survive the script text.
+        $folder = Join-Path $TestDrive 'no-runner'
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        Set-Content -Path (Join-Path $folder "A's.Tests.ps1") -Value "Describe 'a' { It 'one' { 1 | Should -Be 1 }; It 'two' { 2 | Should -Be 2 } }"
+        Set-Content -Path (Join-Path $folder 'B.Tests.ps1') -Value "Describe 'b' { It 'fails' { 1 | Should -Be 2 } }"
+        $resultFile = Join-Path $TestDrive 'no-runner-result.json'
+
+        $exitCode = InModuleScope OctoTests -Parameters @{ Folder = $folder; ResultFile = $resultFile; Drive = $TestDrive } {
+            param($Folder, $ResultFile, $Drive)
+            Invoke-OctoPesterTest -directory $Folder -resultFile $ResultFile -logFile (Join-Path $Drive 'no-runner.log') -path @((Join-Path $Folder "A's.Tests.ps1")) -includePassed
+        }
+
+        $exitCode | Should -Be 0
+        $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
+        $result.total | Should -Be 2
+        @($result.files.file) | Should -Be @("A's.Tests.ps1")
+        $result.files[0].passed | Should -Be 2
+        @($result.passedTests) | Should -Be @('a.one', 'a.two')
+    }
 }
