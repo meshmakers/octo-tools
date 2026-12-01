@@ -156,6 +156,13 @@ function Get-CkSyncVersions {
 # The rule: source versions of the declared major strictly between the target baseline and the declared version.
 function Select-CkSyncCandidates {
   param([object[]]$SourceVersions, [object[]]$TargetVersions, [version]$Declared)
+  # The target already holds the declared version (or a newer one of the major): the missing older versions can never be
+  # published (the gate refuses a downgrade, OCTO-CK201). Typical: the model was published before the sync step existed.
+  $atOrAbove = @($TargetVersions | Where-Object { $_.Version.Major -eq $Declared.Major -and $_.Version -ge $Declared })
+  if ($atOrAbove.Count -gt 0) {
+    Write-Host "[CK sync] target already holds $(($atOrAbove | Sort-Object Version | Select-Object -First 1).Version) >= declared ${Declared}: nothing to sync (older versions cannot be added below it)."
+    return @()
+  }
   $below = @($TargetVersions | Where-Object { $_.Version.Major -eq $Declared.Major -and $_.Version -lt $Declared })
   if ($below.Count -eq 0) { return @() }
   $baseline = ($below | Sort-Object Version | Select-Object -Last 1).Version
