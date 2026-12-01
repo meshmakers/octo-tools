@@ -122,7 +122,8 @@ public sealed class TestRunTests : IDisposable
 
     private static async Task<BuildStatus> WaitAsync(BuildQueue queue, string id, Func<BuildStatus, bool>? until = null)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        // A generous bound: the condition decides; a loaded machine only makes a job (a real pwsh process) take longer.
+        var deadline = DateTime.UtcNow.AddMinutes(5);
         while (true)
         {
             var status = queue.Get(id);
@@ -863,13 +864,19 @@ public sealed class TestRunTests : IDisposable
     // ---------- idle watchdog (AB#9417) ----------
 
     /// <summary>
-    ///     A detached test step as a pwsh script (every OS, through its real launcher): writes the plan event, then for
-    ///     <paramref name="seconds"/> appends a line to the project's dotnet-test.log every 0.2 s (or stays silent), prints
-    ///     nothing to the job log until the end, then prints the cmdlet's -Json document (literals, one per line) and exits 0.
+    ///     A detached test step as a pwsh script (every OS, through its real launcher): writes the plan event, stays silent for
+    ///     <paramref name="seconds"/>, prints nothing to the job log until the end, then prints the cmdlet's -Json document
+    ///     (literals, one per line) and exits 0. With <paramref name="writeTestLog"/> the test itself appends a line to the
+    ///     project's dotnet-test.log every 0.2 s from the moment the step is launched until its process ended - not the pwsh
+    ///     script: on a loaded machine pwsh may take longer to start than the idle limit, and that start is not what these
+    ///     tests are about.
     /// </summary>
     private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog) : IBuildLauncher
     {
         public List<int> Pids { get; } = [];
+
+        /// <summary>The loop that writes the test log while the step's process lives (writeTestLog).</summary>
+        public Task Writer { get; private set; } = Task.CompletedTask;
 
         public LaunchedBuild Start(BuildLaunch launch)
         {
@@ -878,18 +885,30 @@ public sealed class TestRunTests : IDisposable
             var plan = $$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","command":"Invoke-OctoTestRun","event":"plan","repo":"octo-a","environment":null,"projects":[{"project":"A.Tests","docker":false,"noBuild":true,"skip":false}],"count":1}""";
             var json = FakePwsh.Ok("Invoke-OctoTestRun", Passed).Output.Trim();
             var steps = (int)Math.Ceiling(seconds / 0.2);
-            var testLog = TestProcess.PwshLiteral(Path.Combine(run, "dotnet-test.log"));
-            var write = writeTestLog ? $"[IO.File]::AppendAllText({testLog}, '  Passed A.Tests.X.T' + $i + [char]10); " : "";
             var script = string.Join("; ", [
                 $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(plan)} + [char]10)",
                 $"[void][IO.Directory]::CreateDirectory({TestProcess.PwshLiteral(run)})",
-                $"for ($i = 0; $i -lt {steps}; $i++) {{ {write}Start-Sleep -Milliseconds 200 }}",
+                $"for ($i = 0; $i -lt {steps}; $i++) {{ Start-Sleep -Milliseconds 200 }}",
                 ..json.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => $"[Console]::Out.WriteLine({TestProcess.PwshLiteral(l.TrimEnd('\r'))})"),
                 "exit 0"
             ]);
             var launcher = new DetachedBuildLauncher(_ => TestProcess.PwshCommand(script));
             var launched = launcher.Start(launch);
             Pids.Add(launched.Pid);
+            if (writeTestLog)
+            {
+                Writer = Task.Run(async () =>
+                {
+                    Directory.CreateDirectory(run);
+                    var log = Path.Combine(run, "dotnet-test.log");
+                    for (var i = 0; ProcessTree.IsAlive(launched.Pid); i++)
+                    {
+                        await File.AppendAllTextAsync(log, $"  Passed A.Tests.X.T{i}\n");
+                        await Task.Delay(200);
+                    }
+                });
+            }
+
             return launched;
         }
     }
@@ -1663,7 +1682,8 @@ public sealed class TestRunTests : IDisposable
             maxWait: TimeSpan.FromMilliseconds(300));
 
         waited.TimedOut.Should().BeTrue();
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10), "waitSeconds=900 is cut to the cap");
+        // A third of the asked wait: an uncapped wait takes 900 s, the capped one 0.3 s plus a loaded machine's delay.
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(300), "waitSeconds=900 is cut to the cap");
         waited.Notes.Should().ContainSingle(n => n.StartsWith("waitSeconds=900 was capped at", StringComparison.Ordinal) &&
                                                  n.Contains($"call job_status(\"{job.Id}\", waitSeconds=50) again"), "the caller is told to loop");
         (await BuildTools.WaitAsync(queue, job.Id, 1, () => queue.Get(job.Id), Ct, TimeSpan.FromMilliseconds(20), maxWait: TimeSpan.FromSeconds(5)))

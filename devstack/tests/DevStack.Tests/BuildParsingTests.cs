@@ -428,20 +428,20 @@ public sealed class BuildParsingTests : IDisposable
     [Fact]
     public async Task The_idle_timeout_terminates_a_silent_process()
     {
+        // The process sleeps 30 s, far below the total limit (no wall-clock budget): only the idle watchdog can
+        // end it early, and the result says which limit ended it.
         var psi = TestProcess.SleepStartInfo(30);
         var pid = 0;
-        var watch = Stopwatch.StartNew();
 
         var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions
         {
-            Timeout = TimeSpan.FromSeconds(20),
+            Timeout = TimeSpan.FromMinutes(10),
             IdleTimeout = TimeSpan.FromMilliseconds(400),
             OnStarted = p => pid = p
         }, CancellationToken.None);
 
-        result.IdleTimedOut.Should().BeTrue();
+        result.IdleTimedOut.Should().BeTrue("a silent process is ended by the idle watchdog, not by running out");
         result.TimedOut.Should().BeFalse();
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
         ProcessTree.IsAlive(pid).Should().BeFalse();
     }
 
@@ -454,7 +454,10 @@ public sealed class BuildParsingTests : IDisposable
             new PwshRunOptions { Timeout = TimeSpan.FromMinutes(5), IdleTimeout = TimeSpan.FromMinutes(20) }, CancellationToken.None);
 
         result.ExitCode.Should().Be(0);
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
+        result.TimedOut.Should().BeFalse();
+        result.IdleTimedOut.Should().BeFalse();
+        // Half the total limit: a result held back by the idle timer would come after 5 min at the earliest.
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(150));
     }
 
     [Fact]
