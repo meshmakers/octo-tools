@@ -21,7 +21,13 @@ the profile or add the folder to `$env:PSModulePath` yourself; also for `powersh
   in its own pwsh process (default: up to 8 at a time, biggest files first) and merges the results; exit code 1 when any
   file has a failed test, a failed block or container, no result or no test at all (`tests/ParallelPester.Tests.ps1`).
   The workflow `.github/workflows/pester.yml` runs it on every pull request and every push to `main`, after loading
-  Pester 5.5-5.99.
+  Pester 5.5-5.99. The script itself picks Pester 5.5-5.99 for its child processes - the one already loaded when it is
+  such a version, else the highest installed one, never Pester 6 (which throws where Pester 5 falls through to the real
+  command) - names it in its first line, and stops with the install command above when there is none;
+  `-ShowPester` only shows the choice.
+- `Invoke-OctoTestRun` (octo-devstack `lane_test`/`base_test`) runs the project `Pester` with that script; in a
+  repository without it, it imports Pester with `-MinimumVersion 5.5 -MaximumVersion 5.99`. With only Pester 6
+  installed the project fails with the install command (`Test-OctoPester5`).
 - `Invoke-Pester ./tests` stays the reference run.
 
 ## Keeping the suite fast

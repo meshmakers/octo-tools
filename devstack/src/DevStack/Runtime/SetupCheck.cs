@@ -26,7 +26,8 @@ public sealed record SetupProbes(
     string Platform,
     string Home,
     Func<string, IReadOnlyList<string>, Task<BuildVariablesSeen?>>? BuildVariables = null,
-    Func<string, string?>? Which = null);
+    Func<string, string?>? Which = null,
+    Func<string, bool?>? PwshModule = null);
 
 /// <summary>
 ///     Which of the asked names a pwsh with the octo-tools profile has set - the environment of the daemon's builds - and
@@ -64,7 +65,18 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ProbeBuildVariablesAsync,
         program => ResolveOnPath(program, Environment.GetEnvironmentVariable("PATH"), Environment.GetEnvironmentVariable("PATHEXT"), OperatingSystem.IsWindows(),
-            File.Exists));
+            File.Exists),
+        HasPwshModule);
+
+    /// <summary>The PowerShell modules the lane setup needs: powershell-yaml reads the identity overlay (setup step overlay).</summary>
+    internal const string YamlModule = "powershell-yaml";
+
+    /// <summary>Whether pwsh lists the module (Get-Module -ListAvailable, no profile); null when pwsh did not answer.</summary>
+    private static bool? HasPwshModule(string module)
+    {
+        var answer = RunTool("pwsh", $"-NoProfile -NonInteractive -Command \"if (Get-Module -ListAvailable -Name '{module}') {{ 'present' }} else {{ 'missing' }}\"");
+        return answer is not { ExitCode: 0 } run ? null : run.Output.Contains("present", StringComparison.Ordinal) ? true : run.Output.Contains("missing", StringComparison.Ordinal) ? false : null;
+    }
 
     internal const string OctoCliItem = "octo-cli on the daemon's PATH";
 
@@ -242,6 +254,16 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
         items.Add(workspace?.Source == "octo-tools" || probes.OnPath("pwsh")
             ? new SetupItem("pwsh", "ok", "PowerShell 7 runs the octo-tools cmdlets", null)
             : new SetupItem("pwsh", "fail", "pwsh is not on PATH: builds, env providers and lanes need it", "install PowerShell 7"));
+
+        // the overlay step of a lane stack's first start (Invoke-IdentityOverlay) reads YAML with powershell-yaml.
+        if (probes.PwshModule?.Invoke(YamlModule) is { } yaml)
+        {
+            items.Add(yaml
+                ? new SetupItem(YamlModule, "ok", "the PowerShell module the identity overlay of a lane stack's setup reads YAML with", null)
+                : new SetupItem(YamlModule, "warn",
+                    "the PowerShell module powershell-yaml is missing: the setup step 'overlay' of a lane stack's first start fails, and its identity clients get no redirect URIs on the lane's ports",
+                    "pwsh -NoProfile -Command \"Install-Module -Name powershell-yaml -Scope CurrentUser\", then stack_setup(owner, lane, steps=[\"overlay\"]) for lanes started without it"));
+        }
 
         var sdks = probes.Run("dotnet", "--list-sdks");
         items.Add(sdks is { ExitCode: 0 } s && s.Output.Split('\n').Any(l => l.TrimStart().StartsWith("10.", StringComparison.Ordinal))
