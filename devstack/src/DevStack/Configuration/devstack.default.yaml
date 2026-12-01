@@ -68,9 +68,6 @@ environment:
   OCTO_LocalFileSystemBlueprintCatalog__RootPath: ${checkout}/.octo/local-blueprint-catalog
   OCTO_STREAMDATA__ENABLED: "true"
   OCTO_COMMUNICATIONCONTROLLER__ACTIVATORENABLED: "false"
-  # Local stacks offer identity's password methods (System.Identity/Client.CreateClient-1, User.Create-1, ...): octo-cli
-  # creates its client with them (AB#10253). All clusters set enablePasswordMethods: true; the identity default is false.
-  OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS: "true"
 
 # PowerShell snippets that run once per stack start (in one pwsh session with the octo-tools profile
 # loaded) and return a hashtable of environment variables for the services. Use them for values

@@ -129,21 +129,46 @@ public sealed class SlotDeriverTests
     }
 
     [Fact]
-    public void The_default_slot_offers_the_identity_password_methods_from_the_environment_block_and_a_user_value_wins()
+    public void The_default_slot_offers_the_identity_password_methods_also_with_an_existing_devstack_yaml()
     {
-        // AB#10253: the shared stack (default slot) derives nothing; its identity gets the value from the default
-        // yaml's environment block (same value as Start-Octo), so octo-cli can create its client there too.
-        var config = DefaultConfig();
+        // AB#10253: the shared stack (default slot) derives nothing, and an existing devstack.yaml never receives new
+        // entries of the default yaml's environment block. The value therefore comes from a built-in default, so a user
+        // file without the key still starts identity with the password methods (same value as Start-Octo).
+        var config = ConfigStore.Parse("""
+                                       services:
+                                         identityServices:
+                                           repo: octo-identity-services
+                                           start: dotnet run
+                                       environment:
+                                         OCTO_OTHER: "x"
+                                       """);
         var main = SlotDeriver.Apply(config, SlotInfo.Default, SlotDir);
 
-        var plan = ServicePlanner.Plan(main.Config, Context(main.Config), "identityServices", null,
-            ServicePlanner.StackEnv(main.Config, ["identityServices"], new Dictionary<string, string?>(), main.Env, new Dictionary<string, string?>()));
-        plan.Env.Should().Contain("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS", "true");
+        ServicePlanner.Plan(main.Config, Context(main.Config), "identityServices", null,
+                ServicePlanner.StackEnv(main.Config, ["identityServices"], new Dictionary<string, string?>(), main.Env, new Dictionary<string, string?>()))
+            .Env.Should().Contain("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS", "true");
+    }
 
-        var own = ServicePlanner.StackEnv(main.Config, ["identityServices"], new Dictionary<string, string?>(), main.Env,
-            new Dictionary<string, string?> { ["OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS"] = "false" });
-        ServicePlanner.Plan(main.Config, Context(main.Config), "identityServices", null, own)
-            .Env.Should().Contain("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS", "false");
+    [Theory]
+    [InlineData("environment")]
+    [InlineData("request")]
+    [InlineData("service")]
+    public void A_value_you_set_beats_the_built_in_password_methods_default(string layer)
+    {
+        const string key = "OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS";
+        var serviceEnv = layer == "service" ? "    env: { " + key + ": \"false\" }\n" : "";
+        var environment = layer == "environment" ? key + ": \"false\"" : "OCTO_OTHER: \"x\"";
+        var config = ConfigStore.Parse(
+            "services:\n  identityServices:\n    repo: octo-identity-services\n    start: dotnet run\n" + serviceEnv +
+            "environment:\n  " + environment + "\n");
+        var request = layer == "request"
+            ? new Dictionary<string, string?> { [key] = "false" }
+            : new Dictionary<string, string?>();
+        var main = SlotDeriver.Apply(config, SlotInfo.Default, SlotDir);
+
+        ServicePlanner.Plan(main.Config, Context(main.Config), "identityServices", null,
+                ServicePlanner.StackEnv(main.Config, ["identityServices"], new Dictionary<string, string?>(), main.Env, request))
+            .Env.Should().Contain(key, "false");
     }
 
     [Fact]
