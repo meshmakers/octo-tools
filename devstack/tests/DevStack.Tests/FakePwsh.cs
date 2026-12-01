@@ -79,8 +79,19 @@ internal sealed partial class FakePwsh : IPwshRunner
     }
 
     /// <summary>The cmdlet call without the daemon's rootPath prelude.</summary>
-    public static string Strip(string body) =>
-        body.StartsWith("$global:rootPath", StringComparison.Ordinal) ? body[(body.IndexOf('\n') + 1)..] : body;
+    public static string Strip(string body)
+    {
+        // The root prelude, then the Include* switch prelude of Register-OctoCliContext (SlotArtifacts' tests check that one).
+        foreach (var prelude in new[] { "$global:rootPath", "$__include = " })
+        {
+            if (body.StartsWith(prelude, StringComparison.Ordinal))
+            {
+                body = body[(body.IndexOf('\n') + 1)..];
+            }
+        }
+
+        return body;
+    }
 
     public async Task<PwshResult> RunAsync(string octoToolsPath, string body, PwshRunOptions options, CancellationToken cancellationToken)
     {

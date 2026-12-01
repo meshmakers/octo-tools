@@ -30,6 +30,10 @@ public sealed record Overview(
     /// <summary>What needs attention, worst first (<see cref="Ui.Attention"/>); the same list as stack_attention.</summary>
     public IReadOnlyList<AttentionItem> Attention { get; init; } = [];
 
+    /// <summary>Free space of the lanes' volume and the Docker VM's disk against diskSpace; null: not checked.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DiskCheck? Disk { get; init; }
+
     /// <summary>The overview of the status page; stack_attention builds the same one.</summary>
     public static async Task<Overview> BuildAsync(StackSupervisor supervisor, BuildQueue builds, ConfigStore store, EnvironmentManager environments)
     {
@@ -51,6 +55,7 @@ public sealed record Overview(
             ProfileTools.Summaries(config, status),
             status.Slots ?? [],
             await environments.ListAsync());
+        overview = overview with { Disk = environments.Disk?.Check() };
         return overview with { Attention = Ui.Attention.Of(overview) };
     }
 }

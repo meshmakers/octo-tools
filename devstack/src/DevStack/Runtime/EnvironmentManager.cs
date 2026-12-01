@@ -56,6 +56,14 @@ public sealed record EnvironmentRow(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? InSharedStack { get; init; }
+
+    /// <summary>The lane folder's size on disk (measured in the background; ageMinutes says how old) and its newest write.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LaneDiskUsage? Disk { get; init; }
+
+    /// <summary>Free GiB of the volume that holds the lanes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? VolumeFreeGb { get; init; }
 }
 
 /// <summary>The slot an environment runs in (or would get now).</summary>
@@ -108,8 +116,12 @@ public sealed record EnvironmentCommandResult(
 /// <param name="cleanup">Drops the data of a removed lane stack (tests pass fake stores: never the real databases).</param>
 /// <param name="processLinks">(pid, parent pid) of every process (<see cref="ProcessTree.Links"/>; tests pass their own).</param>
 public sealed class EnvironmentManager(ConfigStore store, StackSupervisor supervisor, BuildQueue queue, IPwshRunner pwsh, SlotDataCleanup cleanup,
-    ILogger<EnvironmentManager>? logger = null, Func<DevStackConfig, ISlotInventory>? inventory = null, Func<IEnumerable<(int Pid, int ParentPid)>>? processLinks = null)
+    ILogger<EnvironmentManager>? logger = null, Func<DevStackConfig, ISlotInventory>? inventory = null, Func<IEnumerable<(int Pid, int ParentPid)>>? processLinks = null,
+    DiskSpace? disk = null)
 {
+    /// <summary>The free-space guard and the lane sizes; null: not checked (tests that do not test it).</summary>
+    public DiskSpace? Disk => disk;
+
     public static TimeSpan CommandTimeout { get; set; } = TimeSpan.FromMinutes(15);
 
     public async Task<List<EnvironmentRow>> ListAsync() => await ListAsync(null, CancellationToken.None);
@@ -120,13 +132,14 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         var config = store.Load();
         var slots = await supervisor.SummariesAsync();
         var all = EnvironmentDiscovery.Discover(config);
+        var free = disk?.FreeGb(ServicePlanner.RootPath(config));
         if (env == null)
         {
-            return all.Select(e => Row(e, slots)).ToList();
+            return all.Select(e => WithDisk(Row(e, slots), e, free)).ToList();
         }
 
         var info = all.FirstOrDefault(e => e.Name == env) ?? throw new InvalidOperationException($"Unknown lane '{env}' (lane_list).");
-        var row = Row(info, slots);
+        var row = WithDisk(Row(info, slots), info, free);
         var probed = await queue.Capabilities.GetAsync(ServicePlanner.OctoToolsPath(config), cancellationToken);
         if (!probed.Environments.Get)
         {
@@ -136,6 +149,9 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         var (success, exitCode, _, data, tail) = await RunAsync(config, $"Get-OctoEnvironment -env {PwshRunner.Quote(env)} -Json", "Get-OctoEnvironment", cancellationToken);
         return [success ? row with { Details = data } : row with { DetailsProblem = $"Get-OctoEnvironment failed (exit code {exitCode}): {tail}" }];
     }
+
+    private EnvironmentRow WithDisk(EnvironmentRow row, EnvironmentInfo info, double? free) =>
+        disk == null ? row : row with { Disk = disk.Usage(info.Name, info.Path), VolumeFreeGb = free };
 
     /// <summary>
     ///     Add-OctoEnvironmentRepo: a repo as a new feature/consumer worktree (repo), or an existing worktree adopted (path,
@@ -187,6 +203,9 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         {
             throw new InvalidOperationException($"Add-OctoEnvironmentRepo of the daemon's octo-tools takes no -{(role != null && !caps.AddRepoRole ? "role" : "addAffected")}.");
         }
+
+        // below the hard free-space threshold nothing is written; below the soft one the answer warns.
+        var diskWarning = disk?.Guard("lane_add_repo");
 
         // AB#9808: one change of a lane at a time; no new job of the lane starts while it runs (it may outlive its caller's call).
         using var change = supervisor.Changes.Begin(info.Name, "lane_add_repo", owner);
@@ -244,6 +263,11 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         if (success)
         {
             notes.Add($"Build it: lane_build(owner, lane=\"{env}\").");
+        }
+
+        if (diskWarning != null)
+        {
+            notes.Insert(0, diskWarning);
         }
 
         return new EnvironmentCommandResult(success, exitCode, command, row, data, notes, success ? null : tail);
@@ -467,6 +491,9 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         // index refuses the call here, not after New-OctoEnvironment made the folder and the branches.
         supervisor.Registry.Predict(name);
 
+        // a lane takes ~20 GiB; below the hard free-space threshold nothing is created, below the soft one the answer warns.
+        var diskWarning = disk?.Guard("lane_create");
+
         var parts = new List<string> { "New-OctoEnvironment", $"-{caps.CreateNameParameter} {PwshRunner.Quote(name)}" };
         if (repos.Count > 0)
         {
@@ -510,6 +537,10 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
 
         var (success, exitCode, command, data, tail) = await RunAsync(config, string.Join(' ', parts) + " -Json", "New-OctoEnvironment", cancellationToken);
         var notes = new List<string>();
+        if (diskWarning != null)
+        {
+            notes.Add(diskWarning);
+        }
         if (PackageCacheNote((data as JsonObject)?["packageCache"] as JsonObject) is { } cache)
         {
             notes.Add(cache);

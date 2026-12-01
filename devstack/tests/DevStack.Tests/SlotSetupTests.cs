@@ -133,7 +133,7 @@ public sealed class SlotSetupTests : IDisposable
         setup.Http.Requests.Should().Equal("https://localhost:5103/octosystem/api/setup/create-admin");
         var scripts = Scripts();
         scripts.Should().HaveCount(3, "the login step does not register the contexts the octoCli step just registered");
-        scripts[0].Should().Be("Register-OctoCliContext -Installation 'local-ab1-one' -TenantId @('octosystem') -NoSwitch -NoLogin -Json");
+        scripts[0].Should().Be("Register-OctoCliContext -Installation 'local-ab1-one' -TenantId @('octosystem') -NoSwitch @__include -NoLogin -Json");
         scripts[1].Should().Contain("if ($true) {").And.Contain("LogInClientCredentials");
         scripts[2].Should().Contain("Invoke-IdentityOverlay").And.Contain("--context local-ab1-one_octosystem");
 
@@ -158,7 +158,7 @@ public sealed class SlotSetupTests : IDisposable
         var login = await setup.Ops.SetupAsync("agent-1", Lane, null, ["Login"], ["MeshTest"], false, Ct);
 
         login.Steps.Select(s => s.Step).Should().Equal("login");
-        Scripts()[0].Should().Be("Register-OctoCliContext -Installation 'local-ab1-one' -TenantId @('octosystem','meshtest') -NoSwitch -NoLogin -Json");
+        Scripts()[0].Should().Be("Register-OctoCliContext -Installation 'local-ab1-one' -TenantId @('octosystem','meshtest') -NoSwitch @__include -NoLogin -Json");
         Scripts()[1].Should().Contain("foreach ($context in @('local-ab1-one_octosystem', 'local-ab1-one_meshtest'))");
     }
 
@@ -463,6 +463,11 @@ public sealed class SlotSetupTests : IDisposable
             var login = started.Setup.Steps[2].Summary;
             login.Should().Contain("System.Identity 3.6.0").And.Contain("3.8.0")
                 .And.Contain("lane_add_repo(owner, lane=\"ab1-one\", repo=\"octo-identity-services\", role=\"consumer\")");
+            // lane_add_repo refuses a repo whose service runs: the way out stops identity first and starts it after the build.
+            login.IndexOf("service_stop(owner, lane=\"ab1-one\", services=[\"identityServices\"])", StringComparison.Ordinal).Should()
+                .BeGreaterThan(-1).And.BeLessThan(login.IndexOf("lane_add_repo", StringComparison.Ordinal));
+            login.IndexOf("service_start(owner, lane=\"ab1-one\", services=[\"identityServices\"])", StringComparison.Ordinal).Should()
+                .BeGreaterThan(login.IndexOf("lane_build", StringComparison.Ordinal));
             started.Setup.Warnings.Should().Contain(w => w.Contains("Setup step 'login'") && w.Contains("System.Identity 3.6.0"));
             Scripts().Should().NotContain(s => s.Contains("LogInClientCredentials"), "nothing runs that octo-cli would refuse after a minute");
             File.Exists(Path.Combine(setup.Octo, SlotOperations.ClientSecretFileName)).Should().BeFalse("no client secret without a client");
@@ -572,9 +577,9 @@ public sealed class SlotSetupTests : IDisposable
                                                         throw "unexpected $Uri"
                                                     }
                                                     function Register-OctoCliContext {
-                                                        param($Installation, [string[]]$TenantId, [switch]$NoSwitch, [switch]$NoLogin, [switch]$Json)
+                                                        param($Installation, [string[]]$TenantId, [switch]$NoSwitch, [switch]$NoLogin, [switch]$Json, [switch]$IncludeAi, [switch]$IncludeMcp)
                                                         $s = Get-Content -Raw -LiteralPath $env:FAKE_OCTO_STATE | ConvertFrom-Json -AsHashtable
-                                                        $s.calls += "Register $Installation $($TenantId -join ',')"
+                                                        $s.calls += "Register $Installation $($TenantId -join ',')" + $(if ($IncludeAi) { ' +ai' }) + $(if ($IncludeMcp) { ' +mcp' })
                                                         if (-not {{(registerFails ? "$true" : "$false")}}) {
                                                             foreach ($t in $TenantId) { $s.contexts["${Installation}_$t"] = @{ refresh = $false; client = $false } }
                                                         }
@@ -585,7 +590,8 @@ public sealed class SlotSetupTests : IDisposable
 
                                                     """;
 
-    private async Task<(JsonObject Marker, JsonObject State)> RunLoginScriptAsync(bool createClient, bool registerFails = false, bool failCreate = false)
+    private async Task<(JsonObject Marker, JsonObject State)> RunLoginScriptAsync(bool createClient, bool registerFails = false, bool failCreate = false,
+        string? includePrelude = null)
     {
         var folder = Path.Combine(_checkout.Root, "login");
         Directory.CreateDirectory(folder);
@@ -600,7 +606,8 @@ public sealed class SlotSetupTests : IDisposable
         var adminFile = Path.Combine(folder, SlotOperations.CredentialsFileName);
         File.WriteAllText(adminFile, """{"email":"admin@ab1-one.local","password":"Pw-Very-Secret-123!"}""");
         var script = SlotOperations.LoginScript("devstack-ab1-one", Lane, secretFile, adminFile, "https://localhost:1", "octosystem", "local-ab1-one",
-            ["local-ab1-one_octosystem", "local-ab1-one_meshtest"], createClient, renew: false, octoCli: ["pwsh", "-NoProfile", "-NonInteractive", "-File", fake]);
+            ["local-ab1-one_octosystem", "local-ab1-one_meshtest"], createClient, renew: false, octoCli: ["pwsh", "-NoProfile", "-NonInteractive", "-File", fake],
+            includePrelude: includePrelude);
 
         var psi = new System.Diagnostics.ProcessStartInfo("pwsh") { WorkingDirectory = folder };
         foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", Fakes(registerFails) + script })
@@ -641,6 +648,18 @@ public sealed class SlotSetupTests : IDisposable
         next["contexts"]!.AsArray().Should().OnlyContain(c => c!["loggedIn"]!.GetValue<bool>());
         nextState["calls"]!.AsArray().Select(c => c!.GetValue<string>()).Should().Equal(
             "LogInClientCredentials local-ab1-one_octosystem", "LogInClientCredentials local-ab1-one_meshtest");
+    }
+
+    [Fact]
+    public async Task The_system_context_registered_anew_after_the_admin_login_keeps_the_include_switches_the_checkout_knows()
+    {
+        // The fake Register-OctoCliContext knows -IncludeAi and -IncludeMcp but not -IncludeReporting (an older checkout).
+        var entry = new JsonObject { ["services"] = new JsonObject { ["reporting"] = new JsonObject(), ["ai"] = new JsonObject(), ["mcp"] = new JsonObject() } };
+
+        var (marker, state) = await RunLoginScriptAsync(createClient: true, includePrelude: SlotOperations.IncludePrelude(entry));
+
+        marker["error"].Should().BeNull();
+        state["calls"]!.AsArray().Select(c => c!.GetValue<string>()).Should().Contain("Register local-ab1-one octosystem +ai +mcp");
     }
 
     [Fact]

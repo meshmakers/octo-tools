@@ -110,6 +110,24 @@ public static class Attention
             }
         }
 
+        // the disk the lanes fill, and the Docker VM's disk that holds CrateDB and MongoDB.
+        if (o.Disk is { Verdict: "refuse" or "warn" } disk)
+        {
+            items.Add(new AttentionItem(disk.Verdict == "refuse" ? "stop" : "caution", "disk",
+                    (disk.Verdict == "refuse" ? "lane_create, lane_add_repo and lane_build are refused: " : "") + disk.Message, "#/lanes")
+                { Hint = "lane_list shows every lane's size; lane_remove(owner, lane) frees a merged lane." });
+        }
+
+        if (o.Disk?.DockerProblem is { } dockerDown)
+        {
+            items.Add(new AttentionItem("stop", "infra", dockerDown, "#/stack/default") { Hint = "infra_status says what does not answer." });
+        }
+
+        if (o.Disk?.DockerWarning is { } dockerDisk)
+        {
+            items.Add(new AttentionItem("caution", "disk", dockerDisk, "#/stack/default") { Hint = "infra_status shows the Docker VM's disk." });
+        }
+
         foreach (var refusal in o.BuildRefusals.Where(r => r.Conflicts.Count > 0).Take(3))
         {
             items.Add(new AttentionItem("caution", "refusal",

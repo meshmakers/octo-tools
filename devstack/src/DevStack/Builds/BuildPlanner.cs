@@ -312,6 +312,9 @@ public sealed class BuildQueueOptions
     /// <summary>The Docker VM size, for the warning of test runs that start containers (null: no check).</summary>
     public Runtime.DockerVm? Docker { get; init; }
 
+    /// <summary>The free-space guard of lane builds; null: not checked.</summary>
+    public Runtime.DiskSpace? Disk { get; init; }
+
     /// <summary>Overrides the OS check of kind=all (tests).</summary>
     public bool? IsWindows { get; init; }
 

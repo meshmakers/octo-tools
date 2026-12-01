@@ -15,7 +15,8 @@ public sealed class LaneTools(EnvironmentManager environments)
                  "name, work item, base lane, owner, repos with their paths (feature: own branch; consumer: detached at the base commit; a path " +
                  "may lie outside the folder when a worktree was adopted in place) - edit there -, the lane's stack with health and lease (held " +
                  "by 'lane:<name>', with the session that changed it last, lastActivityAt and idleMinutes), queued/running jobs, inSharedStack " +
-                 "(the shared stack's services that run the lane's build now, source 'lane:<name>'), and a problem when the manifest cannot be used. " +
+                 "(the shared stack's services that run the lane's build now, source 'lane:<name>'), disk (the lane folder's size on disk, measured in the " +
+                 "background: sizeGb, ageMinutes, lastActivity) and volumeFreeGb, and a problem when the manifest cannot be used. " +
                  "With lane: that lane only, plus Get-OctoEnvironment's details (per repo exists, dirty, unpushed, role, path, branch). Pass " +
                  "the name as lane to lane_build, lane_test, stack_*, service_* and job_cancel. Read-only.")]
     public Task<List<EnvironmentRow>> List(
