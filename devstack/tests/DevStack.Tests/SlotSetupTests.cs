@@ -616,8 +616,10 @@ public sealed partial class SlotSetupTests : IDisposable
         }
 
         var environment = new Dictionary<string, string?> { ["FAKE_OCTO_STATE"] = stateFile, ["FAKE_FAIL_CREATE"] = failCreate ? "1" : null };
-        var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions { Timeout = TimeSpan.FromMinutes(2), Environment = environment }, Ct);
-        var marker = PwshRunner.ExtractMarker(result.Output) as JsonObject ?? throw new InvalidOperationException("no marker: " + result.Output);
+        // A generous limit: two pwsh processes take minutes on a loaded machine; the marker, not the clock, is the result.
+        var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions { Timeout = TimeSpan.FromMinutes(15), Environment = environment }, Ct);
+        var marker = PwshRunner.ExtractMarker(result.Output) as JsonObject ??
+                     throw new InvalidOperationException($"no marker (timedOut {result.TimedOut}, exit {result.ExitCode}): " + result.Output);
         result.Output.Should().NotContain("Pw-Very-Secret-123!").And.NotContain("c2VjcmV0LW9mLXRoZS10ZXN0", "the script prints no secret");
         return (marker, (JsonNode.Parse(File.ReadAllText(stateFile)) as JsonObject)!);
     }

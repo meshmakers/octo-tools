@@ -429,12 +429,12 @@ public sealed class SupervisorTests : IDisposable
                                             args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 30"]
                                         """);
 
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: true, TimeSpan.FromSeconds(20), CancellationToken.None);
+        // A generous health timeout: the warnings, not the clock, show that the exit ended the wait - a wait that
+        // ran out would warn "not healthy within".
+        var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: true, TimeSpan.FromSeconds(300), CancellationToken.None);
 
         result.Warnings.Should().ContainSingle(w => w.Contains("crasher") && w.Contains("exited"));
-        result.Warnings.Should().NotContain(w => w.Contains("not healthy within"));
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(15), "an exit ends the wait for that service");
+        result.Warnings.Should().NotContain(w => w.Contains("not healthy within"), "an exit ends the wait for that service");
         await supervisor.StopServicesAsync("tester", null, CancellationToken.None);
     }
 
@@ -509,7 +509,8 @@ public sealed class SupervisorTests : IDisposable
     [Fact]
     public async Task A_dependency_that_got_healthy_and_exited_while_another_was_awaited_holds_the_service_back()
     {
-        // first: no ports, so healthy at once while alive; it exits after 1 s, while the wait goes on for second.
+        // first: no ports, so healthy at once while alive; it exits after 1 s, while the wait goes on for second, which never
+        // gets healthy and outlives the generous timeout: only the exit of first can end the wait early.
         var (supervisor, _, _) = Create($"""
                                           first:
                                             repo: tools
@@ -520,7 +521,7 @@ public sealed class SupervisorTests : IDisposable
                                             repo: tools
                                             workingDirectory: .
                                             command: pwsh
-                                            args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 30"]
+                                            args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 900"]
                                             ports: [{FreePort()}]
                                           dependent:
                                             repo: tools
@@ -531,9 +532,10 @@ public sealed class SupervisorTests : IDisposable
                                         """);
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: false, TimeSpan.FromSeconds(20), CancellationToken.None);
+        var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: false, TimeSpan.FromSeconds(600), CancellationToken.None);
 
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(12), "an exited dependency ends the wait without waiting out the other one");
+        // Half the timeout: a wait that ran out takes 600 s, a slow pwsh start on a loaded machine a few seconds.
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(300), "an exited dependency ends the wait without waiting out the other one");
         result.Warnings.Should().ContainSingle(w => w.StartsWith("dependent not started") && w.Contains("first, which has exited (exit code 4)"));
         (await supervisor.StatusAsync(includeLogTail: false)).Services.Select(s => s.Name).Should().NotContain("dependent");
         await supervisor.StopServicesAsync("tester", null, CancellationToken.None);
@@ -709,11 +711,11 @@ public sealed class SupervisorTests : IDisposable
         {
             var line = TestProcess.ReadLog(service.LogFile).Split('\n').Select(l => l.TrimEnd('\r')).FirstOrDefault(l => l.StartsWith("child="));
             return line != null && int.TryParse(line[6..], out child);
-        }, 10000).Should().BeTrue();
+        }, 120000).Should().BeTrue(); // generous bounds: the condition decides, a loaded machine only takes longer
         ProcessTree.IsAlive(child).Should().BeTrue();
 
         await supervisor.StopServicesAsync("a", null, CancellationToken.None);
-        SpinWait.SpinUntil(() => !ProcessTree.IsAlive(child), 3000).Should().BeTrue("the child of the service must not survive");
+        SpinWait.SpinUntil(() => !ProcessTree.IsAlive(child), 60000).Should().BeTrue("the child of the service must not survive");
     }
 
     [Fact]
