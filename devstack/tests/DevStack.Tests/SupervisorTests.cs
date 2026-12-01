@@ -429,9 +429,11 @@ public sealed class SupervisorTests : IDisposable
                                             args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 30"]
                                         """);
 
-        // A generous health timeout: the warnings, not the clock, show that the exit ended the wait - a wait that
-        // ran out would warn "not healthy within".
-        var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: true, TimeSpan.FromSeconds(300), CancellationToken.None);
+        // The health timeout is far beyond the test (no wall-clock budget): only the crasher's exit can end the wait.
+        // A wait that ignored the exit would run into the token and fail the test with a cancellation instead of
+        // passing slowly - the warnings alone cannot tell, because a wait that ran out names only living services.
+        using var exitEndsTheWait = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: true, TimeSpan.FromHours(1), exitEndsTheWait.Token);
 
         result.Warnings.Should().ContainSingle(w => w.Contains("crasher") && w.Contains("exited"));
         result.Warnings.Should().NotContain(w => w.Contains("not healthy within"), "an exit ends the wait for that service");
@@ -510,7 +512,7 @@ public sealed class SupervisorTests : IDisposable
     public async Task A_dependency_that_got_healthy_and_exited_while_another_was_awaited_holds_the_service_back()
     {
         // first: no ports, so healthy at once while alive; it exits after 1 s, while the wait goes on for second, which never
-        // gets healthy and outlives the generous timeout: only the exit of first can end the wait early.
+        // gets healthy and outlives the token below: only the exit of first can end the wait.
         var (supervisor, _, _) = Create($"""
                                           first:
                                             repo: tools
@@ -531,11 +533,11 @@ public sealed class SupervisorTests : IDisposable
                                             startAfter: [first, second]
                                         """);
 
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: false, TimeSpan.FromSeconds(600), CancellationToken.None);
+        // The timeout is far beyond the test (no wall-clock budget): a wait that ignored the exit of first would run
+        // into the token and fail the test with a cancellation instead of passing slowly.
+        using var exitEndsTheWait = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: false, TimeSpan.FromHours(1), exitEndsTheWait.Token);
 
-        // Half the timeout: a wait that ran out takes 600 s, a slow pwsh start on a loaded machine a few seconds.
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(300), "an exited dependency ends the wait without waiting out the other one");
         result.Warnings.Should().ContainSingle(w => w.StartsWith("dependent not started") && w.Contains("first, which has exited (exit code 4)"));
         (await supervisor.StatusAsync(includeLogTail: false)).Services.Select(s => s.Name).Should().NotContain("dependent");
         await supervisor.StopServicesAsync("tester", null, CancellationToken.None);
@@ -701,7 +703,7 @@ public sealed class SupervisorTests : IDisposable
                                             workingDirectory: .
                                             command: pwsh
                                             args: {{TestProcess.ShellArgs(
-                                                "$p = Start-Process pwsh -ArgumentList '-NoProfile','-Command','Start-Sleep 30' -NoNewWindow -PassThru; " +
+                                                "$p = Start-Process pwsh -ArgumentList '-NoProfile','-Command','Start-Sleep 900' -NoNewWindow -PassThru; " +
                                                 "Write-Output \"child=$($p.Id)\"; Wait-Process -Id $p.Id")}}
                                         """);
         var started = await supervisor.StartStackAsync("a", null, null, false, false, TimeSpan.FromSeconds(1), CancellationToken.None);
@@ -715,6 +717,7 @@ public sealed class SupervisorTests : IDisposable
         ProcessTree.IsAlive(child).Should().BeTrue();
 
         await supervisor.StopServicesAsync("a", null, CancellationToken.None);
+        // The child sleeps far longer than this bound: only the stop can end it within it.
         SpinWait.SpinUntil(() => !ProcessTree.IsAlive(child), 60000).Should().BeTrue("the child of the service must not survive");
     }
 

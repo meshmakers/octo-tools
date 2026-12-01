@@ -448,16 +448,17 @@ public sealed class BuildParsingTests : IDisposable
     [Fact]
     public async Task A_long_idle_timeout_does_not_delay_the_result_of_a_finished_process()
     {
-        var watch = Stopwatch.StartNew();
+        // Both limits are far beyond the test (no wall-clock budget): a result held back by the idle timer would come after
+        // an hour, so the run loses the race against the backstop and the test fails instead of passing slowly.
+        var run = PwshRunner.RunProcessAsync(TestProcess.SleepStartInfo(0),
+            new PwshRunOptions { Timeout = TimeSpan.FromHours(2), IdleTimeout = TimeSpan.FromHours(1) }, CancellationToken.None);
 
-        var result = await PwshRunner.RunProcessAsync(TestProcess.SleepStartInfo(0),
-            new PwshRunOptions { Timeout = TimeSpan.FromMinutes(5), IdleTimeout = TimeSpan.FromMinutes(20) }, CancellationToken.None);
-
+        (await Task.WhenAny(run, Task.Delay(TimeSpan.FromMinutes(5), TestContext.Current.CancellationToken)))
+            .Should().BeSameAs(run, "the result of a finished process does not wait for the idle timer");
+        var result = await run;
         result.ExitCode.Should().Be(0);
         result.TimedOut.Should().BeFalse();
         result.IdleTimedOut.Should().BeFalse();
-        // Half the total limit: a result held back by the idle timer would come after 5 min at the earliest.
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(150));
     }
 
     [Fact]

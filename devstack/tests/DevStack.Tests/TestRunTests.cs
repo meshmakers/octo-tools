@@ -1677,13 +1677,14 @@ public sealed class TestRunTests : IDisposable
         var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
 
         BuildTools.MaxWaitSeconds.Should().BeLessThan(60, "an in-process teammate's MCP call times out after about 60 s");
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var waited = await BuildTools.WaitAsync(queue, job.Id.Split('-')[0], 900, () => queue.Get(job.Id), Ct, TimeSpan.FromMilliseconds(20),
-            maxWait: TimeSpan.FromMilliseconds(300));
+        // No time is asserted: an uncapped wait (900 s) would run into the token and fail the test with a cancellation,
+        // the capped one ends after 0.3 s plus a loaded machine's delay.
+        using var capEndsTheWait = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        capEndsTheWait.CancelAfter(TimeSpan.FromMinutes(5));
+        var waited = await BuildTools.WaitAsync(queue, job.Id.Split('-')[0], 900, () => queue.Get(job.Id), capEndsTheWait.Token,
+            TimeSpan.FromMilliseconds(20), maxWait: TimeSpan.FromMilliseconds(300));
 
-        waited.TimedOut.Should().BeTrue();
-        // A third of the asked wait: an uncapped wait takes 900 s, the capped one 0.3 s plus a loaded machine's delay.
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(300), "waitSeconds=900 is cut to the cap");
+        waited.TimedOut.Should().BeTrue("waitSeconds=900 is cut to the cap");
         waited.Notes.Should().ContainSingle(n => n.StartsWith("waitSeconds=900 was capped at", StringComparison.Ordinal) &&
                                                  n.Contains($"call job_status(\"{job.Id}\", waitSeconds=50) again"), "the caller is told to loop");
         (await BuildTools.WaitAsync(queue, job.Id, 1, () => queue.Get(job.Id), Ct, TimeSpan.FromMilliseconds(20), maxWait: TimeSpan.FromSeconds(5)))
