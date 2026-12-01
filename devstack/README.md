@@ -1224,8 +1224,11 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   the folder) and `volumeFreeGb`: sizes are measured in the background (symbolic links not followed) and refreshed when older
   than 10 minutes, so a call never waits for them; a lane measured for the first time has no size yet - only a refusal waits up
   to 5 s for the first measurements, so it names the largest lanes with their size also right after a daemon restart. The
-  size is the apparent size (the sum of the file lengths): a package cache the lane cloned from the base lane (APFS clone)
-  counts in full, so `lane_remove` may free less than `sizeGb` says. To free space: remove
+  size `sizeGb` is the apparent size (the sum of the file lengths); `packageCacheGb` is the part of it in the lane's package
+  cache (`.nuget-packages`), which `lane_create` clones from the base lane's cache, and `freesGb` is what `lane_remove` is
+  expected to free: on macOS (APFS, where the clone shares its blocks with the base lane's cache until one side changes) the
+  apparent size without the package cache, elsewhere the apparent size. The largest lanes in the disk messages are ranked and
+  named by `freesGb` ("0.5 GiB to free (18 GiB apparent, 17.5 GiB of it the package cache cloned from the base lane)"). To free space: remove
   merged lanes with `lane_remove`, then `docker system prune` for unused images; `config_get` shows the thresholds.
 - **Tenant management in a lane stack without a browser** (AB#8834): the `login` step of the setup (see "Setup of a lane
   stack"); `stack_setup(owner, lane, steps=["login"])` logs the contexts in again when the token expired.

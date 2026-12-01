@@ -54,6 +54,34 @@ public sealed partial class EnvironmentTests
         Directory.Exists(Path.Combine(_checkout.Root, "wt-ab3-new")).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_cloned_package_cache_does_not_count_as_space_lane_remove_frees_and_ranks_the_lanes_by_that(bool clonesShared)
+    {
+        var (_, _, store) = CreateQueue();
+        Env("ab1-cloned", ["octo-a"]);
+        Env("ab2-built", ["octo-b"]);
+        Directory.CreateDirectory(Path.Combine(_checkout.Root, "wt-ab1-cloned", ".nuget-packages"));
+        // ab1: 18 GiB apparent, 17.5 GiB of it the cloned package cache; ab2: 6 GiB of its own build output, no cache.
+        var sizes = new Dictionary<string, double> { ["wt-ab1-cloned"] = 18, [".nuget-packages"] = 17.5, ["wt-ab2-built"] = 6 };
+        var disk = new DiskSpace(store, _ => (long)(40 * GiB), folder => ((long)(sizes[Path.GetFileName(folder)] * GiB), null)) { ClonedCacheShared = clonesShared };
+
+        var check = disk.Check();
+
+        var cloned = check.LargestLanes.Single(l => l.Lane == "ab1-cloned");
+        cloned.SizeGb.Should().Be(18, "sizeGb stays the apparent size");
+        cloned.PackageCacheGb.Should().Be(17.5);
+        cloned.FreesGb.Should().Be(clonesShared ? 0.5 : 18);
+        check.LargestLanes.Select(l => l.Lane).Should().Equal(clonesShared ? ["ab2-built", "ab1-cloned"] : ["ab1-cloned", "ab2-built"]);
+        check.Message.Should().Contain("Largest lanes (by the space lane_remove frees)");
+        if (clonesShared)
+        {
+            check.Message.Should().Contain("ab1-cloned 0.5 GiB to free (18 GiB apparent, 17.5 GiB of it the package cache cloned from the base lane)")
+                .And.Contain("ab2-built 6 GiB");
+        }
+    }
+
     [Fact]
     public void A_refusal_right_after_a_restart_waits_for_the_first_measurements_and_names_the_largest_lanes_with_size()
     {
