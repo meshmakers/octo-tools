@@ -364,4 +364,4 @@ function Get-OctoCkPublishDisabledWarning {
 
 Export-ModuleMember -Function @('Hide-OctoUrlCredentials', 'Get-OctoBuildOrder', 'Get-OctoPinnedBuildOrder', 'Get-OctoAdditionalOrderedBuildOrder', 'Resolve-OctoBranchRootPath', 'ConvertTo-OctoMsBuildPropertyArgs',
     'Merge-OctoRepoMsBuildProperties', 'Test-OctoCkPublishDisabled', 'Assert-OctoMsBuildPropertiesPerRepo', 'Get-OctoCkPublishDisabledWarning',
-    'Get-OctoSiblingBuildDependencies')
+    'Get-OctoSiblingBuildDependencies', 'Test-OctoToolRepo')

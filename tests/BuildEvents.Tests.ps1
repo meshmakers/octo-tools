@@ -398,4 +398,54 @@ Describe 'Invoke-BuildAll -EventsFile' {
         $all[-1].failedRepo | Should -Be 'octo-sdk'
         $all[-1].failedStep | Should -Be 'build'
     }
+
+    It 'counts a folder without a build target as skipped with its reason, never as failed' {
+        # Two developer tool repositories next to the three built ones: Invoke-BuildAll never builds them.
+        New-Item -ItemType Directory -Force -Path (Join-Path $fake.Checkout 'octo-tools') | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $fake.Checkout 'octo-claude-skills') | Out-Null
+        Mock -ModuleName Invoke-BuildAll Compile-Repo { $true }
+
+        $json = Invoke-BuildAll -branch main -configuration Release -EventsFile $events -Json | ConvertFrom-Json
+
+        $json.data.success | Should -BeTrue
+        @($json.data.repositories | Where-Object { -not $_.success }) | Should -HaveCount 0
+        $json.data.summary.total | Should -Be 5
+        $json.data.summary.succeeded | Should -Be 3
+        $json.data.summary.failed | Should -Be 0
+        $json.data.summary.skipped | Should -Be 2
+        ($json.data.summary.succeeded + $json.data.summary.failed + $json.data.summary.skipped) | Should -Be $json.data.summary.total
+        @($json.data.skippedRepositories.repo | Sort-Object) | Should -Be @('octo-claude-skills', 'octo-tools')
+        @($json.data.skippedRepositories.reason | Select-Object -Unique) | Should -Be @('toolRepository')
+        @($json.data.skippedRepositories.detail) | ForEach-Object { $_ | Should -Not -BeNullOrEmpty }
+    }
+
+    It 'counts only a built repository that failed as failed, next to skipped tool repositories' {
+        New-Item -ItemType Directory -Force -Path (Join-Path $fake.Checkout 'octo-tools') | Out-Null
+
+        $json = Invoke-BuildAll -branch main -configuration Release -EventsFile $events -Json | ConvertFrom-Json
+
+        $json.data.success | Should -BeFalse
+        $json.data.summary.total | Should -Be 4
+        $json.data.summary.succeeded | Should -Be 2
+        $json.data.summary.failed | Should -Be 1
+        $json.data.summary.skipped | Should -Be 1
+    }
+
+    It 'lists the repositories a stopped run did not reach as skipped (runStopped)' {
+        Mock -ModuleName Invoke-BuildAll Compile-Repo {
+            if ((Split-Path -Leaf $path) -eq 'octo-sdk') {
+                throw [System.Management.Automation.ErrorRecord]::new([System.IO.IOException]::new('Copy-NuGetPackages: 1 package(s) not copied'), 'OctoPackageCopyFailed', 'WriteError', $null)
+            }
+            $true
+        }
+        Mock -ModuleName Invoke-BuildAll Remove-OctoLaneNuGetPackages { }
+
+        $json = Invoke-BuildAll -branch main -configuration DebugL -skipKill -EventsFile $events -Json 2>$null | ConvertFrom-Json
+
+        $json.data.summary.total | Should -Be 3
+        $json.data.summary.failed | Should -Be 1
+        $json.data.summary.skipped | Should -Be 1
+        $json.data.skippedRepositories[0].repo | Should -Be 'octo-common-services'
+        $json.data.skippedRepositories[0].reason | Should -Be 'runStopped'
+    }
 }

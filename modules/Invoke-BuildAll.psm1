@@ -131,6 +131,52 @@ function Compile-RepoCore {
 
 <#
 .SYNOPSIS
+    The summary of an Invoke-BuildAll run: every octo-*/mm-* folder of the lane counted once as succeeded, failed or skipped.
+
+.DESCRIPTION
+    total = succeeded + failed + skipped. failed counts only repositories that were built and failed; a folder that was
+    not built is skipped with a reason: a developer tool repository (never built), one outside the plan (e.g. left out by
+    -excludeAdditional), or a planned one the run did not reach because it stopped (-stopped). Repositories the plan
+    built that are not octo-*/mm-* folders (consumer apps of a lane) count too.
+#>
+function Get-BuildAllSummary {
+    param(
+        [string[]]$folderNames = @(),
+        [string[]]$plannedNames = @(),
+        [System.Collections.IDictionary]$allStatus = @{},
+        [switch]$stopped
+    )
+
+    $built = @($allStatus.Keys | ForEach-Object { [string]$_ })
+    $succeeded = @($built | Where-Object { $allStatus[$_].Success -eq $true }).Count
+    $failed = $built.Count - $succeeded
+    $skippedRepositories = [System.Collections.Generic.List[object]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $built) { [void]$seen.Add($name) }
+    foreach ($name in @(@($folderNames) + @($plannedNames) | Where-Object { $_ })) {
+        if (-not $seen.Add($name)) { continue }
+        $reason = if (Test-OctoToolRepo $name) { 'toolRepository' }
+            elseif ($plannedNames -contains $name) { if ($stopped) { 'runStopped' } else { 'notBuilt' } }
+            else { 'notInBuildOrder' }
+        $detail = switch ($reason) {
+            'toolRepository' { 'a developer tool repository; Invoke-BuildAll never builds it' }
+            'runStopped' { 'the run stopped before this repository (see error)' }
+            'notBuilt' { 'planned but not built' }
+            default { 'not in the build order of this run (e.g. -excludeAdditional)' }
+        }
+        $skippedRepositories.Add([ordered]@{ repo = $name; reason = $reason; detail = $detail })
+    }
+    return [ordered]@{
+        total               = $built.Count + $skippedRepositories.Count
+        succeeded           = $succeeded
+        failed              = $failed
+        skipped             = $skippedRepositories.Count
+        skippedRepositories = @($skippedRepositories)
+    }
+}
+
+<#
+.SYNOPSIS
     The ordered list of repositories Invoke-BuildAll builds (and -DryRun prints).
 
 .DESCRIPTION
@@ -602,12 +648,14 @@ function Invoke-BuildAllCore {
 
     # Print the status of all builds
     
-    # Store the count of all repositories in a variable
-    $repositoryCount = $octoDirectories.Count + $mmDirectories.Count
-    
-    # Calculate percentage of successful builds
-    $successfulBuilds = $allStatus.Values | Where-Object { $_.Success -eq $true }
-    $percentageSuccessful = ($successfulBuilds.Count / $repositoryCount) * 100
+    # Every octo-*/mm-* folder of the lane is one of succeeded, failed or skipped (total = the sum). A folder that was not
+    # built - a developer tool repository, one -excludeAdditional left out, or one after a stop - is skipped with its
+    # reason, never counted as failed (Get-BuildAllSummary).
+    $summary = Get-BuildAllSummary -folderNames @(@($octoDirectories) + @($mmDirectories) | Where-Object { $_ } | ForEach-Object { $_.Name }) `
+        -plannedNames @($plan | ForEach-Object { $_.name }) -allStatus $allStatus -stopped:([bool]$runError)
+    $repositoryCount = $summary.total
+    $successfulBuilds = @($allStatus.Values | Where-Object { $_.Success -eq $true })
+    $percentageSuccessful = if ($repositoryCount -gt 0) { ($successfulBuilds.Count / $repositoryCount) * 100 } else { 0 }
 
     if ($Json) {
         $repoEntries = @(foreach ($key in $allStatus.Keys) {
@@ -622,10 +670,12 @@ function Invoke-BuildAllCore {
             configuration = $configuration
             success       = [bool]$events.Success
             repositories  = $repoEntries
+            skippedRepositories = @($summary.skippedRepositories)
             summary       = [ordered]@{
-                total             = $repositoryCount
-                succeeded         = $successfulBuilds.Count
-                failed            = $repositoryCount - $successfulBuilds.Count
+                total             = $summary.total
+                succeeded         = $summary.succeeded
+                failed            = $summary.failed
+                skipped           = $summary.skipped
                 percentSuccessful = $percentageSuccessful
                 elapsedSeconds    = $stopWatch.Elapsed.TotalSeconds
             }
