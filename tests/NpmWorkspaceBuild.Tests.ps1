@@ -201,4 +201,34 @@ exit 0
         # The lane's own workspace, not the base lane's and not a registry package.
         Get-Content (Join-Path $script:lane 'octo-frontend-refinery-studio/consumed-dist.txt') | Should -Be $script:libraries
     }
+
+    It 'builds them the same way in a parallel run (-maxParallel 2, the lane build default): npm in this process, Studio after it' {
+        $json = Invoke-BuildRange -branch 'wt-lane' -from octo-frontend-libraries -to octo-frontend-refinery-studio -excludeFrontend $false -maxParallel 2 -Json | ConvertFrom-Json
+
+        $json.data.success | Should -BeTrue
+        $script:order | Should -Be @('npm run build @ octo-frontend-libraries')
+        @($json.data.repositories | Where-Object status -eq 'built').repo | Should -Be @('octo-frontend-libraries', 'octo-frontend-refinery-studio')
+        Get-Content (Join-Path $script:lane 'octo-frontend-refinery-studio/consumed-dist.txt') | Should -Be $script:libraries
+    }
+}
+
+Describe 'The npm build step of a worker entry' {
+    It 'finds the workspace again when the entry does not carry it (a request file of a parallel worker)' {
+        $libraries = Join-Path $TestDrive 'worker/octo-frontend-libraries'
+        $workspace = New-FakeLibraries $libraries
+        $script:seen = $null
+        Mock -ModuleName Invoke-BuildRange Invoke-OctoNpmWorkspaceBuild { $script:seen = $workspace; [pscustomobject]@{ Success = $true; Step = 'npm run build'; ExitCode = 0 } }
+        # As Invoke-BuildRangeRepoWorker.ps1 reads it: JSON without NpmWorkspace.
+        $entry = '{ "Name": "octo-frontend-libraries", "Path": "' + ($libraries -replace '\\', '/') + '", "Mode": "npm", "Target": "npm run build" }' | ConvertFrom-Json
+
+        $result = InModuleScope Invoke-BuildRange -Parameters @{ entry = $entry } { Invoke-OctoBuildRangeRepo -entry $entry -configuration DebugL -Json }
+
+        $result.Success | Should -BeTrue
+        $script:seen | Should -Be $workspace
+
+        $empty = '{ "Name": "octo-x", "Path": "' + (($TestDrive -replace '\\', '/') + '/nothing') + '", "Mode": "npm" }' | ConvertFrom-Json
+        $failed = InModuleScope Invoke-BuildRange -Parameters @{ entry = $empty } { Invoke-OctoBuildRangeRepo -entry $entry -configuration DebugL -Json }
+        $failed.Success | Should -BeFalse
+        $failed.FailedIn | Should -BeLike 'no npm workspace below*'
+    }
 }

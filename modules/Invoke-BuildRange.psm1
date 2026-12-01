@@ -581,8 +581,11 @@ function Invoke-OctoBuildRangeRepo {
             return [pscustomobject]@{ Success = ($Global:LASTEXITCODE -eq 0); LogFile = $null }
         }
         'npm' {
-            $npm = Invoke-OctoNpmWorkspaceBuild -workspace $entry.NpmWorkspace -configuration $configuration
-            if (-not $npm.Success -and -not $Json) { Write-Host "$($npm.Step) failed in $($entry.NpmWorkspace) (exit $($npm.ExitCode))" -ForegroundColor Red }
+            # A worker's entry (Start-OctoRepoBuildJob) may come without the workspace: find it again.
+            $workspace = if ($entry.PSObject.Properties['NpmWorkspace'] -and $entry.NpmWorkspace) { [string]$entry.NpmWorkspace } else { Get-OctoNpmWorkspace -path $entry.Path }
+            if (-not $workspace) { return [pscustomobject]@{ Success = $false; LogFile = $null; ExitCode = 1; FailedIn = "no npm workspace below $($entry.Path)/src" } }
+            $npm = Invoke-OctoNpmWorkspaceBuild -workspace $workspace -configuration $configuration
+            if (-not $npm.Success -and -not $Json) { Write-Host "$($npm.Step) failed in $workspace (exit $($npm.ExitCode))" -ForegroundColor Red }
             return [pscustomobject]@{ Success = $npm.Success; LogFile = $null; ExitCode = $npm.ExitCode; FailedIn = $(if (-not $npm.Success) { $npm.Step }) }
         }
     }
@@ -729,7 +732,7 @@ function Start-OctoRepoBuildJob {
         msbuildProperties = $msbuildProperties
         resultFile        = "$base.result.json"
         phaseFile         = "$base.phase"
-        entry             = [ordered]@{ Name = $entry.Name; Path = $entry.Path; Mode = $entry.Mode; Target = $entry.Target; Solution = $entry.Solution; Projects = @($entry.Projects); TestProjects = @($entry.TestProjects) }
+        entry             = [ordered]@{ Name = $entry.Name; Path = $entry.Path; Mode = $entry.Mode; Target = $entry.Target; Solution = $entry.Solution; Projects = @($entry.Projects); TestProjects = @($entry.TestProjects); NpmWorkspace = $entry.NpmWorkspace }
     }
     # The request can carry feed settings: it lives in the run's owner-only temporary folder and is deleted with it.
     [IO.File]::WriteAllText("$base.request.json", (ConvertTo-Json -InputObject $request -Depth 6), [Text.UTF8Encoding]::new($false))
@@ -1553,7 +1556,8 @@ function Invoke-OctoBuildRangeCore {
         foreach ($key in @($repoInputs.Keys)) { if ([string]$key -ieq $entry.Name -and $repoInputs[$key].Contains('dependsOn')) { $dependsOn = @($repoInputs[$key]['dependsOn'] | Where-Object { $planNames -contains $_ -and $_ -ine $entry.Name }) } }
         if ($null -eq $dependsOn) { $dependsOn = @($planNames | Select-Object -First $i) }
         $entry | Add-Member -NotePropertyName DependsOn -NotePropertyValue @($dependsOn) -Force
-        $entry | Add-Member -NotePropertyName Exclusive -NotePropertyValue ($entry.Mode -in @('script', 'frontend', 'zenon')) -Force
+        # npm like a build.ps1: alone and in this process (an app's build.ps1 may build the same workspace as a sibling).
+        $entry | Add-Member -NotePropertyName Exclusive -NotePropertyValue ($entry.Mode -in @('script', 'frontend', 'zenon', 'npm')) -Force
         # A ckModel.yaml or construction-kits.yaml anywhere in the repository: its build reads the CK catalogs (and
         # usually publishes into the lane's local catalog). Such repositories never overlap in a parallel run.
         $usesCk = $entry.Mode -eq 'dotnet' -and (Test-OctoRepoUsesCk -path $entry.Path)

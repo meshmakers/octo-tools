@@ -116,8 +116,8 @@ lane_remove(owner, session, lane="ab8625-enum-null")                  # after th
   platform services URL and redirect URIs (never the shared stack's), the lane's identity seeds the
   `octo-data-refinery-studio` client for that URL (`OCTO_IDENTITY__REFINERYSTUDIOURL`), and the start applies the lane's
   identity overlay for it through `local-<lane>_octosystem` (with `autoSetup` off the start names
-  `stack_setup(steps=["overlay"])`); nothing reaches the shared stack's identity. Log in as the lane's admin in a separate browser profile (cookies are not port-scoped). A lane that changes octo-frontend-libraries
-  holds Studio as well (a consumer worktree): `lane_build` builds the libraries (npm) and then Studio's `build.ps1` against
+  `stack_setup(steps=["overlay"])`); nothing reaches the shared stack's identity. Log in as the lane's admin in a separate browser profile (cookies are not port-scoped). For a lane that changes octo-frontend-libraries
+  add Studio as a consumer (`lane_add_repo(owner, lane, repo="octo-frontend-refinery-studio", role="consumer")`): `lane_build` builds the libraries (npm) and then Studio's `build.ps1` against
   exactly that `dist`; a lane holding only Studio gets the libraries as a consumer at the base lane's commit
   (`requiresRepos`). When the lane holds the libraries but not Studio, the start warns that Studio shows the base lane's
   build. A later `lane_build` that rebuilds changed libraries rebuilds Studio too (reason `librariesBuilt`). The Studio

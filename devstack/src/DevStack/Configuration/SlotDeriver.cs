@@ -158,7 +158,13 @@ public static partial class SlotDeriver
             }
             catch (NotApplicableException)
             {
-                // The variant points to a service the developer removed: the service starts as in the default slot.
+                // The variant points to a service the developer removed: the service starts as in the default slot - unless it
+                // is exclusive, which runs in another slot only through its variant (a frontend's dev server would start on the
+                // shared stack's port with the shared stack's config): without the variant it stays in the shared stack.
+                if (service.Exclusive == true || ConfigStore.BuiltIn.Services.TryGetValue(name, out var builtIn) && builtIn.Exclusive == true)
+                {
+                    service.Slot = null;
+                }
             }
         }
     }

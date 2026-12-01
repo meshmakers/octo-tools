@@ -379,6 +379,31 @@ public sealed class StudioLaneTests : IDisposable
         store.Load().Services["refineryStudio"].Slot!.Ports.Should().Equal(4260);
     }
 
+    [Fact]
+    public void A_frontend_whose_variant_cannot_render_stays_in_the_shared_stack_instead_of_starting_its_dev_server()
+    {
+        // Abuse case: a user's variant names a service that is not configured; without it the dev server would start on the
+        // shared port with the tracked config.
+        var config = ConfigStore.Parse("""
+                                       services:
+                                         refineryStudio:
+                                           repo: octo-frontend-refinery-studio
+                                           workingDirectory: .
+                                           command: pwsh
+                                           args: [-File, octo-start.ps1]
+                                           slot:
+                                             ports: [4250]
+                                             args: ["--url", "https://localhost:{port.removedService.https}"]
+                                       """);
+
+        var derived = SlotDeriver.Apply(config, Lane, "/state/slots/ab1-lane").Config;
+
+        derived.Services["refineryStudio"].Command.Should().Be("pwsh", "nothing of the variant applied");
+        SlotRules.IsSharedStackOnly(derived, "refineryStudio").Should().BeTrue();
+        var named = () => SlotRules.CheckSpec(derived, "ab1-lane", ["refineryStudio"], new StartSpec(), new Dictionary<string, string?>());
+        named.Should().Throw<InvalidOperationException>().WithMessage("refineryStudio run(s) in the shared stack only*");
+    }
+
     // ---------- an existing devstack.yaml ----------
 
     [Fact]
