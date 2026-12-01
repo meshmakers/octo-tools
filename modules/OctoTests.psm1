@@ -797,6 +797,8 @@ function Invoke-OctoPesterTest {
         { total, passed, failed, skipped, success, failedTests[{ name, message }] } as JSON to $resultFile and every line of
         output to the log. With -PassThru Invoke-ParallelPester.ps1 prints no line per test file, so the log stays quiet until
         the run ends: a Pester run longer than octo-devstack's idle limit would be stopped by its watchdog.
+        A test file that failed as a whole (it ran no test, its process died, a container or block failed) is reported in
+        failedTests as '<file> (file)' with the runner's reason, so a run that is red without a failed test says why.
         Returns the exit code: 0 only when the run succeeded.
     #>
     param(
@@ -807,7 +809,7 @@ function Invoke-OctoPesterTest {
     $quote = { param([string]$text) "'" + $text.Replace("'", "''") + "'" }
     $parallel = Join-Path $directory 'Invoke-ParallelPester.ps1'
     $run = if (Test-Path -LiteralPath $parallel -PathType Leaf) {
-        "`$r = & $(& $quote $parallel) -PassThru; `$failedTests = @(`$r.Files | ForEach-Object { `$_.FailedTests } | Where-Object { `$_ } | ForEach-Object { [ordered]@{ name = [string]`$_.Name; message = [string]`$_.Error } }); `$success = [bool]`$r.Success"
+        "`$r = & $(& $quote $parallel) -PassThru; `$failedTests = @(`$r.Files | ForEach-Object { `$_.FailedTests; if (`$_.Error) { [pscustomobject]@{ Name = [string]`$_.File + ' (file)'; Error = [string]`$_.Error } } } | Where-Object { `$_ } | ForEach-Object { [ordered]@{ name = [string]`$_.Name; message = [string]`$_.Error } }); `$success = [bool]`$r.Success"
     }
     else {
         "Import-Module Pester -MinimumVersion 5.5 -MaximumVersion 5.99; `"Pester `$((Get-Module Pester).Version)`"; `$r = Invoke-Pester -Path $(& $quote $directory) -PassThru -Output Detailed; `$failedTests = @(`$r.Failed | ForEach-Object { [ordered]@{ name = [string]`$_.ExpandedPath; message = [string]`$_.ErrorRecord } }); `$success = `$r.Result -eq 'Passed'"

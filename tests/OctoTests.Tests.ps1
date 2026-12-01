@@ -1728,4 +1728,35 @@ Describe 'The Pester version of the octo-tools tests' {
         # the run log names the Pester version the child loaded
         $script:ChildScript | Should -Match ([regex]::Escape('"Pester $((Get-Module Pester).Version)";'))
     }
+
+    It 'names a test file that failed as a whole in failedTests, next to the failed tests of the other files' {
+        # A stand-in for tests/Invoke-ParallelPester.ps1 -PassThru: one file whose process gave no result, one with a
+        # failed test. Without the file entry a red run would show no failed test and no reason.
+        $folder = Join-Path $TestDrive 'parallel-tests'
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        Set-Content -Path (Join-Path $folder 'Invoke-ParallelPester.ps1') -Value @'
+param([switch]$PassThru)
+[pscustomobject]@{
+    Success = $false; TotalCount = 3; PassedCount = 2; FailedCount = 1; SkippedCount = 0
+    Files   = @(
+        [pscustomobject]@{ File = 'Died.Tests.ps1'; Error = 'no result from the test process (job state Failed): gone'; FailedTests = @() }
+        [pscustomobject]@{ File = 'Red.Tests.ps1'; Error = $null; FailedTests = @([pscustomobject]@{ Name = 'Red.one'; Error = 'Expected 1, but got 2.' }) }
+        [pscustomobject]@{ File = 'Green.Tests.ps1'; Error = $null; FailedTests = @() }
+    )
+}
+'@
+        $resultFile = Join-Path $TestDrive 'parallel-result.json'
+
+        $exitCode = InModuleScope OctoTests -Parameters @{ Folder = $folder; ResultFile = $resultFile; Drive = $TestDrive } {
+            param($Folder, $ResultFile, $Drive)
+            Invoke-OctoPesterTest -directory $Folder -resultFile $ResultFile -logFile (Join-Path $Drive 'parallel.log')
+        }
+
+        $exitCode | Should -Be 1
+        $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
+        $result.success | Should -BeFalse
+        @($result.failedTests).Count | Should -Be 2
+        ($result.failedTests | Where-Object name -EQ 'Died.Tests.ps1 (file)').message | Should -Be 'no result from the test process (job state Failed): gone'
+        ($result.failedTests | Where-Object name -EQ 'Red.one').message | Should -Be 'Expected 1, but got 2.'
+    }
 }
