@@ -69,6 +69,32 @@ Describe 'Invoke-BuildEnvironment builds only what changed (AB#8814)' {
         $records[-1].success | Should -BeTrue
     }
 
+    It 'reads the git state of each repository once per run, decides plan and execution on it, and reads it again in the next run' {
+        # A stand-in for the git reads: the state a run sees is the version at its first read of that repository.
+        $script:sourceReads = [System.Collections.Generic.List[string]]::new()
+        $script:sourceVersion = 1
+        Mock -ModuleName OctoBuildStamp Get-OctoRepoSourceState {
+            $script:sourceReads.Add((Split-Path -Leaf $path))
+            [pscustomobject]@{ Head = 'h'; Dirty = $false; Hash = "src-$(Split-Path -Leaf $path)-v$($script:sourceVersion)"; Problem = $null }
+        }
+
+        $first = Get-Doc (Invoke-BuildEnvironment -env 'env-n' -Json)
+        $first.data.builtCount | Should -Be 5
+        @($script:sourceReads | Sort-Object) | Should -Be @($all | Sort-Object) -Because 'the plan and the execution of a repository share one read'
+        (Get-Content (Join-Path $envPath '.octo/build-stamps/octo-cli.json') -Raw | ConvertFrom-Json).sourceHash | Should -Be 'src-octo-cli-v1'
+
+        $script:sourceReads.Clear()
+        $second = Get-Doc (Invoke-BuildEnvironment -env 'env-n' -Json)
+        $second.data.skippedCount | Should -Be 5
+        $script:sourceReads.Count | Should -Be 5 -Because 'nothing is kept from the run before'
+
+        $script:sourceVersion = 2
+        $script:built.Clear()
+        $third = Get-Doc (Invoke-BuildEnvironment -env 'env-n' -Json)
+        @($script:built) | Should -Be $all -Because 'every source changed since the last run'
+        @($third.data.repositories.reason | Select-Object -Unique) | Should -Be @('sourcesChanged')
+    }
+
     It 'an uncommitted edit, an untracked file and a commit each rebuild the repository and its consumers - nothing else' {
         Invoke-BuildEnvironment -env 'env-n' -Json | Out-Null
         $sdk = Join-Path $envPath 'octo-sdk'
