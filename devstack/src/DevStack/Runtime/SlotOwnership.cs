@@ -84,6 +84,20 @@ public sealed class SlotOwnership
     /// <summary>The letter of this daemon's slot prefixes: s (shared) or d (development).</summary>
     public string PrefixLetter => Development ? SlotRules.DevelopmentPrefixLetter : SlotRules.SharedPrefixLetter;
 
+    /// <summary>
+    ///     The shared daemon's state folder: ~/.local/state/octo-devstack. Fixed on purpose - OCTO_DEVSTACK_STATE names the folder
+    ///     of whichever daemon reads it, so it cannot tell which daemon is the shared one.
+    /// </summary>
+    public static string CanonicalSharedStateDirectory() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state", "octo-devstack");
+
+    /// <summary>
+    ///     Whether a daemon is guarded as a development daemon: started as one (--dev, a Debug build), or a second daemon that is
+    ///     neither run by the service manager (octo-tools' LaunchAgent or unit) nor on the canonical shared state folder.
+    /// </summary>
+    public static bool GuardsAsDevelopment(bool development, string? serviceManager, string stateDirectory) =>
+        development || (string.IsNullOrEmpty(serviceManager) && !SameFolder(stateDirectory, CanonicalSharedStateDirectory()));
+
     /// <summary>The claims folder of the machine: ~/.local/state/octo-devstack-slots.</summary>
     public static string DefaultClaimsDirectory() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state", ClaimsFolderName);
@@ -158,25 +172,29 @@ public sealed class SlotOwnership
             }
         }
 
-        if (_sharedConfigPath != null)
+        if (_sharedConfigPath == null)
         {
-            DevStackConfig config;
-            try
-            {
-                config = ConfigStore.Parse(SharedFile.ReadAllText(_sharedConfigPath), _sharedConfigPath);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
-            {
-                throw new SlotOwnershipException(
-                    $"The shared daemon's configuration {_sharedConfigPath} cannot be read ({e.GetType().Name}: {e.Message}), so its configured slots are " +
-                    "unknown; every data drop, lane removal, slot creation and stack start of a lane slot is refused until it can be read.");
-            }
+            throw new SlotOwnershipException(
+                "The shared daemon's devstack.yaml is unknown (octo-tools did not name its config folder), so its configured slots are unknown; " +
+                "every data drop, lane removal, slot creation and stack start of a lane slot is refused until it is known.");
+        }
 
-            foreach (var (name, definition) in config.Slots)
-            {
-                var slot = SlotRules.Effective(name, definition);
-                result.Add(new ForeignSlot(name, slot.Index, slot.PortOffset, slot.Prefix, "configured in the shared daemon's devstack.yaml"));
-            }
+        DevStackConfig config;
+        try
+        {
+            config = ConfigStore.Parse(SharedFile.ReadAllText(_sharedConfigPath), _sharedConfigPath);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            throw new SlotOwnershipException(
+                $"The shared daemon's configuration {_sharedConfigPath} cannot be read ({e.GetType().Name}: {e.Message}), so its configured slots are " +
+                "unknown; every data drop, lane removal, slot creation and stack start of a lane slot is refused until it can be read.");
+        }
+
+        foreach (var (name, definition) in config.Slots)
+        {
+            var slot = SlotRules.Effective(name, definition);
+            result.Add(new ForeignSlot(name, slot.Index, slot.PortOffset, slot.Prefix, "configured in the shared daemon's devstack.yaml"));
         }
 
         return result;
@@ -192,14 +210,32 @@ public sealed class SlotOwnership
             return [];
         }
 
+        string[] files;
         try
         {
-            return Directory.GetFiles(ClaimsDirectory, "*.json").Select(ReadClaim).ToList();
+            files = Directory.GetFiles(ClaimsDirectory, "*.json");
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new SlotOwnershipException($"The slot claims in {ClaimsDirectory} cannot be read ({e.GetType().Name}: {e.Message}); refused until they can.");
         }
+
+        var claims = new List<SlotPrefixClaim>();
+        foreach (var file in files)
+        {
+            try
+            {
+                claims.Add(ReadClaim(file));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+            {
+                throw new SlotOwnershipException(
+                    $"The slot claim {file} cannot be read ({e.GetType().Name}: {e.Message}); slots are neither created nor dropped until it can. " +
+                    "If no daemon uses that prefix any more, delete the file.");
+            }
+        }
+
+        return claims;
     }
 
     /// <summary>The claim of <paramref name="prefix"/>, or null. Throws when it cannot be read.</summary>
@@ -239,15 +275,22 @@ public sealed class SlotOwnership
                 StateDirectory = StateDirectory, Name = slot.Name, Index = slot.Index, PortOffset = slot.PortOffset, Prefix = slot.Prefix,
                 ClaimedAt = DateTimeOffset.Now
             };
+            // Written aside and moved into place without overwrite: a reader never sees a half-written claim, a failed write leaves
+            // none, and of two daemons claiming at once exactly one move succeeds.
+            var temp = $"{file}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try
             {
-                using var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                JsonSerializer.Serialize(stream, claim, ClaimJson);
+                File.WriteAllText(temp, JsonSerializer.Serialize(claim, ClaimJson));
+                File.Move(temp, file, overwrite: false);
                 return;
             }
             catch (IOException) when (File.Exists(file))
             {
                 // Taken already: fine when it is ours.
+            }
+            finally
+            {
+                File.Delete(temp);
             }
 
             var existing = ClaimOf(slot.Prefix);
@@ -292,7 +335,14 @@ public sealed class SlotOwnership
 
         foreach (var slot in own.Where(s => !s.IsDefault && !string.IsNullOrWhiteSpace(s.Prefix)))
         {
-            if (Overlap(slot, shared) is { } foreign)
+            if (Development && !slot.Prefix.StartsWith(SlotRules.DevelopmentPrefixLetter, StringComparison.OrdinalIgnoreCase))
+            {
+                // A slot from before the guard (s-prefix): never claimed, so it can neither be dropped nor started.
+                problems.Add($"Slot '{slot.Name}' (prefix {slot.Prefix}) is not claimed: a development daemon claims only d-prefixes.");
+                continue;
+            }
+
+            if (Overlap(slot, shared, byName: true) is { } foreign)
             {
                 problems.Add($"Slot '{slot.Name}' (prefix {slot.Prefix}) is not claimed: the shared daemon lists {foreign.Describe()}.");
                 continue;
@@ -345,11 +395,10 @@ public sealed class SlotOwnership
             return;
         }
 
-        if (Overlap(slot, SharedSlots()) is { } foreign)
+        if (Overlap(slot, SharedSlots(), byName: true) is { } foreign)
         {
             throw new SlotOwnershipException(
-                $"{step} refused: the shared daemon lists {foreign.Describe()}, which has the same " +
-                $"{(foreign.Prefix == slot.Prefix ? "prefix" : foreign.Index == slot.Index ? "index" : "port offset")} as slot '{slot.Name}' " +
+                $"{step} refused: the shared daemon lists {foreign.Describe()}, which has the same {Same(slot, foreign)} as slot '{slot.Name}' " +
                 $"(index {slot.Index}, prefix {slot.Prefix}) of this development daemon; its data may be the shared daemon's. Nothing was dropped.");
         }
 
@@ -391,7 +440,7 @@ public sealed class SlotOwnership
             return;
         }
 
-        if (Development && Overlap(slot, SharedSlots()) is { } foreign)
+        if (Development && Overlap(slot, SharedSlots(), byName: true) is { } foreign)
         {
             throw new SlotOwnershipException(
                 $"Slot '{slot.Name}' (index {slot.Index}, prefix {slot.Prefix}) of this development daemon is not started: the shared daemon lists " +
@@ -401,10 +450,21 @@ public sealed class SlotOwnership
         Claim(slot);
     }
 
-    private static ForeignSlot? Overlap(SlotInfo slot, IReadOnlyList<ForeignSlot> shared) =>
-        shared.FirstOrDefault(f => f.Index != 0 &&
-                                   ((f.Prefix.Length > 0 && string.Equals(f.Prefix, slot.Prefix, StringComparison.OrdinalIgnoreCase)) ||
-                                    (f.Index > 0 && f.Index == slot.Index) || (f.PortOffset > 0 && f.PortOffset == slot.PortOffset)));
+    /// <summary>
+    ///     The shared slot that shares <paramref name="slot"/>'s prefix, index or port offset - or, with <paramref name="byName"/>,
+    ///     its name (the octo-cli installation local-&lt;name&gt; and its contexts are machine-wide).
+    /// </summary>
+    private static ForeignSlot? Overlap(SlotInfo slot, IReadOnlyList<ForeignSlot> shared, bool byName = false) =>
+        shared.FirstOrDefault(f => (byName && f.Name == slot.Name) ||
+                                   (f.Index != 0 &&
+                                    ((f.Prefix.Length > 0 && string.Equals(f.Prefix, slot.Prefix, StringComparison.OrdinalIgnoreCase)) ||
+                                     (f.Index > 0 && f.Index == slot.Index) || (f.PortOffset > 0 && f.PortOffset == slot.PortOffset))));
+
+    private static string Same(SlotInfo slot, ForeignSlot foreign) =>
+        string.Equals(foreign.Prefix, slot.Prefix, StringComparison.OrdinalIgnoreCase) ? "prefix"
+        : foreign.Index == slot.Index ? "index"
+        : foreign.PortOffset == slot.PortOffset ? "port offset"
+        : "name";
 
     private string ClaimFile(string prefix) => Path.Combine(ClaimsDirectory, prefix.ToLowerInvariant() + ".json");
 

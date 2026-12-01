@@ -16,7 +16,7 @@ public sealed partial class EnvironmentTests
         var shared = Path.Combine(_checkout.Root, "shared-state");
         Directory.CreateDirectory(shared);
         SlotOwnershipTests.WriteSharedState(shared, sharedSlots);
-        return new SlotOwnership(_checkout.StateDirectory, true, Path.Combine(_checkout.Root, "claims"), shared);
+        return new SlotOwnership(_checkout.StateDirectory, true, Path.Combine(_checkout.Root, "claims"), shared, SlotOwnershipTests.WriteSharedConfig(_checkout.Root));
     }
 
     [Fact]

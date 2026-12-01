@@ -51,7 +51,16 @@ public sealed class SlotOwnershipTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "state.json"), JsonSerializer.Serialize(state));
     }
 
-    private SlotOwnership Development(string? sharedConfig = null) => new(_checkout.StateDirectory, true, Claims, SharedState, sharedConfig);
+    /// <summary>The shared daemon's devstack.yaml (no configured slots unless <paramref name="slotsYaml"/>).</summary>
+    internal static string WriteSharedConfig(string root, string slotsYaml = "slots: {}\n")
+    {
+        var path = Path.Combine(root, "shared-devstack.yaml");
+        File.WriteAllText(path, slotsYaml);
+        return path;
+    }
+
+    private SlotOwnership Development(string? sharedConfig = null) =>
+        new(_checkout.StateDirectory, true, Claims, SharedState, sharedConfig ?? WriteSharedConfig(_checkout.Root));
 
     private (StackSupervisor Supervisor, SlotDataCleanup Cleanup, StateStore State) Create(SlotOwnership ownership, string extra = "")
     {
@@ -75,8 +84,7 @@ public sealed class SlotOwnershipTests : IDisposable
     {
         WriteSharedState(SharedState, new Dictionary<string, int> { ["lane-a"] = 1, ["lane-b"] = 2 },
             new Dictionary<int, RetiredSlot> { [3] = new() { Name = "old", Prefix = "s3", PortOffset = 300 } });
-        var sharedConfig = Path.Combine(_checkout.Root, "shared-devstack.yaml");
-        File.WriteAllText(sharedConfig, "slots:\n  second: { index: 5 }\n");
+        var sharedConfig = WriteSharedConfig(_checkout.Root, "slots:\n  second: { index: 5 }\n");
         var ownership = Development(sharedConfig);
         var (supervisor, _, _) = Create(ownership);
 
@@ -238,5 +246,95 @@ public sealed class SlotOwnershipTests : IDisposable
         (await start.Should().ThrowAsync<SlotOwnershipException>()).Which.Message.Should().Contain("shared-lane").And.Contain("not started");
         supervisor.Slot("second").Active.Should().BeFalse();
         File.Exists(Path.Combine(Claims, "s2.json")).Should().BeFalse("a refused start claims nothing");
+    }
+
+    [Fact]
+    public async Task Dev_drop_of_a_slot_whose_name_the_shared_daemon_lists_is_refused()
+    {
+        // Different prefix and index, same name: the octo-cli installation local-<name> and its contexts are machine-wide.
+        WriteSharedState(SharedState, new Dictionary<string, int> { ["foo"] = 1 });
+        var ownership = Development();
+        var (_, cleanup, state) = Create(ownership);
+        var own = new SlotInfo("foo", 5, 500, "d5");
+        ownership.Claim(own);
+        state.RetireSlot("foo", 5, new RetiredSlot { Name = "foo", Prefix = "d5", PortOffset = 500, RetiredAt = DateTimeOffset.Now });
+        SeedData("d5");
+        _data.OctoCli.Installations.Add("local-foo");
+
+        var drop = () => cleanup.DropRetiredAsync("agent", 5, null, Ct);
+
+        (await drop.Should().ThrowAsync<SlotOwnershipException>()).Which.Message.Should().Contain("same name");
+        _data.Mongo.Dropped.Should().BeEmpty();
+        _data.OctoCli.Removed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Dev_daemon_without_the_shared_devstack_yaml_refuses_slot_creation()
+    {
+        WriteSharedState(SharedState);
+        var missing = Path.Combine(_checkout.Root, "no-such-devstack.yaml");
+        var (withMissingFile, _, _) = Create(new SlotOwnership(_checkout.StateDirectory, true, Claims, SharedState, missing));
+        var unknown = new SlotOwnership(_checkout.StateDirectory, true, Claims, SharedState);
+
+        var create = () => withMissingFile.Registry.Resolve("new-lane", create: true);
+
+        create.Should().Throw<SlotOwnershipException>().WithMessage("*no-such-devstack.yaml*cannot be read*");
+        unknown.Invoking(o => o.SharedSlots()).Should().Throw<SlotOwnershipException>().WithMessage("*devstack.yaml is unknown*");
+    }
+
+    [Fact]
+    public void A_corrupt_claim_is_named_and_refuses_slot_creation()
+    {
+        var ownership = new SlotOwnership(_checkout.StateDirectory, false, Claims);
+        var (supervisor, _, _) = Create(ownership);
+        Directory.CreateDirectory(Claims);
+        var corrupt = Path.Combine(Claims, "s7.json");
+        File.WriteAllText(corrupt, "");
+
+        var create = () => supervisor.Registry.Resolve("lane-one", create: true);
+
+        create.Should().Throw<SlotOwnershipException>().WithMessage($"*{corrupt}*delete the file*");
+        Directory.GetFiles(Claims).Should().Equal([corrupt], "no claim was added, no temporary file is left");
+    }
+
+    [Fact]
+    public void A_claim_is_taken_only_once_and_leaves_no_temporary_file()
+    {
+        var mine = new SlotOwnership(_checkout.StateDirectory, false, Claims);
+        var theirs = new SlotOwnership(Path.Combine(_checkout.Root, "another-daemon-state"), true, Claims, SharedState, WriteSharedConfig(_checkout.Root));
+        var slot = new SlotInfo("lane-one", 3, 300, "s3");
+
+        mine.Claim(slot);
+        mine.Claim(slot);
+        var second = () => theirs.Claim(slot with { Name = "theirs" });
+
+        second.Should().Throw<SlotOwnershipException>().WithMessage($"*{mine.StateDirectory}*");
+        Directory.GetFiles(Claims).Should().Equal([Path.Combine(Claims, "s3.json")], "no temporary file stays");
+        mine.ClaimOf("s3")!.Name.Should().Be("lane-one");
+    }
+
+    [Fact]
+    public void A_second_daemon_outside_the_service_manager_and_the_shared_state_folder_is_guarded_as_a_development_daemon()
+    {
+        var canonical = SlotOwnership.CanonicalSharedStateDirectory();
+        canonical.Should().EndWith(Path.Combine(".local", "state", "octo-devstack"), "fixed, never taken from OCTO_DEVSTACK_STATE");
+
+        SlotOwnership.GuardsAsDevelopment(false, null, canonical).Should().BeFalse("the shared daemon started by hand on its folder");
+        SlotOwnership.GuardsAsDevelopment(false, "launchd", Path.Combine(_checkout.Root, "custom")).Should().BeFalse("the shared daemon of the service manager");
+        SlotOwnership.GuardsAsDevelopment(false, null, Path.Combine(_checkout.Root, "second")).Should().BeTrue("a second daemon with a state folder of its own");
+        SlotOwnership.GuardsAsDevelopment(true, "launchd", canonical).Should().BeTrue("--dev always");
+    }
+
+    [Fact]
+    public void Dev_backfill_claims_only_its_d_prefixes()
+    {
+        WriteSharedState(SharedState);
+        var ownership = Development();
+
+        var problems = ownership.Backfill([new SlotInfo("legacy", 2, 200, "s2"), new SlotInfo("current", 4, 400, "d4")]);
+
+        problems.Should().ContainSingle().Which.Should().Contain("legacy").And.Contain("only d-prefixes");
+        ownership.ClaimOf("s2").Should().BeNull("a slot from before the guard stays unclaimed: never dropped, never started");
+        ownership.ClaimOf("d4")!.StateDirectory.Should().Be(ownership.StateDirectory);
     }
 }

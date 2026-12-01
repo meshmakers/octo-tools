@@ -1486,8 +1486,14 @@ stack of the shared daemon holds and drop that lane stack's data on `lane_remove
 - **Fail closed.** When the shared daemon's `state.json` (or `devstack.yaml`) is missing, corrupt or unreadable, a
   development daemon refuses every data drop, slot creation and lane stack start; it only reads that file, never moves
   or repairs it. An unreadable claims folder refuses the same on every daemon.
+- **Who counts as a development daemon.** One started with `--dev` (or a Debug build), and any second daemon that is
+  neither run by the service manager (octo-tools' LaunchAgent or unit) nor on the shared state folder
+  `~/.local/state/octo-devstack` (e.g. a Release build started by hand with `OCTO_DEVSTACK_STATE` set to another folder):
+  it says so at its start and keeps these rules. The shared state folder is that fixed path - `OCTO_DEVSTACK_STATE` names
+  the folder of whichever daemon reads it. A development daemon claims only its own `d` prefixes; a slot from before
+  these rules (an `s` prefix in its state) stays unclaimed, so it is neither dropped nor started.
 - **No silent sharing.** A development daemon refuses to start on the shared daemon's state folder (e.g. `--dev` with
-  `OCTO_DEVSTACK_STATE` set to it). On the shared daemon's `rootPath` it starts with a warning (console, daemon log,
+  `--state ~/.local/state/octo-devstack`). On the shared daemon's `rootPath` it starts with a warning (console, daemon log,
   `GET /health` `sharesRootPath`): its lanes are folders the shared daemon lists too. Use a rootPath of its own for
   anything beyond read-only checks.
 

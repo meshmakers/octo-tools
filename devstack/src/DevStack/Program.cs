@@ -93,9 +93,9 @@ if (development)
 }
 
 // A development daemon never runs on the shared daemon's state folder: it would take over its slots, leases and jobs.
-if (development && SlotOwnership.IsSharedStateFolder(stateOverride ?? DevStackPaths.DefaultStateDirectory(), DevStackPaths.DefaultStateDirectory()))
+if (development && SlotOwnership.IsSharedStateFolder(stateOverride ?? DevStackPaths.DefaultStateDirectory(), SlotOwnership.CanonicalSharedStateDirectory()))
 {
-    Console.Error.WriteLine(SlotOwnership.SharedStateProblem(DevStackPaths.DefaultStateDirectory()));
+    Console.Error.WriteLine(SlotOwnership.SharedStateProblem(SlotOwnership.CanonicalSharedStateDirectory()));
     return 1;
 }
 
@@ -192,12 +192,13 @@ catch (InvalidOperationException e)
 
 // Which slot prefixes are this daemon's (claims of the machine; a development daemon also keeps away from the shared daemon's
 // slots, read from its state and devstack.yaml, and refuses destructive steps when it cannot read them).
-var sharedConfigPath = development ? ConfigStore.PathIn(workspace) : null;
+var guardedAsDevelopment = SlotOwnership.GuardsAsDevelopment(development, serviceManager, paths.StateDirectory);
+var sharedConfigPath = guardedAsDevelopment ? ConfigStore.PathIn(workspace) : null;
 SlotOwnership ownership;
 try
 {
-    ownership = new SlotOwnership(paths.StateDirectory, development, SlotOwnership.DefaultClaimsDirectory(),
-        development ? DevStackPaths.DefaultStateDirectory() : null, sharedConfigPath != null && File.Exists(sharedConfigPath) ? sharedConfigPath : null);
+    ownership = new SlotOwnership(paths.StateDirectory, guardedAsDevelopment, SlotOwnership.DefaultClaimsDirectory(),
+        guardedAsDevelopment ? SlotOwnership.CanonicalSharedStateDirectory() : null, sharedConfigPath);
 }
 catch (SlotOwnershipException e)
 {
@@ -206,12 +207,18 @@ catch (SlotOwnershipException e)
 }
 
 string? sharedRootPathWarning = null;
-if (development && sharedConfigPath != null && File.Exists(sharedConfigPath))
+if (guardedAsDevelopment && !development)
+{
+    Console.WriteLine($"This daemon is neither run by the service manager nor on the shared state folder {SlotOwnership.CanonicalSharedStateDirectory()}: " +
+                      "it keeps the rules of a development daemon for slots and data (d-prefixes, the shared daemon's slots off-limits).");
+}
+
+if (guardedAsDevelopment && sharedConfigPath != null && File.Exists(sharedConfigPath))
 {
     try
     {
         var sharedRoot = ServicePlanner.RootPath(new ConfigStore(sharedConfigPath) { WorkspaceInfo = workspace }.Load());
-        sharedRootPathWarning = SlotOwnership.SharedRootPathWarning(development, ServicePlanner.RootPath(config), sharedRoot);
+        sharedRootPathWarning = SlotOwnership.SharedRootPathWarning(guardedAsDevelopment, ServicePlanner.RootPath(config), sharedRoot);
     }
     catch (InvalidOperationException e)
     {
