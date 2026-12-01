@@ -132,7 +132,8 @@ public sealed partial class SlotOperations
         }
 
         var identity = $"https://localhost:{SlotDeriver.Port(target.Shifted, "identityServices", "https")}";
-        var script = LoginScript(clientId, target.Slot.Name, secretFile, adminFile, identity, systemTenant, installation, contexts, needsClient, renew);
+        var script = LoginScript(clientId, target.Slot.Name, secretFile, adminFile, identity, systemTenant, installation, contexts, needsClient, renew,
+            includePrelude: IncludePrelude(SlotArtifacts.RenderInstallation(target.Shifted, target.Slot)));
         // OCTO_TOOLS_CONFIG: the script registers the system context again after the admin's device login (as RegisterOctoCliAsync does).
         var result = await pwsh.RunAsync(ServicePlanner.OctoToolsPath(config), BuildPlanner.RootPrelude(ServicePlanner.RootPath(config)) + script,
             new PwshRunOptions { Timeout = TimeSpan.FromMinutes(5), Environment = new Dictionary<string, string?> { ["OCTO_TOOLS_CONFIG"] = OctoToolsConfigFile } },
@@ -264,12 +265,17 @@ public sealed partial class SlotOperations
     ///     </para>
     /// </summary>
     /// <param name="octoCli">The octo-cli command: executable and leading arguments (tests run a fake through pwsh); default octo-cli.</param>
+    /// <param name="includePrelude">
+    ///     <see cref="SlotOperations.IncludePrelude" /> of the installation entry: the system context registered anew keeps its
+    ///     reporting, AI and MCP addresses. Null: no Include* switches.
+    /// </param>
     internal static string LoginScript(string clientId, string slot, string secretFile, string adminFile, string identity, string systemTenant,
-        string installation, IReadOnlyList<string> contexts, bool createClient, bool renew, IReadOnlyList<string>? octoCli = null)
+        string installation, IReadOnlyList<string> contexts, bool createClient, bool renew, IReadOnlyList<string>? octoCli = null,
+        string? includePrelude = null)
     {
         var q = (Func<string, string>)PwshRunner.Quote;
         var cli = octoCli is { Count: > 0 } ? octoCli : ["octo-cli"];
-        return $$"""
+        return (includePrelude ?? "$__include = @{}\n") + $$"""
                  $r = [ordered]@{ created = $false; step = 'start'; error = $null; adminLoginKept = $null; contexts = @() }
                  $cliExe = {{q(cli[0])}}
                  $cliPre = @({{string.Join(", ", cli.Skip(1).Select(q))}})
@@ -339,7 +345,7 @@ public sealed partial class SlotOperations
                          finally {
                              # The device login was only the means to create the client: the system context is registered anew, without a login.
                              try {
-                                 $again = Register-OctoCliContext -Installation {{q(installation)}} -TenantId {{q(systemTenant)}} -NoSwitch -NoLogin -Json | Out-String | ConvertFrom-Json
+                                 $again = Register-OctoCliContext -Installation {{q(installation)}} -TenantId {{q(systemTenant)}} -NoSwitch @__include -NoLogin -Json | Out-String | ConvertFrom-Json
                                  if (-not $again.data.success) { $r.adminLoginKept = "Register-OctoCliContext failed (exit $($again.data.exitCode))" }
                              }
                              catch { $r.adminLoginKept = $_.Exception.Message }

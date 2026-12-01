@@ -502,12 +502,37 @@ public sealed class SlotTests : IDisposable
         installation["services"]!["assets"]!.GetValue<string>().Should().Be("https://localhost:5101/");
         installation["services"]!["ai"]!.GetValue<string>().Should().Be("https://localhost:5119/");
         installation["services"]!["mcp"]!.GetValue<string>().Should().Be("https://localhost:5117/", "the contexts get mcpServicesUri too");
-        SlotOperations.IncludeSwitches(installation).Should().Be(" -IncludeReporting -IncludeAi -IncludeMcp");
+        SlotOperations.IncludeSwitches(installation).Should().Equal("IncludeReporting", "IncludeAi", "IncludeMcp");
+        // Only the switches the checkout's Register-OctoCliContext knows are passed (an older octo-tools has no -IncludeMcp).
+        SlotOperations.IncludePrelude(installation).Should().Contain("@('IncludeReporting','IncludeAi','IncludeMcp')")
+            .And.Contain("(Get-Command Register-OctoCliContext).Parameters.ContainsKey($__name)");
         SlotOperations.IncludeSwitches(new System.Text.Json.Nodes.JsonObject { ["services"] = new System.Text.Json.Nodes.JsonObject { ["assets"] = "x" } })
             .Should().BeEmpty("a service the installation lacks is never asked for: Register-OctoCliContext would throw");
 
         SlotArtifacts.ApplyCommand(second, "/state/slots/second/identity-overlay.yaml").Should()
             .Contain("octo-cli --context local-second_octosystem @args").And.Contain("Invoke-IdentityOverlay -OverlayFile '/state/slots/second/identity-overlay.yaml'");
+    }
+
+    [Fact]
+    public async Task The_include_prelude_passes_only_the_switches_the_cmdlet_knows()
+    {
+        // An older Register-OctoCliContext without -IncludeMcp: the splat must not fail it. The stub is an advanced function
+        // like the real cmdlet, so its Parameters also hold the common parameters.
+        var entry = new System.Text.Json.Nodes.JsonObject
+            { ["services"] = new System.Text.Json.Nodes.JsonObject { ["reporting"] = "r", ["ai"] = "a", ["mcp"] = "m" } };
+        var script = "function Register-OctoCliContext { [CmdletBinding()] param([string]$Installation, [switch]$IncludeReporting, [switch]$IncludeAi) " +
+                     "\"reporting=$IncludeReporting ai=$IncludeAi\" }\n" +
+                     SlotOperations.IncludePrelude(entry) + "Register-OctoCliContext -Installation 'x' @__include";
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(TestProcess.Pwsh)
+        {
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", script }, RedirectStandardOutput = true, RedirectStandardError = true
+        })!;
+        var output = await process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        var error = await process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+
+        process.ExitCode.Should().Be(0, error);
+        output.Trim().Should().Be("reporting=True ai=True", "the switches the cmdlet knows are passed, -IncludeMcp is left out");
     }
 
     [Fact]

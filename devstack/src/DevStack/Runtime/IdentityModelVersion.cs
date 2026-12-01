@@ -52,8 +52,9 @@ public static partial class IdentityModelVersion
         }
 
         var way = lane != null
-            ? $"add the repository to the lane at origin/main: lane_add_repo(owner, lane=\"{lane}\", repo=\"octo-identity-services\", role=\"consumer\"), " +
-              $"lane_build(owner, lane=\"{lane}\"), then service_restart(owner, lane=\"{lane}\", services=[\"identityServices\"]) and " +
+            ? $"stop it (service_stop(owner, lane=\"{lane}\", services=[\"identityServices\"]); lane_add_repo refuses a repo whose service runs), " +
+              $"add the repository to the lane at origin/main: lane_add_repo(owner, lane=\"{lane}\", repo=\"octo-identity-services\", role=\"consumer\"), " +
+              $"lane_build(owner, lane=\"{lane}\"), then service_start(owner, lane=\"{lane}\", services=[\"identityServices\"]) and " +
               $"stack_setup(owner, lane=\"{lane}\", steps=[\"login\"])"
             : "update that checkout to origin/main and build it, restart identityServices and run stack_setup(owner, slot, steps=[\"login\"]) again";
         return $"The identity service runs from {repoPath} with System.Identity {version}; the login step creates its client with " +
