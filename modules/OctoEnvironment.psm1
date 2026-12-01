@@ -2584,6 +2584,8 @@ function Add-OctoEnvironmentRepo {
     $branchName = @($manifest['repos'] | Where-Object { $_['role'] -eq 'feature' -and $_['branch'] } | ForEach-Object { $_['branch'] } | Select-Object -First 1)
     $branchName = if ($branchName) { [string]$branchName[0] } else { Get-OctoEnvironmentDefaultBranchName -env $env -workItem $manifest['workItem'] }
     if ($promote) {
+        # Promotion and -addAffected in one call would drop the affected repositories (this branch ends the call): promote first.
+        if ($addAffected) { & $fail "$name is a consumer of $env: promote it first (call without -addAffected), then call again with -addAffected to add the repositories between it and the feature repositories."; return }
         if (-not $PSCmdlet.ShouldProcess($environmentPath, "Promote consumer $name to a feature worktree on branch $branchName")) {
             if ($Json) { Write-OctoJson -Command 'Add-OctoEnvironmentRepo' -Data ([ordered]@{ success = $true; exitCode = 0; dryRun = $true; environment = $env; added = @(); promoted = @("feature $name") }) }
             return

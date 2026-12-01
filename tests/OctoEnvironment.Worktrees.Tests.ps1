@@ -108,6 +108,18 @@ Describe 'Add-OctoEnvironmentRepo' {
         ($manifest.repos | Where-Object name -eq 'octo-identity-services').role | Should -Be 'consumer'
     }
 
+    It 'AB#10122: promotion together with -addAffected is refused (it would drop the affected repositories); promote first, then add them' {
+        Add-OctoEnvironmentRepo -env 'env-c' -repo asset-repo-services -role consumer -Json | Out-Null
+        $doc = Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo asset-repo-services -addAffected -Json)
+        $doc.data.success | Should -BeFalse
+        $doc.data.error | Should -Match 'promote it first'
+        (Invoke-TestGit (Join-Path $envPath 'octo-asset-repo-services') rev-parse --abbrev-ref HEAD) | Should -Be 'HEAD'
+        (Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo asset-repo-services -Json)).data.promoted[0].branch | Should -Be 'feature/c'
+        $again = Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo asset-repo-services -addAffected -Json)
+        $again.data.success | Should -BeTrue
+        @($again.data.added.name) | Should -Contain 'octo-sdk'
+    }
+
     It 'AB#10122: -role consumer never demotes a feature repository; -WhatIf promotes nothing' {
         Add-OctoEnvironmentRepo -env 'env-c' -repo octo-sdk -role feature -Json | Out-Null
         (Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-sdk -role consumer -Json)).data.note | Should -Match 'already in'
