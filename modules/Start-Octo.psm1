@@ -312,6 +312,11 @@ Use this function to selectively start OctoMesh services based on your requireme
     # StreamDataNotEnabledException. Local dev defaults to enabled.
     $env:OCTO_STREAMDATA__ENABLED = "true"
 
+    # AB#10253: identity offers its password methods (System.Identity/Client.CreateClient-1, User.Create-1, ...) only
+    # with Methods:Identity:EnablePasswordMethods=true (default false); octo-cli creates its client with them. All
+    # clusters set it to true, so local stacks do too (a value you set yourself before Start-Octo wins).
+    if ([string]::IsNullOrEmpty($env:OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS)) { $env:OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS = "true" }
+
     # At-rest secret encryption — shared dev key across services so cross-replica
     # round-trips work (M1 operational unification, see octo-ai-services
     # docs/concepts/implementation-m1.md §3.5). The same byte value feeds both

@@ -129,6 +129,24 @@ public sealed class SlotDeriverTests
     }
 
     [Fact]
+    public void The_default_slot_offers_the_identity_password_methods_from_the_environment_block_and_a_user_value_wins()
+    {
+        // AB#10253: the shared stack (default slot) derives nothing; its identity gets the value from the default
+        // yaml's environment block (same value as Start-Octo), so octo-cli can create its client there too.
+        var config = DefaultConfig();
+        var main = SlotDeriver.Apply(config, SlotInfo.Default, SlotDir);
+
+        var plan = ServicePlanner.Plan(main.Config, Context(main.Config), "identityServices", null,
+            ServicePlanner.StackEnv(main.Config, ["identityServices"], new Dictionary<string, string?>(), main.Env, new Dictionary<string, string?>()));
+        plan.Env.Should().Contain("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS", "true");
+
+        var own = ServicePlanner.StackEnv(main.Config, ["identityServices"], new Dictionary<string, string?>(), main.Env,
+            new Dictionary<string, string?> { ["OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS"] = "false" });
+        ServicePlanner.Plan(main.Config, Context(main.Config), "identityServices", null, own)
+            .Env.Should().Contain("OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS", "false");
+    }
+
+    [Fact]
     public void Explicit_settings_and_env_beat_derived_values()
     {
         var config = DefaultConfig();
