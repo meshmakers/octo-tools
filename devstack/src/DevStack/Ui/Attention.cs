@@ -89,10 +89,12 @@ public static class Attention
             });
         }
 
-        // A lane stack a base lane build stopped, until its services run again (the newest such build per lane stack).
+        // A lane stack a base lane build stopped and did not start again, until its services run again (the newest such build per
+        // lane stack). A build that still runs is not done with the stack yet; one that restarted it has nothing to report, even
+        // when the lane's own session stops its stack later.
         var rows = Rows(o);
-        var stoppedStacks = o.Builds.Where(b => b.StoppedLaneStacks != null)
-            .SelectMany(b => b.StoppedLaneStacks!.Where(l => l.StoppedAt != null).Select(l => (Build: b, Stack: l)))
+        var stoppedStacks = o.Builds.Where(b => b.StoppedLaneStacks != null && BuildStatus.IsFinal(b.State))
+            .SelectMany(b => b.StoppedLaneStacks!.Where(l => l.StoppedAt != null && l.Restarted != true).Select(l => (Build: b, Stack: l)))
             .GroupBy(x => x.Stack.Slot).Select(g => g.OrderByDescending(x => x.Stack.StoppedAt).First());
         foreach (var (b, stack) in stoppedStacks)
         {

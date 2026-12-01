@@ -299,6 +299,13 @@ public sealed class ApiParityTests : IDisposable
         Attention.Of(Overview(builds: [build], slots: [Second(new SlotServiceRow("asset", "healthy", 9, [], null), new SlotServiceRow("identity", "starting", 10, [], null))]))
             .Should().NotContain(i => i.Kind == "lane", "it clears once the services run again");
         Attention.Of(Overview(builds: [build])).Should().NotContain(i => i.Kind == "lane", "a lane that is gone needs no restart");
+
+        // Stopped later by the lane's own session: a build that started the stack again has nothing to report.
+        var stoppedByItsSession = Second(new SlotServiceRow("asset", "healthy", 9, [], null));
+        Attention.Of(Overview(builds: [build with { StoppedLaneStacks = [stack with { Restarted = true }] }], slots: [stoppedByItsSession]))
+            .Should().NotContain(i => i.Kind == "lane", "the build started the stack again");
+        Attention.Of(Overview(builds: [build with { State = "running" }], slots: [stoppedByItsSession]))
+            .Should().NotContain(i => i.Kind == "lane", "a running build is not done with the stack yet");
     }
 
     private static Overview Overview(IReadOnlyList<BuildStatus>? builds = null, IReadOnlyList<ServiceStatus>? services = null,
