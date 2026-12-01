@@ -282,6 +282,39 @@ public sealed class ApiParityTests : IDisposable
             Outcome = new BuildOutcome(failedRepo, failedRepo == null ? null : "build", failedRepo == null ? "built" : $"build failed in {failedRepo}", null)
         };
 
+    [Fact]
+    public void A_lane_stack_a_base_build_stopped_needs_attention_until_its_services_run_again()
+    {
+        var stack = new BuildLaneStack("second", "second", ["asset", "identity"], "alice", "meshmakers-07",
+            "stack_start(owner=\"alice\", slot=\"second\", services=[\"asset\", \"identity\"])") { StoppedAt = DateTimeOffset.Now, Restarted = false };
+        var build = Build("b20", "all", "/root/branches/main", "failed", "build failed") with { StoppedLaneStacks = [stack] };
+        SlotSummary Second(params SlotServiceRow[] rows) => new("second", 1, 100, "s1", "configured", rows.Length > 0, null, null, null, null, 0, rows.Length, rows, null, null);
+
+        var item = Attention.Of(Overview(builds: [build], slots: [Second(new SlotServiceRow("asset", "healthy", 9, [], null))]))
+            .Should().ContainSingle(i => i.Kind == "lane").Subject;
+        item.Text.Should().StartWith("Lane stack second: identity was stopped by base build b20 at");
+        item.Hint.Should().Contain(stack.RestartCommand).And.Contain("meshmakers-07");
+        item.BuildId.Should().Be("b20");
+
+        Attention.Of(Overview(builds: [build], slots: [Second(new SlotServiceRow("asset", "healthy", 9, [], null), new SlotServiceRow("identity", "starting", 10, [], null))]))
+            .Should().NotContain(i => i.Kind == "lane", "it clears once the services run again");
+        Attention.Of(Overview(builds: [build])).Should().NotContain(i => i.Kind == "lane", "a lane that is gone needs no restart");
+
+        // Stopped later by the lane's own session: a build that started the stack again has nothing to report.
+        var stoppedByItsSession = Second(new SlotServiceRow("asset", "healthy", 9, [], null));
+        Attention.Of(Overview(builds: [build with { StoppedLaneStacks = [stack with { Restarted = true }] }], slots: [stoppedByItsSession]))
+            .Should().NotContain(i => i.Kind == "lane", "the build started the stack again");
+        Attention.Of(Overview(builds: [build with { State = "running" }], slots: [stoppedByItsSession]))
+            .Should().NotContain(i => i.Kind == "lane", "a running build is not done with the stack yet");
+
+        // An older base build that left the stack stopped is overtaken by a newer one that stopped and restarted it.
+        var newer = build with { Id = "b21", StoppedLaneStacks = [stack with { StoppedAt = stack.StoppedAt!.Value.AddHours(1), Restarted = true }] };
+        Attention.Of(Overview(builds: [build, newer], slots: [stoppedByItsSession]))
+            .Should().NotContain(i => i.Kind == "lane", "the stack ran again after the older build stopped it");
+        Attention.Of(Overview(builds: [build, newer with { State = "running" }], slots: [stoppedByItsSession]))
+            .Should().NotContain(i => i.Kind == "lane", "the newer build that holds the stack down is still running");
+    }
+
     private static Overview Overview(IReadOnlyList<BuildStatus>? builds = null, IReadOnlyList<ServiceStatus>? services = null,
         IReadOnlyList<SlotSummary>? slots = null, ExternalSnapshot? external = null) =>
         new(new StackStatus(services is { Count: > 0 }, null, null, null, null, new LeaseSnapshot(null, []), services ?? [], [], external ?? ExternalSnapshot.Empty),

@@ -127,6 +127,12 @@ public sealed record BuildRequest
     public bool Publish { get; init; }
     public bool Confirm { get; init; }
     public bool StopExternal { get; init; }
+
+    /// <summary>
+    ///     A base lane build (range, all, profile, repo) that would stop services of lane stacks (they run from the base lane's repos
+    ///     a lane does not hold): required, so no lane stack goes down without its sessions being named first.
+    /// </summary>
+    public bool StopLaneStacks { get; init; }
     public bool OnlyStale { get; init; } = true;
 
     /// <summary>kind=range: repos built from another folder (a worktree), keyed by repo name.</summary>
@@ -179,6 +185,30 @@ public sealed record BuildConflict(
     /// <summary>The stack slot of an own service (its Service is qualified "slot/name" outside the default slot); null for external ones.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Slot { get; init; }
+
+    /// <summary>An own service: the owner and session that started it (its origin; without one the stack's starter).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? OriginOwner { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? OriginSession { get; init; }
+}
+
+/// <summary>
+///     A lane stack a base lane build stops (or stopped): the lane, its slot, the services, the lane's owner and the session to tell,
+///     and the call that starts them again. stoppedAt / restarted only once the build stopped them.
+/// </summary>
+public sealed record BuildLaneStack(string Lane, string Slot, IReadOnlyList<string> Services, string? Owner, string? Session, string RestartCommand)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? StoppedAt { get; init; }
+
+    /// <summary>true: the build started them again; false: they stay stopped (RestartCommand starts them); null: not stopped yet.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Restarted { get; init; }
+
+    /// <summary>The qualified service names ("slot/name") the stop and restart use.</summary>
+    public IEnumerable<string> Qualified() => Services.Select(s => StackSupervisor.Qualify(Slot, s));
 }
 
 /// <summary>What base_build / lane_build needs for this plan; unmet = what the given request still lacks.</summary>
@@ -186,6 +216,13 @@ public sealed record BuildGates(bool Lease, bool Publish, bool Confirm, bool Sto
 {
     /// <summary>The stack slots whose lease the owner must hold (when Lease): the default slot, plus every slot with services in the build scope.</summary>
     public IReadOnlyList<string> LeaseSlots { get; init; } = [];
+
+    /// <summary>The lane stacks this base lane build would stop (their services run from its target); stopLaneStacks=true is needed for them.</summary>
+    public IReadOnlyList<BuildLaneStack> LaneStacks { get; init; } = [];
+
+    /// <summary>The unmet gate of the lane stacks, when there is one: checked before any lease is taken.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? LaneStacksUnmet { get; init; }
 }
 
 public sealed record BuildPlanResult(
@@ -1660,8 +1697,50 @@ internal sealed class BuildPlanner(
             OwnStarter(instance.Origin, slot.StackOwner, slot.Slot.IsDefault ? null : slot.Slot.Name),
             $"service_stop {instance.Plan.Name}{(slot.Slot.IsDefault ? "" : EnvironmentBinding.OfSlot(store.Load(), slot.Slot.Name) is { } env ? $" lane={env.Name}" : $" slot={slot.Slot.Name}")}", true)
         {
-            Slot = slot.Slot.Name
+            Slot = slot.Slot.Name, OriginOwner = instance.Origin?.Owner ?? slot.StackOwner, OriginSession = instance.Origin?.Session
         };
+
+    /// <summary>
+    ///     The lane stacks a base lane build would stop: the own services in its way that run in another slot than the shared
+    ///     stack's, per slot with the lane (its manifest names the owner) and the session to tell (the lease holder's, else the one
+    ///     that started a service). Empty for a lane build and a test run (they stop only their own stacks).
+    /// </summary>
+    /// <param name="known">Slots already known as lane stacks of the job (at its enqueue): they stay lane stacks although the job holds their lease now.</param>
+    public IReadOnlyList<BuildLaneStack> LaneStacksOf(PlannedBuild planned, IReadOnlyList<BuildConflict> conflicts, IReadOnlyCollection<string>? known = null)
+    {
+        var request = planned.Request;
+        if (request.Environment != null || request.Kind is BuildKind.Env or BuildKind.Test)
+        {
+            return [];
+        }
+
+        var config = store.Load();
+        var result = new List<BuildLaneStack>();
+        foreach (var group in conflicts.Where(c => c.Kind == "own" && c.Slot is { } slot && slot != SlotInfo.DefaultName).GroupBy(c => c.Slot!).OrderBy(g => g.Key, StringComparer.Ordinal))
+        {
+            var env = EnvironmentBinding.OfSlot(config, group.Key);
+            var lane = env?.Name ?? group.Key;
+            var services = group.Select(c => StackSupervisor.Unqualify(c.Service).Name).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
+            var holder = supervisor.Leases.Get(group.Key).Snapshot().Holder;
+            if (known?.Contains(group.Key) != true && holder != null &&
+                string.Equals(holder.Owner.Trim(), request.LeaseOwnerFor(group.Key).Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                continue; // the caller's own stack (it holds its lease): stopServices decides, as before
+            }
+
+            var owner = env?.Manifest?.Owner ?? group.Select(c => c.OriginOwner).FirstOrDefault(o => o != null);
+            var session = holder?.Session ?? group.Select(c => c.OriginSession).FirstOrDefault(s => s != null);
+            var where = env != null ? $"lane=\"{lane}\"" : $"slot=\"{group.Key}\"";
+            var command = $"stack_start(owner=\"{owner ?? "<lane owner>"}\", {where}, services=[{string.Join(", ", services.Select(n => $"\"{n}\""))}])";
+            result.Add(new BuildLaneStack(lane, group.Key, services, owner, session, command));
+        }
+
+        return result;
+    }
+
+    /// <summary>"lane ab1 (assetRepoServices, identityServices; owner o, session s)" for a refusal.</summary>
+    internal static string Describe(IEnumerable<BuildLaneStack> stacks) =>
+        string.Join("; ", stacks.Select(l => $"lane {l.Lane} ({string.Join(", ", l.Services)}; owner {l.Owner ?? "unknown"}{(l.Session != null ? $", session {l.Session}" : "")})"));
 
     /// <summary>
     ///     Who started an own service, for a conflict: the session that started or overrode that service (its
@@ -1731,7 +1810,19 @@ internal sealed class BuildPlanner(
             }
         }
 
-        return new BuildGates(needsLease, needsPublish, needsConfirm, needsStop, needsStopExternal, unmet) { LeaseSlots = leaseSlots };
+        // A base lane build never stops a lane stack unasked - not even with a lease it could take because the lane's
+        // expired; the refusal names every lane stack with its owner and session before anything is stopped or taken.
+        var laneStacks = LaneStacksOf(planned, conflicts);
+        string? laneStacksUnmet = null;
+        if (laneStacks.Count > 0 && !request.StopLaneStacks)
+        {
+            laneStacksUnmet = $"stopLaneStacks=true (it would stop the lane stacks: {Describe(laneStacks)}; tell their sessions first - " +
+                              "with the flag the job records them and starts them again after a successful build)";
+            unmet.Insert(0, laneStacksUnmet);
+        }
+
+        return new BuildGates(needsLease, needsPublish, needsConfirm, needsStop, needsStopExternal, unmet)
+            { LeaseSlots = leaseSlots, LaneStacks = laneStacks, LaneStacksUnmet = laneStacksUnmet };
     }
 
     /// <summary>

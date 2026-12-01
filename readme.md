@@ -693,6 +693,28 @@ Slow although nothing changed? Look at your temp folder (`[IO.Path]::GetTempPath
 slow below a folder with tens of thousands of entries. The tests keep their fixtures in Pester's `TestDrive` for
 that reason.
 
+## Timing in tests
+
+The Pester tests and the octo-devstack tests (`devstack/tests`) run on machines under heavy load: several lanes build
+and test in parallel. A test asserts behaviour, never how long something took:
+
+- **No fixed wall-clock assertion.** No `$watch.Elapsed ... | Should -BeLessThan`, no
+  `watch.Elapsed.Should().BeLessThan(...)` as the proof that something happened "at once" or "did not wait".
+- **Assert the condition instead.** Say what a slow or waiting implementation would do differently and check that:
+  the state of a job when the call returned, which jobs a stop waited for (a pass-through mock or wrapper that records
+  the calls), how many probes ran, the value a call returned after its limit.
+- **Inject the clock** where the code under test decides by time: `TimeProvider` in the daemon
+  (`FakeTimeProvider` in its tests); a seam or parameter in PowerShell.
+- **Wait for a condition, with a generous bound.** Poll until the condition holds (a file, a port, a state, an end
+  marker); the bound is a backstop for a hang, far above the normal time (minutes, not seconds), and a test that hits
+  it names the step it reached.
+- **Keep a time gap wide where a test needs one.** A stand-in that answers "later" answers far later than the limit
+  under test (for example 5 s against a limit of 60 s), so load cannot move it across.
+- **Lower bounds are fine** (`BeGreaterThan`): load only makes things slower. A test whose subject is a time budget
+  (a performance test) carries the trait `Category=Performance` (.NET; run with `includeSlow`), or, in Pester, a bound
+  far above the measured time with a comment that says so.
+- **Check the test still catches the bug**: break the behaviour once (a mutation) and see the converted test fail.
+
 # Customizing Windows Terminal Profile
 
 1. Create Environment Variable MESHMAKERS with path to the OctoMesh repository.

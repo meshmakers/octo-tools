@@ -14,6 +14,7 @@ Every `-Json` document shares the same envelope:
 ```
 - Query/compare commands put their results in `data` (e.g. an array of repo statuses, build results, version-diff rows).
 - Pure action commands put a `{ "success": <bool>, "exitCode": <int>, ... }` summary in `data`.
+- `Invoke-BuildAll -Json`: `data` = `{ branch, configuration, success, repositories: [{repo, success, durationSeconds}], skippedRepositories: [{repo, reason, detail}], summary: {total, succeeded, failed, skipped, percentSuccessful, elapsedSeconds}, catalogs, error? }`. `success` is false when a built repository failed or the run stopped; `failed` counts only repositories that were built and failed. Every `octo-*`/`mm-*` folder of the lane that was not built is `skipped` with a `reason`: `toolRepository` (a developer tool repository such as octo-tools, never built), `notInBuildOrder` (left out of this run, e.g. by `-excludeAdditional`), `runStopped` (the run stopped before it), `notBuilt`. `total = succeeded + failed + skipped`. octo-devstack decides a kind=all job from `success` and the per-repository results, never from `summary.failed`.
 - Interactive/blocking commands (`Invoke-MongoPortForward`, `Start-Octo`)
   do **not** support `-Json` — a single-emit JSON contract is meaningless while they block on input.
 - Secret-bearing commands (`Get-RancherKubeConfig`, `Request-BreakGlassKubeConfig`) emit only safe metadata

@@ -89,6 +89,39 @@ public static class Attention
             });
         }
 
+        // A lane stack a base lane build stopped and did not start again, until its services run again. Only the newest base build
+        // that stopped the stack counts (an older stop is overtaken by it); a build that still runs is not done with the stack yet,
+        // and one that restarted it has nothing to report, even when the lane's own session stops its stack later.
+        var rows = Rows(o);
+        var stoppedStacks = o.Builds.Where(b => b.StoppedLaneStacks != null)
+            .SelectMany(b => b.StoppedLaneStacks!.Where(l => l.StoppedAt != null).Select(l => (Build: b, Stack: l)))
+            .GroupBy(x => x.Stack.Slot).Select(g => g.OrderByDescending(x => x.Stack.StoppedAt).First())
+            .Where(x => BuildStatus.IsFinal(x.Build.State) && x.Stack.Restarted != true);
+        foreach (var (b, stack) in stoppedStacks)
+        {
+            var row = rows.FirstOrDefault(r => r.Name == stack.Slot);
+            if (row == null && o.Environments.All(e => e.Slot != stack.Slot))
+            {
+                continue; // the lane is gone
+            }
+
+            var running = row?.Services.Where(s => s.State is "healthy" or "starting" or "unhealthy").Select(s => s.Name).ToHashSet() ?? [];
+            var down = stack.Services.Where(s => !running.Contains(s)).ToList();
+            if (down.Count == 0)
+            {
+                continue;
+            }
+
+            items.Add(new AttentionItem("caution", "lane",
+                $"Lane stack {stack.Lane}: {string.Join(", ", down)} {(down.Count == 1 ? "was" : "were")} stopped by base build {b.Id} at " +
+                $"{stack.StoppedAt?.ToLocalTime():HH:mm} and {(down.Count == 1 ? "does" : "do")} not run again.", "#/builds/" + Uri.EscapeDataString(b.Id))
+            {
+                Slot = stack.Slot, BuildId = b.Id,
+                Hint = $"{stack.RestartCommand} starts {(down.Count == 1 ? "it" : "them")} again{(stack.Session != null ? $" (lane session {stack.Session})" : "")}; " +
+                       "it clears once they run."
+            });
+        }
+
         // A running repo or test project far beyond what it usually takes probably hangs (job_stats limitSeconds).
         foreach (var b in o.Builds.Where(b => b.State == "running" && b.Progress != null))
         {

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using FluentAssertions;
 using Meshmakers.Octo.DevStack.Common;
 using Meshmakers.Octo.DevStack.Configuration;
@@ -28,14 +27,28 @@ public sealed class InfraStatusTests : IDisposable
                                               command: pwsh
                                           """);
         var pwsh = new FakePwsh();
-        var docker = new DockerVm(store, _ => (1, "Cannot connect to the Docker daemon"));
-        var watch = Stopwatch.StartNew();
+        // The docker calls of one look at the engine, counted on a VM of its own.
+        var oneLook = 0;
+        new DockerVm(store, _ =>
+        {
+            oneLook++;
+            return (1, "Cannot connect to the Docker daemon");
+        }).Refresh();
+        var probes = 0;
+        var docker = new DockerVm(store, _ =>
+        {
+            probes++;
+            return (1, "Cannot connect to the Docker daemon");
+        });
 
         var result = await new InfoTools(store, docker, pwsh).Infra(cancellationToken: Ct);
 
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
+        // At once means: one look at the engine, no retry, and nothing that waits on the Docker that is down; no time is
+        // asserted.
         result.Success.Should().BeFalse();
         result.Reason.Should().StartWith("Docker engine not reachable").And.Contain("Start Docker Desktop");
+        oneLook.Should().BePositive();
+        probes.Should().Be(oneLook, "the engine is looked at once, not again and again");
         pwsh.Calls.Should().BeEmpty("no pwsh and no kubectl wait on a Docker that is down");
     }
 

@@ -428,33 +428,37 @@ public sealed class BuildParsingTests : IDisposable
     [Fact]
     public async Task The_idle_timeout_terminates_a_silent_process()
     {
+        // The process sleeps 30 s, far below the total limit (no wall-clock budget): only the idle watchdog can
+        // end it early, and the result says which limit ended it.
         var psi = TestProcess.SleepStartInfo(30);
         var pid = 0;
-        var watch = Stopwatch.StartNew();
 
         var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions
         {
-            Timeout = TimeSpan.FromSeconds(20),
+            Timeout = TimeSpan.FromMinutes(10),
             IdleTimeout = TimeSpan.FromMilliseconds(400),
             OnStarted = p => pid = p
         }, CancellationToken.None);
 
-        result.IdleTimedOut.Should().BeTrue();
+        result.IdleTimedOut.Should().BeTrue("a silent process is ended by the idle watchdog, not by running out");
         result.TimedOut.Should().BeFalse();
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
         ProcessTree.IsAlive(pid).Should().BeFalse();
     }
 
     [Fact]
     public async Task A_long_idle_timeout_does_not_delay_the_result_of_a_finished_process()
     {
-        var watch = Stopwatch.StartNew();
+        // Both limits are far beyond the test (no wall-clock budget): a result held back by the idle timer would come after
+        // an hour, so the run loses the race against the backstop and the test fails instead of passing slowly.
+        var run = PwshRunner.RunProcessAsync(TestProcess.SleepStartInfo(0),
+            new PwshRunOptions { Timeout = TimeSpan.FromHours(2), IdleTimeout = TimeSpan.FromHours(1) }, CancellationToken.None);
 
-        var result = await PwshRunner.RunProcessAsync(TestProcess.SleepStartInfo(0),
-            new PwshRunOptions { Timeout = TimeSpan.FromMinutes(5), IdleTimeout = TimeSpan.FromMinutes(20) }, CancellationToken.None);
-
+        (await Task.WhenAny(run, Task.Delay(TimeSpan.FromMinutes(5), TestContext.Current.CancellationToken)))
+            .Should().BeSameAs(run, "the result of a finished process does not wait for the idle timer");
+        var result = await run;
         result.ExitCode.Should().Be(0);
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
+        result.TimedOut.Should().BeFalse();
+        result.IdleTimedOut.Should().BeFalse();
     }
 
     [Fact]
@@ -464,7 +468,7 @@ public sealed class BuildParsingTests : IDisposable
 
         var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions
         {
-            Timeout = TimeSpan.FromSeconds(20),
+            Timeout = TimeSpan.FromMinutes(10), // far beyond the test: only the idle watchdog can end it early
             IdleTimeout = TimeSpan.FromMilliseconds(400),
             LastActivity = _ => DateTimeOffset.Now,
             Environment = new Dictionary<string, string?> { ["DEVSTACK_TEST"] = "42" }
@@ -485,7 +489,7 @@ public sealed class BuildParsingTests : IDisposable
 
         var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions
         {
-            Timeout = TimeSpan.FromSeconds(20),
+            Timeout = TimeSpan.FromMinutes(10), // far beyond the test: only the idle watchdog can end it early
             IdleTimeout = TimeSpan.FromMilliseconds(400),
             LastActivity = force =>
             {
@@ -513,13 +517,13 @@ public sealed class BuildParsingTests : IDisposable
         var gate = Path.Combine(_checkout.Root, "output-gate");
         var log = Path.Combine(_checkout.Root, "output.log");
         var psi = TestProcess.Script(
-            "$i = 0; while (-not (Test-Path $env:DEVSTACK_GATE) -and $i -lt 400) { Start-Sleep -Milliseconds 50; $i++ }; Write-Output line; Start-Sleep -Milliseconds 300");
+            "$i = 0; while (-not (Test-Path $env:DEVSTACK_GATE) -and $i -lt 6000) { Start-Sleep -Milliseconds 50; $i++ }; Write-Output line; Start-Sleep -Milliseconds 300");
         var freshReads = 0;
         var released = false;
 
         var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions
         {
-            Timeout = TimeSpan.FromSeconds(30),
+            Timeout = TimeSpan.FromMinutes(10), // far beyond the test: only the idle watchdog can end it early
             IdleTimeout = TimeSpan.FromMilliseconds(400),
             LogFile = log,
             Environment = new Dictionary<string, string?> { ["DEVSTACK_GATE"] = gate },
@@ -537,7 +541,7 @@ public sealed class BuildParsingTests : IDisposable
 
                 Interlocked.Increment(ref freshReads);
                 File.WriteAllText(gate, "");
-                var deadline = DateTime.UtcNow.AddSeconds(20);
+                var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the line in the log decides
                 while (!(File.Exists(log) && TestProcess.ReadLog(log).Contains("line", StringComparison.Ordinal)) && DateTime.UtcNow < deadline)
                 {
                     Thread.Sleep(10);

@@ -46,6 +46,48 @@ public sealed class DaemonJournalTests : IDisposable
     }
 
     [Fact]
+    public void An_announced_restart_of_a_run_without_its_own_record_is_a_stop_not_lost_and_the_note_is_used_once()
+    {
+        Journal(DateTimeOffset.Now.AddMinutes(-10)).RecordStart();
+        var note = Path.Combine(_checkout.StateDirectory, DaemonJournal.RestartNoteFile);
+        File.WriteAllText(note, $$"""{"pid":{{Environment.ProcessId}},"at":"{{DateTimeOffset.Now:O}}","by":"Start-OctoDevStackDaemon -Restart -Rebuild"}""");
+
+        var written = Journal().RecordStart();
+
+        written.Select(e => e.Event).Should().Equal("stop", "start");
+        written[0].Trigger.Should().Be("restart");
+        written[0].Detail.Should().Contain("Start-OctoDevStackDaemon -Restart -Rebuild").And.Contain("service manager");
+        File.Exists(note).Should().BeFalse("the note explains one restart only");
+
+        // The next run that ends without a record and without a note is lost again.
+        Journal().RecordStart().Select(e => e.Event).Should().Equal("lost", "start");
+    }
+
+    [Fact]
+    public void A_restart_note_for_another_pid_does_not_explain_a_lost_run()
+    {
+        Journal(DateTimeOffset.Now.AddMinutes(-10)).RecordStart();
+        File.WriteAllText(Path.Combine(_checkout.StateDirectory, DaemonJournal.RestartNoteFile),
+            $$"""{"pid":{{Environment.ProcessId + 1}},"at":"{{DateTimeOffset.Now:O}}","by":"Start-OctoDevStackDaemon -Restart"}""");
+
+        Journal().RecordStart().Select(e => e.Event).Should().Equal("lost", "start");
+    }
+
+    [Fact]
+    public void A_run_that_recorded_its_stop_when_the_signal_came_is_not_lost_even_if_it_was_killed_afterwards()
+    {
+        var first = Journal(DateTimeOffset.Now.AddMinutes(-10));
+        first.RecordStart();
+        first.NoteSignal("SIGTERM");
+        first.RecordStop(); // the signal handler; the process is then killed before the host stopped
+
+        var written = Journal().RecordStart();
+
+        written.Select(e => e.Event).Should().Equal("start");
+        first.LastStop!.Trigger.Should().Be("signal SIGTERM");
+    }
+
+    [Fact]
     public void A_shutdown_without_a_signal_is_a_host_shutdown_and_a_broken_line_is_skipped()
     {
         var journal = Journal();

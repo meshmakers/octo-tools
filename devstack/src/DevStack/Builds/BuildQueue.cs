@@ -477,6 +477,15 @@ public sealed partial class BuildQueue : IBuildGuard
         var conflicts = await _planner.ConflictsAsync(planned);
         var gates = _planner.Gates(planned, conflicts);
         var unmet = gates.Unmet.Where(u => !u.StartsWith("the stack lease", StringComparison.Ordinal)).ToList();
+        if (gates.LaneStacksUnmet != null)
+        {
+            // Before any lease is taken: a lane's lease that expired must not let the build take it and stop the lane's stack.
+            var reason = $"Build of {planned.Target} refused, nothing was stopped and no lease taken; it needs: {string.Join("; ", unmet)}.";
+            RefusedFor(request, planned.Target, reason, conflicts);
+
+            throw new InvalidOperationException(reason);
+        }
+
         if (gates.Lease)
         {
             try
@@ -538,6 +547,9 @@ public sealed partial class BuildQueue : IBuildGuard
             {
                 job.AddNote(warning);
             }
+
+            // The lane stacks it may stop (stopLaneStacks=true), known before it takes their leases.
+            job.SetLaneStacks(gates.LaneStacks);
 
             if (rerunNote != null)
             {
@@ -860,38 +872,35 @@ public sealed partial class BuildQueue : IBuildGuard
             stopped = stopped.Names.Count > 0 ? stopped : job.Stopped;
             if (stopped.Names.Count > 0)
             {
+                // The lane stacks a base build stopped come back after a successful (or canceled) build without
+                // restartServices - their sessions did not ask for the stop; otherwise job_status and stack_attention name the call.
+                var laneNames = job.LaneStacks.SelectMany(l => l.Qualified()).ToHashSet(StringComparer.Ordinal);
+                var own = Part(stopped, n => !laneNames.Contains(n));
+                var lanes = Part(stopped, laneNames.Contains);
                 // A test run only lent the services' binaries: they come back after every run, whatever its result.
-                if (IsTest(job) || (state == "succeeded" && request.RestartServices) || state == "canceled")
+                if (own.Names.Count > 0)
                 {
-                    job.SetPhase("restarting");
-                    try
+                    if (IsTest(job) || (state == "succeeded" && request.RestartServices) || state == "canceled")
                     {
-                        var restart = await _supervisor.StartAfterBuildAsync(request.LeaseOwner, stopped, CancellationToken.None, request.LeaseOwnerFor);
-                        var restarted = stopped.Names.Except(restart.NotStarted ?? []).ToList();
-                        if (restarted.Count > 0)
-                        {
-                            job.AddNote($"restarted {string.Join(", ", restarted)}");
-                        }
-
-                        if (restart.NotStarted is { Count: > 0 })
-                        {
-                            // AB#9673: a service of a lane being removed stays stopped; the note names the lane.
-                            foreach (var note in restart.Notes.Where(n => n.StartsWith("Not started again after the job", StringComparison.Ordinal)))
-                            {
-                                job.AddNote(note);
-                            }
-                        }
+                        await RestartAfterAsync(job, own);
                     }
-                    catch (Exception e) when (e is InvalidOperationException or LeaseHeldException or IOException)
+                    else
                     {
-                        job.AddNote($"restart of {string.Join(", ", stopped.Names)} failed: {e.Message}");
+                        job.AddNote(state == "succeeded"
+                            ? $"{string.Join(", ", own.Names)} stay stopped (restartServices=false)"
+                            : $"{string.Join(", ", own.Names)} not restarted because the build did not succeed");
                     }
                 }
-                else
+
+                if (lanes.Names.Count > 0)
                 {
-                    job.AddNote(state == "succeeded"
-                        ? $"{string.Join(", ", stopped.Names)} stay stopped (restartServices=false)"
-                        : $"{string.Join(", ", stopped.Names)} not restarted because the build did not succeed");
+                    var restarted = state is "succeeded" or "canceled" ? await RestartAfterAsync(job, lanes) : [];
+                    job.MarkLaneStacksRestarted(restarted);
+                    foreach (var lane in job.LaneStacks.Where(l => l.Restarted != true))
+                    {
+                        job.AddNote($"lane stack {lane.Lane} stays stopped ({(state is "succeeded" or "canceled" ? "its restart failed" : "the build did not succeed")}): " +
+                                    $"{lane.RestartCommand} starts it again{(lane.Session != null ? $"; tell session {lane.Session}" : "")}.");
+                    }
                 }
             }
         }
@@ -902,6 +911,7 @@ public sealed partial class BuildQueue : IBuildGuard
             try
             {
                 unpin.Dispose();
+                ReleaseLaneStackLeases(job);
             }
             finally
             {
@@ -1014,6 +1024,15 @@ public sealed partial class BuildQueue : IBuildGuard
             return (new BuildOutcome(null, "preflight", text, null), StoppedForBuild.None);
         }
 
+        var laneStacks = _planner.LaneStacksOf(job.Planned, conflicts, job.LaneStacks.Select(l => l.Slot).ToHashSet(StringComparer.Ordinal));
+        if (laneStacks.Count > 0 && !request.StopLaneStacks)
+        {
+            var text = $"Lane stacks started while the build was queued and run(s) out of the build target: {BuildPlanner.Describe(laneStacks)}; " +
+                       "nothing was stopped or built. Tell their sessions, then run the build again with stopLaneStacks=true.";
+            RefusedFor(request, job.Planned.Target, text, conflicts);
+            return (new BuildOutcome(null, "preflight", text, null), StoppedForBuild.None);
+        }
+
         var gates = _planner.Gates(job.Planned, conflicts);
         if (gates.Lease)
         {
@@ -1064,6 +1083,11 @@ public sealed partial class BuildQueue : IBuildGuard
                 // Recorded slot by slot: when a later slot fails, the services an earlier one stopped are still restarted.
                 stopped = await _supervisor.StopForBuildAsync(request.LeaseOwner, own, CancellationToken.None, request.LeaseOwnerFor, job.SetStopped);
                 job.SetStopped(stopped);
+                var stoppedNow = stopped.Names.ToHashSet(StringComparer.Ordinal);
+                var stoppedAt = DateTimeOffset.Now;
+                job.SetLaneStacks(laneStacks
+                    .Select(l => l with { Services = l.Services.Where(n => stoppedNow.Contains(StackSupervisor.Qualify(l.Slot, n))).ToList(), StoppedAt = stoppedAt, Restarted = false })
+                    .Where(l => l.Services.Count > 0).ToList());
             }
 
             if (foreign.Count > 0)
@@ -1223,7 +1247,7 @@ public sealed partial class BuildQueue : IBuildGuard
         string summary;
         string? hint = null;
         var jsonSuccess = step.Spec.Kind == BuildKind.All
-            ? BuildPlanner.Num((data?["summary"] as JsonObject)?["failed"]) is 0
+            ? BuildAllSucceeded(data)
             : BuildPlanner.Bool(data?["success"]) == true;
         if (result.Canceled)
         {
@@ -1473,6 +1497,32 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
         "notCompiled" => "; test projects NOT compiled and no test ran (verifyTests=true compiles them, lane_test / base_test run them)",
         _ => ""
     };
+
+    /// <summary>
+    ///     Whether Invoke-BuildAll's -Json document says the run succeeded: no repository with success=false, then its own
+    ///     success flag. summary.failed is only read from a document of an older octo-tools that has neither - it counted the
+    ///     folders without a build target as failed, so a run that built every repository read as failed.
+    /// </summary>
+    internal static bool BuildAllSucceeded(JsonObject? data)
+    {
+        if (data == null)
+        {
+            return false;
+        }
+
+        var repositories = data["repositories"] as JsonArray;
+        if (repositories != null && repositories.OfType<JsonObject>().Any(r => BuildPlanner.Bool(r["success"]) == false))
+        {
+            return false;
+        }
+
+        if (BuildPlanner.Bool(data["success"]) is { } success)
+        {
+            return success;
+        }
+
+        return repositories != null || BuildPlanner.Num((data["summary"] as JsonObject)?["failed"]) is 0;
+    }
 
     /// <summary>", 3 skipped (2 unchanged, 1 excluded)" for the repos a build left out; empty when it built all.</summary>
     private static string SkippedText(StepEvents events)
@@ -1794,7 +1844,70 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
             view.Live > 0 && snapshot.State != "queued" ? Shorten(LogOf(job, snapshot, Rows(job), view.Repo, view.Live)) : null,
             snapshot.Results.Select(r => CatalogsOf(r["data"] as JsonObject ?? r)).LastOrDefault(c => c != null),
             snapshot.FinishedAt == null ? null : LaneRepositories.GoneReason(job.Request.Environment ?? job.Planned.Environment, job.Planned.EnvironmentPath ?? job.Planned.Lane, job.Planned.Lane, job.Kind, job.Planned.Target, job.Request.Repo),
-            Evidence(snapshot, view));
+            Evidence(snapshot, view)) { StoppedLaneStacks = job.LaneStacks.Count > 0 ? job.LaneStacks : null };
+    }
+
+    /// <summary>
+    ///     The leases of the lane stacks a base lane build stopped go back once it ended: it took them only to stop and
+    ///     start those stacks (never one the caller held before - such a stack is not a lane stack of the job), and their sessions
+    ///     must be able to manage their stack at once, not after the lease's idle time.
+    /// </summary>
+    private void ReleaseLaneStackLeases(BuildJob job)
+    {
+        foreach (var slot in job.LaneStacks.Select(l => l.Slot).Distinct())
+        {
+            var owner = job.Request.LeaseOwnerFor(slot);
+            try
+            {
+                if (string.Equals(LeaseOf(slot).Current()?.Owner, owner, StringComparison.OrdinalIgnoreCase))
+                {
+                    LeaseOf(slot).Release(owner, force: false);
+                }
+            }
+            catch (Exception e) when (e is InvalidOperationException or LeaseHeldException or IOException)
+            {
+                _logger.LogWarning(e, "Build {Id}: the lease of slot {Slot} was not released", job.Id, slot);
+            }
+        }
+    }
+
+    /// <summary>The part of what a job stopped whose names <paramref name="keep"/> selects, with their overrides.</summary>
+    private static StoppedForBuild Part(StoppedForBuild stopped, Func<string, bool> keep)
+    {
+        var names = stopped.Names.Where(keep).ToList();
+        return new StoppedForBuild(names, stopped.Overrides.Where(o => names.Contains(o.Key)).ToDictionary(o => o.Key, o => o.Value));
+    }
+
+    /// <summary>Starts services a job stopped again; returns the ones that started, notes the rest.</summary>
+    private async Task<IReadOnlyList<string>> RestartAfterAsync(BuildJob job, StoppedForBuild stopped)
+    {
+        var request = job.Request;
+        job.SetPhase("restarting");
+        try
+        {
+            var restart = await _supervisor.StartAfterBuildAsync(request.LeaseOwner, stopped, CancellationToken.None, request.LeaseOwnerFor);
+            var restarted = stopped.Names.Except(restart.NotStarted ?? []).ToList();
+            if (restarted.Count > 0)
+            {
+                job.AddNote($"restarted {string.Join(", ", restarted)}");
+            }
+
+            if (restart.NotStarted is { Count: > 0 })
+            {
+                // AB#9673: a service of a lane being removed stays stopped; the note names the lane.
+                foreach (var note in restart.Notes.Where(n => n.StartsWith("Not started again after the job", StringComparison.Ordinal)))
+                {
+                    job.AddNote(note);
+                }
+            }
+
+            return restarted;
+        }
+        catch (Exception e) when (e is InvalidOperationException or LeaseHeldException or IOException)
+        {
+            job.AddNote($"restart of {string.Join(", ", stopped.Names)} failed: {e.Message}");
+            return [];
+        }
     }
 
     /// <summary>

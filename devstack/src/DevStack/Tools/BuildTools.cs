@@ -63,8 +63,10 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
                  "(dotnet/script/frontend/zenon/none), for a lane the predicted action per repo (build | skip) with its reason (unchanged, " +
                  "notSelected, excluded, sourcesChanged, packagesChanged, upstreamBuilt, librariesBuilt, neverBuilt, ...) and detail, stale " +
                  "flags (newest source vs bin/<configuration>), conflicts with running services (own and external, with who started them and " +
-                 "how to stop them), warnings and the gates it needs (lease, publish, confirm, stopServices, stopExternal; 'unmet' lists what " +
-                 "the given arguments still lack). Runs the cmdlets' -WhatIf/-DryRun. Read-only, no lease.")]
+                 "how to stop them), warnings and the gates it needs (lease, publish, confirm, stopServices, stopExternal, stopLaneStacks; 'unmet' " +
+                 "lists what the given arguments still lack; gates.laneStacks lists every lane stack a base lane build would stop, with its " +
+                 "services, the lane's owner, the session to tell and the stack_start call that starts it again). Runs the cmdlets' " +
+                 "-WhatIf/-DryRun. Read-only, no lease.")]
     public Task<BuildPlanResult> Plan(
         [Description("A base lane build: " + KindDescription + " Or 'lane' (lane_build). Default: 'lane' when lane is given, else 'repo'.")]
         string? kind = null,
@@ -88,6 +90,7 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
         [Description("Gate check: you would pass publish=true.")] bool publish = false,
         [Description("Gate check: you would pass confirm=true.")] bool confirm = false,
         [Description("Gate check: you would pass stopExternal=true.")] bool stopExternal = false,
+        [Description("Gate check: you would pass stopLaneStacks=true.")] bool stopLaneStacks = false,
         [Description("Lane: refresh the lane's snapshot of the base lane's packages and catalogs first.")] bool syncMain = false,
         [Description(ReposDescription)] List<string>? repos = null,
         [Description(SkipDescription)] List<string>? skip = null,
@@ -102,7 +105,8 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
                 configuration, packages, repoPaths, onlyStale, verifyTests ?? forLane, includeTests, stopServices, false, false, publish, confirm, stopExternal, lane,
                 syncMain) with
             {
-                Repos = repos ?? [], Skip = skip ?? [], BuildUnchanged = buildUnchanged, MaxParallel = maxParallel, RefreshCatalogs = refreshCatalogs
+                Repos = repos ?? [], Skip = skip ?? [], BuildUnchanged = buildUnchanged, MaxParallel = maxParallel, RefreshCatalogs = refreshCatalogs,
+                StopLaneStacks = stopLaneStacks
             };
             return await queue.PlanAsync(request, cancellationToken);
         });
@@ -116,7 +120,12 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
                  "lease (and the lane claim) and confirm=true - only when the developer asks for it - stops octo-devstack's services of the " +
                  "base lane first and refuses while processes octo-devstack did not start run there (stopExternal=true stops non-interactive " +
                  "Start-Octo stacks with Stop-Octo); kind=profile builds the stale repos of a profile's services. A build whose target holds " +
-                 "octo-devstack's running services needs stopServices=true and the lease (restartServices=true starts them again). Base lane " +
+                 "octo-devstack's running services needs stopServices=true and the lease (restartServices=true starts them again). A base lane " +
+                 "build that would stop services of lane stacks (they run from the base lane's repos a lane does not hold) is refused - before " +
+                 "any lease is taken, also when a lane's lease expired - with every such lane stack, its services, the lane's owner and the " +
+                 "session to tell, until stopLaneStacks=true: then job_status stoppedLaneStacks records them, a successful (or canceled) build " +
+                 "starts them again, otherwise it names the stack_start call per lane, and stack_attention shows a stopped lane stack until it " +
+                 "runs again. Base lane " +
                  "builds run one at a time (they share the base lane's nuget folder and package caches) - except kind=repo of a plain git " +
                  "worktree (a folder with a .git file that is no repo folder of the base lane or of a lane, built with Invoke-Build): it never " +
                  "writes the base lane's feed, so such builds run next to each other (one per worktree, at most 2) and next to lane builds. " +
@@ -151,6 +160,9 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
         [Description("kind=all: required - confirms the full reset of the base lane's packages (only when the developer asks for it).")] bool confirm = false,
         [Description("kind=all: stop non-interactive Start-Octo stacks in the base lane with Stop-Octo (other external processes still refuse).")]
         bool stopExternal = false,
+        [Description("Stop the services of lane stacks in the build's way (they run from the base lane's repos a lane does not hold): required " +
+                     "when build_plan's gates.laneStacks is not empty - tell those sessions first. They are started again after a successful build.")]
+        bool stopLaneStacks = false,
         [Description(RefreshCatalogsDescription)] bool refreshCatalogs = false,
         [Description("Return the plan and queue nothing.")] bool dryRun = false,
         [Description(StackTools.SessionDescription)] string? session = null,
@@ -161,7 +173,7 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
             var request = Request(owner, ParseKind(kind, allowLane: false), path, baseLane, from, to, include, exclude, profile, configuration, packages, repoPaths,
                 onlyStale, verifyTests, includeTests, stopServices, restartServices, ignoreRunningServices, publish, confirm, stopExternal, null, false) with
             {
-                RefreshCatalogs = refreshCatalogs
+                RefreshCatalogs = refreshCatalogs, StopLaneStacks = stopLaneStacks
             };
             if (dryRun)
             {

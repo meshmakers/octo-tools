@@ -65,7 +65,8 @@ public sealed class BuildQueueTests : IDisposable
 
     private static async Task<BuildStatus> WaitAsync(BuildQueue queue, string id, Func<BuildStatus, bool>? until = null)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        // A generous bound: the condition decides; a loaded machine only makes a job take longer.
+        var deadline = DateTime.UtcNow.AddMinutes(5);
         while (true)
         {
             var status = queue.Get(id);
@@ -965,6 +966,34 @@ public sealed class BuildQueueTests : IDisposable
         plan.Steps.Single().Repos.Select(r => r.Mode).Should().Equal("dotnet", "script");
     }
 
+    [Theory]
+    [InlineData("""{"success":true,"repositories":[{"repo":"octo-a","success":true},{"repo":"octo-b","success":true}],"summary":{"total":6,"succeeded":2,"failed":4}}""", "succeeded")]
+    [InlineData("""{"success":true,"repositories":[{"repo":"octo-a","success":true},{"repo":"octo-b","success":true}],"summary":{"total":4,"succeeded":2,"failed":0,"skipped":2}}""", "succeeded")]
+    [InlineData("""{"success":false,"repositories":[{"repo":"octo-a","success":true},{"repo":"octo-b","success":false}],"summary":{"total":4,"succeeded":1,"failed":1,"skipped":2}}""", "failed")]
+    [InlineData("""{"success":true,"repositories":[{"repo":"octo-a","success":true},{"repo":"octo-b","success":false}],"summary":{"total":2,"succeeded":1,"failed":0}}""", "failed")]
+    public async Task Build_all_follows_the_per_repo_results_not_a_summary_that_counts_unbuilt_folders(string document, string expected)
+    {
+        _fake.AllPlan = AllPlan();
+        var (queue, _, _, _) = Create();
+        _fake.Build = (body, _, _) => Task.FromResult(body.StartsWith("Stop-Octo", StringComparison.Ordinal)
+            ? new PwshResult(0, "", false, false)
+            : FakePwsh.Ok("Invoke-BuildAll", document));
+
+        var job = await queue.Enqueue(new BuildRequest { Owner = "s1", Kind = BuildKind.All, Confirm = true });
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("""{"summary":{"failed":0}}""", true)]
+    [InlineData("""{"summary":{"failed":2}}""", false)]
+    [InlineData("""{"repositories":[{"repo":"octo-a","success":true}],"summary":{"failed":3}}""", true)]
+    [InlineData("""{"success":false,"repositories":[{"repo":"octo-a","success":true}]}""", false)]
+    [InlineData("""{"success":true,"repositories":[{"repo":"octo-a","success":false}]}""", false)]
+    public void Build_all_success_reads_an_older_document_too(string document, bool expected) =>
+        BuildQueue.BuildAllSucceeded(System.Text.Json.Nodes.JsonNode.Parse(document)!.AsObject()).Should().Be(expected);
+
     [Fact]
     public async Task Build_all_stops_own_services_and_non_interactive_Start_Octo_with_stopExternal()
     {
@@ -1219,7 +1248,7 @@ public sealed class BuildQueueTests : IDisposable
                                                """);
         await supervisor.StartStackAsync("s1", null, null, false, false, TimeSpan.FromSeconds(1), CancellationToken.None);
         var firstPid = (await supervisor.StatusAsync(false)).Services.Single().Pid;
-        SpinWait.SpinUntil(() => File.Exists(ready), 30_000).Should().BeTrue("the script ignores the stop only once its handler is in place");
+        SpinWait.SpinUntil(() => File.Exists(ready), 300_000).Should().BeTrue("the script ignores the stop only once its handler is in place");
 
         var job = await queue.Enqueue(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true });
         await WaitAsync(queue, job.Id, b => b.Progress?.Phase == "stopping");

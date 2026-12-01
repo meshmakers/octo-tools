@@ -150,13 +150,14 @@ public class WindowsSupportTests
         killed.Should().Equal(1);
 
         // No graceful way (Windows without a console group): zero timeout, the tree is killed at once.
+        // The poll interval never elapses within the test: a single poll before the kill would fail on the token
+        // instead of passing slowly. No time is asserted.
         killed.Clear();
         alive = [1, 2];
-        var watch = Stopwatch.StartNew();
-        (await ProcessTree.TerminateCoreAsync([1, 2], () => false, alive.Contains, killed.Add, TimeSpan.Zero, TimeSpan.FromSeconds(5),
-            CancellationToken.None)).Should().BeTrue();
+        using var noPoll = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        (await ProcessTree.TerminateCoreAsync([1, 2], () => false, alive.Contains, killed.Add, TimeSpan.Zero, TimeSpan.FromHours(1),
+            noPoll.Token)).Should().BeTrue();
         killed.Should().Equal(1, 2);
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
     }
 
     [Fact]

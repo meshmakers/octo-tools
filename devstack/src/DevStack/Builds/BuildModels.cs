@@ -53,6 +53,13 @@ public sealed record BuildStatus(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? TimedOut { get; init; }
 
+    /// <summary>
+    ///     A base lane build with stopLaneStacks=true: the lane stacks it stopped (lane, services, owner, session, stoppedAt), whether
+    ///     it started them again, and the call that does when it did not.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<BuildLaneStack>? StoppedLaneStacks { get; init; }
+
     /// <summary>The states of a job that ended.</summary>
     public static bool IsFinal(string state) => state is "succeeded" or "failed" or "canceled";
 

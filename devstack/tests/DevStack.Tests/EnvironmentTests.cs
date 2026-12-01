@@ -117,7 +117,8 @@ public sealed partial class EnvironmentTests : IDisposable
 
     private static async Task<BuildStatus> WaitAsync(BuildQueue queue, string id, Func<BuildStatus, bool>? until = null)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        // A generous bound: the condition decides; a loaded machine only makes a job take longer.
+        var deadline = DateTime.UtcNow.AddMinutes(5);
         while (true)
         {
             var status = queue.Get(id);
@@ -736,6 +737,10 @@ public sealed partial class EnvironmentTests : IDisposable
                 await WaitAsync(queue, id, s => s.State == "running");
             }
 
+            // "running" is set before a job's step reaches its gate: wait until all three are inside it (a generous bound,
+            // the condition decides), so the peak below does not depend on how fast a loaded machine starts the steps.
+            SpinWait.SpinUntil(() => peak() == BuildQueue.MaxParallelWorktreeBuilds + 1, TimeSpan.FromMinutes(5))
+                .Should().BeTrue("two worktree builds and the lane build run at once");
             await Task.Delay(200, Ct);
             queue.Get(three.Id).Queue!.WaitingFor.Should().StartWith("at most 2 worktree builds run at once").And.Contain(one.Id).And.Contain(two.Id);
             queue.Get(oneAgain.Id).Queue!.WaitingFor.Should().StartWith($"one build per worktree; waiting for {one.Id} (repo ");
@@ -1175,7 +1180,7 @@ public sealed partial class EnvironmentTests : IDisposable
         listener.Stop();
         listener.Dispose();
         // The closed port may still answer for a moment (a connection of the probe in the backlog); wait until it does not.
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (await Probes.IsPortOpenAsync(shifted, TimeSpan.FromMilliseconds(200)) && DateTime.UtcNow < deadline)
         {
             await Task.Delay(100, Ct);
@@ -1255,7 +1260,7 @@ public sealed partial class EnvironmentTests : IDisposable
         await WaitAsync(queue, two.Id, s => s.State == "running");
         await WaitAsync(queue, one.Id, s => s.State == "running");
         var state = new StateStore(new DevStackPaths(_checkout.StateDirectory));
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (state.Load().RunningBuilds().Count < 2 && DateTime.UtcNow < deadline)
         {
             await Task.Delay(20, Ct);
@@ -1267,7 +1272,7 @@ public sealed partial class EnvironmentTests : IDisposable
         release.SetResult();
         await WaitAsync(queue, one.Id);
         await WaitAsync(queue, two.Id);
-        deadline = DateTime.UtcNow.AddSeconds(5);
+        deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (state.Load().RunningBuilds().Count > 0 && DateTime.UtcNow < deadline)
         {
             await Task.Delay(20, Ct);

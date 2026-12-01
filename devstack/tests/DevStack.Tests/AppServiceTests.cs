@@ -357,7 +357,7 @@ public sealed class AppServiceTests : IDisposable
         _processes.Add(process);
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
         var url = $"http://127.0.0.1:{port}";
-        var deadline = DateTime.UtcNow.AddSeconds(30);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (true)
         {
             try

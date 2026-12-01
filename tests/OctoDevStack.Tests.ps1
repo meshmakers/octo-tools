@@ -1275,6 +1275,10 @@ Describe 'Stop and restart of a daemon its service runs (AB#9377)' {
         $script:ServiceCalls | Should -Be @('launchctl kickstart -k gui/501/io.meshmakers.octo-devstack')
         $script:KillCalls | Should -HaveCount 0
         Should -Invoke -ModuleName OctoDevStack Start-OctoDevStackDetachedUnix -Times 0
+        # Announced to the next start's history, so a run launchd ends without its own record reads as a restart, not lost.
+        $note = Get-Content -Raw -LiteralPath (Join-Path $env:OCTO_DEVSTACK_STATE 'restart-requested.json') | ConvertFrom-Json
+        $note.pid | Should -Be 902
+        $note.by | Should -Be 'Start-OctoDevStackDaemon -Restart through the launchAgent'
     }
 
     It 'restarts a daemon systemd runs with systemctl --user restart' {

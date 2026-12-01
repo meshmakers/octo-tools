@@ -6,7 +6,12 @@ using Meshmakers.Octo.DevStack.Discovery;
 
 namespace Meshmakers.Octo.DevStack.Runtime;
 
-/// <summary>The size of one lane folder on disk (measured in the background) and when a file in it was last written.</summary>
+/// <summary>
+///     The size of one lane folder on disk (measured in the background) and when a file in it was last written. sizeGb is the
+///     apparent size (the sum of the file lengths); packageCacheGb the part of it in the lane's package cache (.nuget-packages),
+///     which lane_create clones from the base lane's cache; freesGb what lane_remove is expected to free: the apparent size
+///     without that cache where a clone shares its blocks with the base lane's cache (APFS on macOS), else the apparent size.
+/// </summary>
 public sealed record LaneDiskUsage(
     string Lane,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -19,6 +24,14 @@ public sealed record LaneDiskUsage(
     /// <summary>Minutes since the size was measured; null while the first measurement runs.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? AgeMinutes { get; init; }
+
+    /// <summary>The part of <see cref="SizeGb" /> in the lane's package cache (.nuget-packages); null when the lane has none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PackageCacheGb { get; init; }
+
+    /// <summary>The space lane_remove is expected to free (see the type); the lanes are ranked by it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? FreesGb { get; init; }
 }
 
 /// <summary>
@@ -74,6 +87,12 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
     /// <summary>Tests: measure with the fake in the background, as the daemon does with the real measurement.</summary>
     internal bool MeasureInBackground { get; init; }
 
+    /// <summary>
+    ///     Whether a lane's package cache shares its blocks with the base lane's (an APFS clone on macOS): then removing the lane
+    ///     frees little of it. Elsewhere the seed may be a real copy, so the cache counts in full.
+    /// </summary>
+    internal bool ClonedCacheShared { get; init; } = OperatingSystem.IsMacOS();
+
     private DateTimeOffset Now =>(clock ?? (() => DateTimeOffset.Now))();
 
     /// <summary>Free GiB of the volume that holds <paramref name="path" />; null when it cannot be read.</summary>
@@ -113,7 +132,13 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
             try
             {
                 var (bytes, lastWrite) = (measure ?? Measure)(folder);
-                _sizes[lane] = new LaneDiskUsage(lane, Math.Round(bytes / GiB, 1), Now, lastWrite);
+                var cacheFolder = Path.Combine(folder, ".nuget-packages");
+                long? cache = Directory.Exists(cacheFolder) ? (measure ?? Measure)(cacheFolder).Bytes : null;
+                var frees = ClonedCacheShared && cache is { } c ? Math.Max(0, bytes - c) : bytes;
+                _sizes[lane] = new LaneDiskUsage(lane, Math.Round(bytes / GiB, 1), Now, lastWrite)
+                {
+                    PackageCacheGb = cache is { } shared ? Math.Round(shared / GiB, 1) : null, FreesGb = Math.Round(frees / GiB, 1)
+                };
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
             {
@@ -146,7 +171,7 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
         var free = string.IsNullOrEmpty(root) ? null : FreeGb(root);
         var largest = EnvironmentDiscovery.Discover(config)
             .Select(e => Usage(e.Name, e.Path))
-            .OrderByDescending(u => u.SizeGb ?? -1)
+            .OrderByDescending(u => u.FreesGb ?? u.SizeGb ?? -1)
             .Take(5)
             .ToList();
         var verdict = Verdict(free, limits.MinFreeGb, limits.WarnFreeGb);
@@ -219,10 +244,12 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
         var lanes = largest.Count == 0
             ? "no lanes"
             : string.Join("; ", largest.Select(l => l.Lane + " " +
-                (l.SizeGb is { } s ? Invariant($"{s:0.#} GiB") : "size not measured yet") +
+                (l.SizeGb is not { } s ? "size not measured yet"
+                    : l.FreesGb is { } f && f < s ? Invariant($"{f:0.#} GiB to free ({s:0.#} GiB apparent, {s - f:0.#} GiB of it the package cache cloned from the base lane)")
+                    : Invariant($"{s:0.#} GiB")) +
                 (l.LastActivity is { } a ? Invariant($", last write {a:yyyy-MM-dd HH:mm}") : "")));
         var threshold = verdict == "refuse" ? $"diskSpace.minFreeGb {limits.MinFreeGb:0.#}" : $"diskSpace.warnFreeGb {limits.WarnFreeGb:0.#}";
-        return Invariant($"{free:0.#} GiB free on the volume of {root}, below {threshold}. Largest lanes: {lanes}. ") +
+        return Invariant($"{free:0.#} GiB free on the volume of {root}, below {threshold}. Largest lanes (by the space lane_remove frees): {lanes}. ") +
                "Free space with lane_remove(owner, lane) for lanes whose work is merged (lane_list shows every lane's size).";
     }
 
