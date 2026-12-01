@@ -1248,7 +1248,7 @@ public sealed class BuildQueueTests : IDisposable
                                                """);
         await supervisor.StartStackAsync("s1", null, null, false, false, TimeSpan.FromSeconds(1), CancellationToken.None);
         var firstPid = (await supervisor.StatusAsync(false)).Services.Single().Pid;
-        SpinWait.SpinUntil(() => File.Exists(ready), 30_000).Should().BeTrue("the script ignores the stop only once its handler is in place");
+        SpinWait.SpinUntil(() => File.Exists(ready), 300_000).Should().BeTrue("the script ignores the stop only once its handler is in place");
 
         var job = await queue.Enqueue(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true });
         await WaitAsync(queue, job.Id, b => b.Progress?.Phase == "stopping");

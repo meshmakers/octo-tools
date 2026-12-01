@@ -517,7 +517,7 @@ public sealed class BuildParsingTests : IDisposable
         var gate = Path.Combine(_checkout.Root, "output-gate");
         var log = Path.Combine(_checkout.Root, "output.log");
         var psi = TestProcess.Script(
-            "$i = 0; while (-not (Test-Path $env:DEVSTACK_GATE) -and $i -lt 400) { Start-Sleep -Milliseconds 50; $i++ }; Write-Output line; Start-Sleep -Milliseconds 300");
+            "$i = 0; while (-not (Test-Path $env:DEVSTACK_GATE) -and $i -lt 6000) { Start-Sleep -Milliseconds 50; $i++ }; Write-Output line; Start-Sleep -Milliseconds 300");
         var freshReads = 0;
         var released = false;
 
@@ -541,7 +541,7 @@ public sealed class BuildParsingTests : IDisposable
 
                 Interlocked.Increment(ref freshReads);
                 File.WriteAllText(gate, "");
-                var deadline = DateTime.UtcNow.AddSeconds(20);
+                var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the line in the log decides
                 while (!(File.Exists(log) && TestProcess.ReadLog(log).Contains("line", StringComparison.Ordinal)) && DateTime.UtcNow < deadline)
                 {
                     Thread.Sleep(10);

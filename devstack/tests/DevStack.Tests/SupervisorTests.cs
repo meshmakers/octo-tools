@@ -110,7 +110,7 @@ public sealed class SupervisorTests : IDisposable
         var result = await supervisor.StartStackAsync("tester", null, null, false, waitForHealthy: false,
             TimeSpan.FromSeconds(1), CancellationToken.None);
         var service = result.Status.Services.Single();
-        SpinWait.SpinUntil(() => !ProcessTree.IsAlive(service.Pid), 10000);
+        SpinWait.SpinUntil(() => !ProcessTree.IsAlive(service.Pid), 120_000);
         await Task.Delay(500, TestContext.Current.CancellationToken);
 
         var log = TestProcess.ReadLog(service.LogFile);

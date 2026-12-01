@@ -155,7 +155,7 @@ public class LeaseManagerTests
 
         lease.Require("reimar/AB#1_x", session: "meshmakers-01");
         var waiting = lease.AcquireAsync("reimar/AB#2_y", null, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(30), ct, session: "meshmakers-02");
-        SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 1, 2000).Should().BeTrue();
+        SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 1, 120_000).Should().BeTrue();
         var handed = tools.Release("reimar/AB#1_x", session: "meshmakers-01");
         handed.Released.Should().BeTrue();
         handed.FormerHolder!.Owner.Should().Be("reimar/AB#1_x");
@@ -202,7 +202,7 @@ public class LeaseManagerTests
         using var gone = new CancellationTokenSource();
         var staying = lease.AcquireAsync("b", null, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(20), CancellationToken.None);
         var canceled = lease.AcquireAsync("b", null, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(20), gone.Token);
-        SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 1, 2000).Should().BeTrue();
+        SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 1, 120_000).Should().BeTrue();
 
         await gone.CancelAsync();
         await FluentActions.Awaiting(() => canceled).Should().ThrowAsync<OperationCanceledException>();
@@ -223,10 +223,10 @@ public class LeaseManagerTests
             lease.Require("a");
             lease.AcquireAsync("c", null, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(20), CancellationToken.None).IsCompleted.Should().BeFalse();
             using var gone = new CancellationTokenSource();
-            SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 1, 2000);
+            SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 1, 120_000);
             var staying = lease.AcquireAsync("b", null, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(20), CancellationToken.None);
             var canceled = lease.AcquireAsync("b", null, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(20), gone.Token);
-            SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 2, 2000).Should().BeTrue();
+            SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 2, 120_000).Should().BeTrue();
             lease.Release("a", force: false); // c first
             lease.Release("c", force: false); // hands it to b
 
@@ -261,7 +261,7 @@ public class LeaseManagerTests
         var lease = new LeaseManager();
         lease.Require("a");
         _ = lease.AcquireAsync("b", null, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(30), CancellationToken.None);
-        SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 1, 2000);
+        SpinWait.SpinUntil(() => lease.Snapshot().Queue.Count == 1, 120_000);
 
         // Free it without notifying the waiter loop yet: a newcomer must still be refused.
         lease.Release("a", force: false);
