@@ -1,6 +1,6 @@
 ---
 description: How the Pester tests are installed, written and run - fake checkout, no real builds, parallel runner, keeping the suite fast
-applies_to: tests/**
+applies_to: "tests/**"
 ---
 # Tests (Pester 5)
 

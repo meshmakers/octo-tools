@@ -182,9 +182,9 @@ function Test-OctoAgentDocs {
     Checks the entry point (AGENTS.md, or CLAUDE.md before a migration), the README and
     docs/*.md: sections, budgets, frontmatter, applies_to globs, links, the CLAUDE.md shim,
     Claude-only @imports, invisible characters and the generated routing table. -Fix
-    regenerates only the routing table, the shim and the opening sentence of AGENTS.md; other
-    hand-written text is never changed. 'Test-OctoAgentDocs -Explain -All' lists every rule
-    with its reason.
+    regenerates only the routing table, the shim and the opening sentence of AGENTS.md, and
+    writes the docs' frontmatter values in the canonical quoted form; other hand-written text
+    is never changed. 'Test-OctoAgentDocs -Explain -All' lists every rule with its reason.
 
     Rules are [severity, options] with severity off | warn | error, and cascade, later wins:
     agent-docs.rules.json beside this module, the repository's .agent-docs.json, -ConfigPath,
@@ -195,7 +195,7 @@ function Test-OctoAgentDocs {
     Repository to check: a path, or a repository name under $Global:ROOTPATH. Default: '.'.
 
     .PARAMETER Fix
-    Rewrite the generated regions and the opening sentence instead of only reporting them. Supports -WhatIf.
+    Rewrite the generated regions, the opening sentence and the frontmatter quoting instead of only reporting them. Supports -WhatIf.
 
     .PARAMETER Force
     With -Fix, let the shim replace a CLAUDE.md that still has real content.
@@ -295,6 +295,7 @@ function Test-OctoAgentDocs {
     if (Test-Path -LiteralPath (Join-Path $root $briefName)) {
         $findings.Add('migration-pending', $briefName, 'Migration brief is still present')
     }
+    Test-FrontmatterYaml -Rules $rules -Repo $repo -Findings $findings -Fix:$Fix
     $routes = Test-DocsFolder -Rules $rules -Repo $repo -Findings $findings
     Test-GlobMatch -Rules $rules -Repo $repo -Findings $findings
     Test-InvisibleCharacter -Rules $rules -Repo $repo -Findings $findings
@@ -394,14 +395,15 @@ function Test-DocsFolder {
         $content = $Repo.ReadText($d.FullName)
         $fm = Get-Frontmatter -Content $content
         $rel = "docs/$($d.Name)"
-        if (-not $fm['description']) { $Findings.Add('frontmatter-present', $rel, "No 'description' in frontmatter") }
-        elseif ($fm['description'].Length -gt $maxDescription) { $Findings.Add('frontmatter-present', $rel, "description is $($fm['description'].Length) characters (limit $maxDescription)") }
+        $description = if ($fm['description'] -is [array]) { $fm['description'] -join ', ' } else { [string]$fm['description'] }
+        if (-not $description) { $Findings.Add('frontmatter-present', $rel, "No 'description' in frontmatter") }
+        elseif ($description.Length -gt $maxDescription) { $Findings.Add('frontmatter-present', $rel, "description is $($description.Length) characters (limit $maxDescription)") }
         $hasRoutes = [bool]$fm['applies_to']
         if (-not ($hasRoutes -xor ($fm['background'] -match '^(true|yes)$'))) { $Findings.Add('doc-reachable', $rel, "Needs either 'applies_to' globs or 'background: true', not both and not neither") }
         if ($content.Length -gt $maxCharacters) {
             $Findings.Add('doc-size', $rel, "$($content.Length) characters (limit $maxCharacters)")
         }
-        if ($hasRoutes) { $routes.Add([ordered]@{ file = $rel; globs = (Split-GlobList -Value $fm['applies_to']); description = [string]$fm['description'] }) }
+        if ($hasRoutes) { $routes.Add([ordered]@{ file = $rel; globs = (Split-GlobList -Value $fm['applies_to']); description = $description }) }
     }
     $maxDocs = $Rules.Option('docs-count', 'max')
     if ($routes.Count -gt $maxDocs) { $Findings.Add('docs-count', 'docs/', "$($routes.Count) routed docs (limit $maxDocs)") }
@@ -490,25 +492,206 @@ function ConvertTo-GlobRegex {
     return "^$(if ($g -notmatch '/') { '(?:.*/)?' })$($body.ToString())$"
 }
 
+function Read-FrontmatterBlock {
+    # The 'key: value' lines between the two '---' fences in file order (key, raw value,
+    # 0-based line index), the indexes of other non-blank, non-comment lines, and the file's
+    # lines. $null when there is no block or no closing fence.
+    param([string]$Content)
+    $lines = @($Content -split "`n")
+    if ($lines.Count -lt 2 -or $lines[0].Trim() -ne '---') { return $null }
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $stray = [System.Collections.Generic.List[int]]::new()
+    for ($i = 1; $i -lt $lines.Count -and $lines[$i].Trim() -ne '---'; $i++) {
+        if ($lines[$i] -match '^([A-Za-z_][\w-]*)\s*:(\s*)(.*)$') { $entries.Add(@{ key = $Matches[1]; raw = $Matches[3].Trim(); line = $i; tight = (-not $Matches[2] -and $Matches[3]) }) }
+        elseif ($lines[$i].Trim() -and $lines[$i] -notmatch '^\s*#') { $stray.Add($i) }
+    }
+    if ($i -ge $lines.Count) { return $null }
+    return @{ entries = $entries; stray = $stray; lines = $lines }
+}
+
 function Get-Frontmatter {
-    # 'key: value' lines between the two '---' fences. Quotes and [ ] around a value are
-    # dropped; other YAML shapes are not supported and read as missing.
+    # key -> value: a string, or a string[] for a flow sequence ([a/**, "b/**"]). Quotes are
+    # removed; other YAML shapes are not supported and read as missing.
     param([string]$Content)
     $map = @{}
-    $lines = @($Content -split "`n")
-    if ($lines.Count -lt 2 -or $lines[0].Trim() -ne '---') { return $map }
-    for ($i = 1; $i -lt $lines.Count -and $lines[$i].Trim() -ne '---'; $i++) {
-        if ($lines[$i] -match '^([A-Za-z_][\w-]*)\s*:\s*(.*)$') { $map[$Matches[1]] = $Matches[2].Trim() -replace '^\[(.*)\]$', '$1' -replace '^(["''])(.*)\1$', '$2' }
-    }
-    if ($i -ge $lines.Count) { return @{} }   # no closing fence: not frontmatter
+    $block = Read-FrontmatterBlock -Content $Content
+    if ($block) { foreach ($e in $block.entries) { $map[$e.key] = ConvertFrom-FrontmatterValue -Raw $e.raw } }
     return $map
 }
 
+function ConvertFrom-FrontmatterValue {
+    param([string]$Raw)
+    if ($Raw -match '^\[(.*)\]$') { return , @((Split-FlowSequence -Inner $Matches[1]) | ForEach-Object { ConvertFrom-YamlScalar -Text $_ }) }
+    return ConvertFrom-YamlScalar -Text $Raw
+}
+
+function ConvertFrom-YamlScalar {
+    # A quoted scalar without its quotes and escapes; anything else as written. A broken
+    # quoted value ('"a/**') keeps the reading of earlier versions: outer quotes dropped.
+    param([string]$Text)
+    if ($Text -match '^"((?:[^"\\]|\\.)*)"$') { return $Matches[1] -replace '\\(.)', '$1' }
+    if ($Text -match "^'((?:[^']|'')*)'$") { return $Matches[1] -replace "''", "'" }
+    return $Text -replace '^(["''])(.*)\1$', '$2'
+}
+
+function Split-FlowSequence {
+    # The items of a flow sequence's inside, split at commas outside quotes and outside a
+    # {a,b} alternation, still quoted as written.
+    param([string]$Inner)
+    $items = [System.Collections.Generic.List[string]]::new()
+    $sb = [System.Text.StringBuilder]::new()
+    $quote = ''
+    $depth = 0
+    for ($i = 0; $i -lt $Inner.Length; $i++) {
+        $c = $Inner[$i]
+        if ($quote) {
+            if ($c -eq '\' -and $quote -eq '"' -and $i + 1 -lt $Inner.Length) { [void]$sb.Append($c); $i++; $c = $Inner[$i] }
+            elseif ($c -eq $quote) { $quote = '' }
+        }
+        elseif ($c -eq '"' -or $c -eq "'") { $quote = [string]$c }
+        elseif ($c -eq '{') { $depth++ }
+        elseif ($c -eq '}' -and $depth -gt 0) { $depth-- }
+        elseif ($c -eq ',' -and $depth -eq 0) { $items.Add($sb.ToString().Trim()); [void]$sb.Clear(); continue }
+        [void]$sb.Append($c)
+    }
+    $items.Add($sb.ToString().Trim())
+    return , @($items | Where-Object { $_ })
+}
+
 function Split-GlobList {
-    # Commas separate globs, except inside a {a,b} alternation.
-    param([string]$Value)
-    # A glob quoted inside a flow list ([a/**, "b/**"]) loses its quotes.
-    return , @([regex]::Split($Value, ',(?![^{]*\})') | ForEach-Object { $_.Trim() -replace '^(["''])(.*)\1$', '$2' } | Where-Object { $_ })
+    # A list value is one glob per item. A single value is split at commas, except inside a
+    # {a,b} alternation: the form before globs were written as a list.
+    param([object]$Value)
+    if ($Value -is [array]) { return , @($Value | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) }
+    return , @([regex]::Split([string]$Value, ',(?![^{]*\})') | ForEach-Object { $_.Trim() -replace '^(["''])(.*)\1$', '$2' } | Where-Object { $_ })
+}
+
+function Test-FrontmatterYaml {
+    # Frontmatter a standard YAML parser rejects or reads differently from the checker. -Fix
+    # writes the canonical form: applies_to as one double-quoted glob or a list of them, any
+    # other value double-quoted when its plain form has a problem. A line that is not
+    # 'key: value' and a repeated key stay findings.
+    param([AgentDocsRuleSet]$Rules, [AgentDocsRepository]$Repo, [AgentDocsFindings]$Findings, [switch]$Fix)
+    if (-not $Rules.IsOn('frontmatter-yaml')) { return }
+    foreach ($d in $Repo.Docs) {
+        $block = Read-FrontmatterBlock -Content $Repo.ReadText($d.FullName)
+        if (-not $block) { continue }
+        $rel = "docs/$($d.Name)"
+        # A link is never written through (its target may lie outside the repository).
+        $writable = -not $d.LinkType
+        $lines = @($block.lines)
+        $rewritten = 0
+        $seen = @{}
+        foreach ($e in $block.entries) {
+            $at = "${rel}:$($e.line + 1)"
+            if ($seen.ContainsKey($e.key)) { $Findings.Add('frontmatter-yaml', $at, "'$($e.key)' appears twice: a YAML parser rejects a repeated key, the checker reads the last one") }
+            $seen[$e.key] = $true
+            $canonical = Format-FrontmatterValue -Key $e.key -Raw $e.raw
+            $valueProblem = Get-FrontmatterYamlProblem -Key $e.key -Raw $e.raw
+            # A value over several lines (a block scalar header, continuation lines) is the author's to join.
+            if ($e.raw -match '^[|>]' -or $block.stray -contains ($e.line + 1)) { $canonical = $null }
+            elseif ($null -eq $canonical -and $e.tight -and -not $valueProblem) { $canonical = $e.raw }
+            if ($Fix -and $writable -and $null -ne $canonical) { $lines[$e.line] = "$($e.key): $canonical"; $rewritten++; continue }
+            $problems = @(if ($e.tight) { "no blank after ':', so a YAML parser reads the whole line as one string" }; if ($valueProblem) { $valueProblem })
+            $hint = if ($null -eq $canonical) { '' } elseif ($writable) { ' (run with -Fix)' } else { ' (a link: -Fix leaves it alone)' }
+            if ($problems) { $Findings.Add('frontmatter-yaml', $at, "$($e.key): $($problems -join '; ')$hint") }
+        }
+        foreach ($i in $block.stray) { $Findings.Add('frontmatter-yaml', "${rel}:$($i + 1)", "Not a one-line 'key: value' entry: the checker skips the line, a YAML parser reads it") }
+        if ($rewritten -and -not (Update-Frontmatter -Repo $Repo -Path $d.FullName -Content ($lines -join "`n"))) {
+            $Findings.Add('frontmatter-yaml', $rel, "$rewritten frontmatter value(s) would be written in the canonical form (run without -WhatIf)")
+        }
+    }
+}
+
+function Get-FrontmatterYamlProblem {
+    # Why a standard YAML parser rejects a raw value or reads something other than the
+    # checker; $null when both read the same.
+    param([string]$Key, [string]$Raw)
+    if ($Raw -match '^\[(.*)\]$') {
+        foreach ($item in (Split-FlowSequence -Inner $Matches[1])) {
+            $problem = if ($item -match '^["'']') { Get-YamlQuotedProblem -Text $item }
+            elseif ($item -match '[\[\]{},]') { 'contains { } [ ] or , which YAML reads as structure inside a list' }
+            elseif (Test-YamlNonString -Text $item) { 'is a null, boolean or number to a YAML parser, not text' }
+            else { Get-YamlPlainProblem -Text $item }
+            if ($problem) { return "list item $item $problem" }
+        }
+        return $null
+    }
+    if ($Raw -match '^["'']') {
+        $problem = Get-YamlQuotedProblem -Text $Raw
+        if ($problem) { return $problem }
+    }
+    else {
+        $problem = Get-YamlPlainProblem -Text $Raw
+        if (-not $problem -and $Key -ne 'background' -and (Test-YamlNonString -Text $Raw)) { $problem = 'is a null, boolean or number to a YAML parser, not text' }
+        if ($problem) { return $problem }
+    }
+    if ($Key -eq 'applies_to') {
+        $count = (Split-GlobList -Value (ConvertFrom-YamlScalar -Text $Raw)).Count
+        if ($count -gt 1) { return "holds $count globs in one string: a YAML parser reads one string, the checker $count globs" }
+    }
+    return $null
+}
+
+function Get-YamlQuotedProblem {
+    param([string]$Text)
+    if ($Text -match '^"(?:[^"\\]|\\.)*"$') {
+        if ($Text -notmatch '^"(?:[^"\\]|\\["\\])*"$') { return 'uses a backslash escape other than \\ or \" - a YAML parser expands it, the checker does not' }
+        return $null
+    }
+    if ($Text -match "^'(?:[^']|'')*'$") { return $null }
+    return 'is not one closed quoted string: a YAML parser rejects it or reads only the quoted part'
+}
+
+function Test-YamlNonString {
+    # A plain value YAML 1.1 or 1.2 reads as null, boolean or number.
+    param([string]$Text)
+    return $Text -match '^(?i:~|null|true|false|yes|no|on|off|y|n|[-+]?(\d[\d_]*)?\.?\d+([eE][-+]?\d+)?|0x[0-9a-f]+|0o[0-7]+|[-+]?\.inf|\.nan)$'
+}
+
+function Get-YamlPlainProblem {
+    # The cases where an unquoted value is not a plain string to a YAML parser.
+    param([string]$Text)
+    $starts = @{ '*' = 'an alias'; '&' = 'an anchor'; '!' = 'a tag'; '{' = 'a flow mapping'; '[' = 'a flow sequence'; '|' = 'a block scalar'; '>' = 'a block scalar'; '#' = 'a comment'; ',' = 'a flow indicator'; ']' = 'a flow indicator'; '}' = 'a flow indicator'; '%' = 'a reserved indicator'; '@' = 'a reserved indicator'; '`' = 'a reserved indicator' }
+    if ($Text -and $starts.ContainsKey([string]$Text[0])) { return "starts with '$($Text[0])', which YAML reads as $($starts[[string]$Text[0]])" }
+    if ($Text -match '^[-?:](\s|$)') { return "starts with '$($Text[0]) ', which YAML reads as structure" }
+    if ($Text -match ':(\s|$)') { return "contains ': ', which YAML reads as a nested mapping" }
+    if ($Text -match '\s#') { return "contains ' #', which YAML reads as the start of a comment" }
+    return $null
+}
+
+function Format-FrontmatterValue {
+    # The canonical value, or $null when the raw value is canonical already or cannot be
+    # rewritten without guessing (a broken quoted value).
+    param([string]$Key, [string]$Raw)
+    $parts = if ($Raw -match '^\[(.*)\]$') { Split-FlowSequence -Inner $Matches[1] } else { @($Raw) }
+    if ($parts.Where({ $_ -match '^["'']' -and (Get-YamlQuotedProblem -Text $_) }, 'First')) { return $null }
+    if ($Key -eq 'applies_to') {
+        $globs = Split-GlobList -Value (ConvertFrom-FrontmatterValue -Raw $Raw)
+        if ($globs.Count -eq 0) { return $null }
+        $quoted = @($globs | ForEach-Object { ConvertTo-YamlDoubleQuoted -Text $_ })
+        $canonical = if ($quoted.Count -eq 1) { $quoted[0] } else { "[$($quoted -join ', ')]" }
+    }
+    elseif ($Raw -notmatch '^["''\[]' -and ((Get-YamlPlainProblem -Text $Raw) -or ($Key -ne 'background' -and (Test-YamlNonString -Text $Raw)))) { $canonical = ConvertTo-YamlDoubleQuoted -Text $Raw }
+    else { return $null }
+    if ($canonical -ceq $Raw) { return $null }
+    return $canonical
+}
+
+function ConvertTo-YamlDoubleQuoted {
+    param([string]$Text)
+    return '"' + $Text.Replace('\', '\\').Replace('"', '\"') + '"'
+}
+
+function Update-Frontmatter {
+    # Keeps the file's own line endings. False under -WhatIf or when declined.
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Low')]
+    [OutputType([bool])]
+    param([AgentDocsRepository]$Repo, [string]$Path, [string]$Content)
+    if (-not $PSCmdlet.ShouldProcess($Repo.Relative($Path), 'Write the frontmatter in the canonical form')) { return $false }
+    $eol = if ([System.IO.File]::ReadAllText($Path).Contains("`r`n")) { "`r`n" } else { "`n" }
+    $Repo.Write($Path, $Content.Replace("`n", $eol))
+    return $true
 }
 
 function Test-InvisibleCharacter {

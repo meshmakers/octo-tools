@@ -1,6 +1,6 @@
 ---
 description: Git repository cmdlets, test branches, CK version compare, CI cost report, dotnet kill and NuGet cache cleanup
-applies_to: modules/*GitRep*.psm1, modules/*TestBranch.psm1, modules/Compare-CkVersions.psm1, modules/Invoke-KillDotnet.psm1, modules/*NuGetPackages.psm1, modules/Remove-BinAndObjFolders.psm1
+applies_to: ["modules/*GitRep*.psm1", "modules/*TestBranch.psm1", "modules/Compare-CkVersions.psm1", "modules/Invoke-KillDotnet.psm1", "modules/*NuGetPackages.psm1", "modules/Remove-BinAndObjFolders.psm1"]
 ---
 
 ### Repository Management

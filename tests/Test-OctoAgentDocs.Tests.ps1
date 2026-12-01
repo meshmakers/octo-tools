@@ -257,6 +257,166 @@ Describe 'docs and frontmatter' {
     }
 }
 
+Describe 'frontmatter as YAML' {
+    BeforeAll {
+        function Get-YamlFixture {
+            # A fixture whose src/ and tests/ hold files, so every glob below matches one.
+            param([string]$Frontmatter, [switch]$Crlf)
+            $r = New-Fixture
+            Write-File (Join-Path $r 'tests/app.Tests.cs') "class T { }`n"
+            Write-File (Join-Path $r 'docs/one.md') "---`n$Frontmatter`n---`n# One`n" -Crlf:$Crlf
+            # Regenerate the routing table from this frontmatter without rewriting it.
+            $off = Join-Path $r '../yaml-off.json'
+            Write-File $off '{"schemaVersion":1,"rules":{"frontmatter-yaml":"off"}}'
+            Test-OctoAgentDocs -Path $r -Fix -ConfigPath $off 6>$null 3>$null | Out-Null
+            return $r
+        }
+    }
+    It 'routes the canonical form exactly like the form before it: <case>' -ForEach @(
+        @{ case = 'one glob'; old = 'applies_to: src/**'; canonical = 'applies_to: "src/**"' }
+        @{ case = 'several globs'; old = 'applies_to: src/**, tests/**'; canonical = 'applies_to: ["src/**", "tests/**"]' }
+        @{ case = 'a brace alternation'; old = 'applies_to: src/{app,lib}.cs, tests/**'; canonical = 'applies_to: ["src/{app,lib}.cs", "tests/**"]' }
+        @{ case = 'a leading **'; old = 'applies_to: **/app.cs'; canonical = 'applies_to: "**/app.cs"' }
+    ) {
+        $old = Get-Result (Get-YamlFixture "description: D.`n$old")
+        $new = Get-Result (Get-YamlFixture "description: D.`n$canonical")
+        @($new.data.routes[0].globs) | Should -Be @($old.data.routes[0].globs)
+        $new.data.findings.Count | Should -Be 0
+        @($old.data.findings | Where-Object { $_.severity -eq 'error' }).Count | Should -Be 0
+    }
+    It 'reads a single-quoted glob and a quoted list item with a comma in it' {
+        $res = Get-Result (Get-YamlFixture "description: D.`napplies_to: ['src/**', ""src/{app,x}.cs""]")
+        @($res.data.routes[0].globs) | Should -Be @('src/**', 'src/{app,x}.cs')
+        $res.data.findings.Count | Should -Be 0
+    }
+    It 'warns about <case>' -ForEach @(
+        @{ case = 'an unquoted glob that starts with *'; fm = 'applies_to: **/app.cs'; line = 3; expect = "starts with '\*', which YAML reads as an alias \(run with -Fix\)$" }
+        @{ case = 'an unquoted glob that starts with {'; fm = 'applies_to: {src,tests}/**'; line = 3; expect = "starts with '\{', which YAML reads as a flow mapping" }
+        @{ case = 'several globs in one plain string'; fm = 'applies_to: src/**, tests/**'; line = 3; expect = 'holds 2 globs in one string: a YAML parser reads one string, the checker 2 globs' }
+        @{ case = 'several globs in one quoted string'; fm = "applies_to: 'src/**, tests/**'"; line = 3; expect = 'holds 2 globs in one string' }
+        @{ case = 'an unquoted list item with a brace alternation'; fm = 'applies_to: [src/{app,x}.cs]'; line = 3; expect = 'list item src/\{app,x\}\.cs contains \{ \} \[ \] or ,' }
+        @{ case = "an unquoted ': ' in the description"; fm = "description: Build: how it works.`napplies_to: ""src/**"""; line = 2; expect = "^description: contains ': ', which YAML reads as a nested mapping \(run with -Fix\)$" }
+        @{ case = 'an unclosed quote, without offering -Fix'; fm = "description: D.`napplies_to: ""src/**"; line = 3; expect = 'is not one closed quoted string: a YAML parser rejects it or reads only the quoted part$' }
+        @{ case = 'a key without a blank after the colon'; fm = "description:D.`napplies_to: ""src/**"""; line = 2; expect = "^description: no blank after ':', so a YAML parser reads the whole line as one string \(run with -Fix\)$" }
+        @{ case = 'a backslash escape the checker does not expand'; fm = "description: ""Tab\there.""`napplies_to: ""src/**"""; line = 2; expect = 'uses a backslash escape other than' }
+        @{ case = 'a description YAML reads as a boolean'; fm = "description: yes`napplies_to: ""src/**"""; line = 2; expect = '^description: is a null, boolean or number to a YAML parser, not text \(run with -Fix\)$' }
+    ) {
+        $f = @(Get-RuleFinding (Get-Result (Get-YamlFixture $(if ($fm -match '^description') { $fm } else { "description: D.`n$fm" }))) 'frontmatter-yaml')
+        $f.Count | Should -Be 1
+        $f[0].severity | Should -Be 'warn'
+        $f[0].file | Should -Be "docs/one.md:$line"
+        $f[0].message | Should -Match $expect
+    }
+    It 'warns about a value spread over two lines and a repeated key' {
+        $f = @(Get-RuleFinding (Get-Result (Get-YamlFixture "description: D.`n  more text`napplies_to: ""src/**""`napplies_to: ""tests/**""")) 'frontmatter-yaml')
+        @($f.file) | Should -Be @('docs/one.md:5', 'docs/one.md:3')
+        $f[0].message | Should -Match "^'applies_to' appears twice"
+        $f[1].message | Should -Match "^Not a one-line 'key: value' entry"
+    }
+    It 'does not take background: true for a misread boolean' {
+        (Get-RuleFinding (Get-Result (Get-YamlFixture "description: D.`nbackground: true")) 'frontmatter-yaml').Count | Should -Be 0
+    }
+    It 'reads a description written as a list as before, joined with commas' {
+        $r = Get-YamlFixture "description: [A, B]`napplies_to: ""src/**"""
+        (Get-Result $r).data.routes[0].description | Should -BeExactly 'A, B'
+    }
+    It '-Fix writes a key without a blank after the colon with the blank' {
+        $r = Get-YamlFixture "description:D.`napplies_to:src/**"
+        Test-OctoAgentDocs -Path $r -Fix 6>$null | Out-Null
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`ndescription: D.`napplies_to: ""src/**""`n---`n# One`n"
+    }
+    It '-Fix reports a linked doc instead of writing through the link, and still writes the rest' {
+        $r = Get-YamlFixture "description: D.`napplies_to: ""src/**"""
+        $target = Join-Path (New-TempDir) 'linked.md'
+        Write-File $target "---`ndescription: L.`napplies_to: **/app.cs`n---`n# L`n"
+        # Windows without the symlink privilege: a hard link is a link to the checker as well.
+        $link = New-Item -ItemType SymbolicLink -Path (Join-Path $r 'docs/two.md') -Target $target -ErrorAction SilentlyContinue
+        if (-not $link) { New-Item -ItemType HardLink -Path (Join-Path $r 'docs/two.md') -Target $target | Out-Null }
+        $res = Get-Result $r @{ Fix = $true }
+        (Get-RuleFinding $res 'frontmatter-yaml')[0].message | Should -Match '\(a link: -Fix leaves it alone\)$'
+        [System.IO.File]::ReadAllText($target) | Should -Match 'applies_to: \*\*/app\.cs'
+        @($res.data.filesWritten) | Should -Contain 'AGENTS.md'
+    }
+    It 'stays a warning in mode enforce, so the old form does not fail a pipeline before the sweep' {
+        $r = Get-YamlFixture "description: D.`napplies_to: **/app.cs"
+        { Test-OctoAgentDocs -Path $r -Mode enforce 6>$null } | Should -Not -Throw
+    }
+    It '-Fix writes the canonical form, keeps everything else, and a second run writes nothing' {
+        $r = Get-YamlFixture "description: Build: how it works.`napplies_to: **/app.cs, tests/**`n# a comment`nowner: team"
+        $p = Join-Path $r 'docs/one.md'
+        $res = Get-Result $r @{ Fix = $true }
+        @($res.data.filesWritten) | Should -Contain 'one.md'
+        [System.IO.File]::ReadAllText($p) | Should -BeExactly "---`ndescription: ""Build: how it works.""`napplies_to: [""**/app.cs"", ""tests/**""]`n# a comment`nowner: team`n---`n# One`n"
+        @($res.data.routes[0].globs) | Should -Be @('**/app.cs', 'tests/**')
+        $res.data.routes[0].description | Should -BeExactly 'Build: how it works.'
+        $res.data.findings.Count | Should -Be 0
+        @((Get-Result $r @{ Fix = $true }).data.filesWritten) | Should -Not -Contain 'one.md'
+    }
+    It '-Fix keeps CRLF line endings and escapes quotes and backslashes' {
+        $r = Get-YamlFixture "description: Say ""hi"": now.`napplies_to: src/**" -Crlf
+        Test-OctoAgentDocs -Path $r -Fix 6>$null | Out-Null
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`r`ndescription: ""Say \""hi\"": now.""`r`napplies_to: ""src/**""`r`n---`r`n# One`r`n"
+        (Get-Result $r).data.routes[0].description | Should -BeExactly 'Say "hi": now.'
+    }
+    It '-Fix -WhatIf names the rewrite and writes nothing' {
+        $r = Get-YamlFixture "description: D.`napplies_to: **/app.cs"
+        $p = Join-Path $r 'docs/one.md'
+        $before = [System.IO.File]::ReadAllText($p)
+        $f = @(Get-RuleFinding (Get-Result $r @{ Fix = $true; WhatIf = $true }) 'frontmatter-yaml')
+        $f[0].message | Should -Match '^1 frontmatter value\(s\) would be written in the canonical form \(run without -WhatIf\)$'
+        [System.IO.File]::ReadAllText($p) | Should -BeExactly $before
+    }
+    It '-Fix leaves an unclosed quote and a value spread over two lines to the author' {
+        $text = "description: D.`n  more text`napplies_to: ""src/**"
+        $r = Get-YamlFixture $text
+        $res = Get-Result $r @{ Fix = $true }
+        @($res.data.filesWritten) | Should -Not -Contain 'one.md'
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`n$text`n---`n# One`n"
+        (Get-RuleFinding $res 'frontmatter-yaml').Count | Should -Be 2
+    }
+    It '-Fix leaves a block scalar and a value with continuation lines alone: <case>' -ForEach @(
+        @{ case = 'a folded block scalar'; text = "description: >-`n  Long text.`napplies_to: ""src/**""" }
+        @{ case = 'a literal block scalar without continuation'; text = "description: |`napplies_to: ""src/**""" }
+        @{ case = 'an anchor with a continuation line'; text = "description: &d Text`n  more.`napplies_to: ""src/**""" }
+    ) {
+        $r = Get-YamlFixture $text
+        $res = Get-Result $r @{ Fix = $true }
+        @($res.data.filesWritten) | Should -Not -Contain 'one.md'
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`n$text`n---`n# One`n"
+        (Get-RuleFinding $res 'frontmatter-yaml' | Where-Object { $_.file -eq 'docs/one.md:2' }).message | Should -Not -Match 'run with -Fix'
+    }
+    It 'reports both problems of a key without a blank and an unclosed quote, and -Fix leaves the line alone' {
+        $text = "description:""abc`napplies_to: ""src/**"""
+        $r = Get-YamlFixture $text
+        $res = Get-Result $r @{ Fix = $true }
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`n$text`n---`n# One`n"
+        $f = @(Get-RuleFinding $res 'frontmatter-yaml')
+        $f.Count | Should -Be 1
+        $f[0].message | Should -BeExactly "description: no blank after ':', so a YAML parser reads the whole line as one string; is not one closed quoted string: a YAML parser rejects it or reads only the quoted part"
+    }
+    It 'flags an unquoted list item YAML reads as a boolean or number, and -Fix quotes it' {
+        $r = Get-YamlFixture "description: D.`napplies_to: [src/**, 2024]"
+        (Get-RuleFinding (Get-Result $r) 'frontmatter-yaml')[0].message | Should -Match '^applies_to: list item 2024 is a null, boolean or number to a YAML parser, not text \(run with -Fix\)$'
+        Test-OctoAgentDocs -Path $r -Fix 6>$null 3>$null | Out-Null
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -Match 'applies_to: \["src/\*\*", "2024"\]'
+    }
+    It 'is silent and -Fix writes nothing when the rule is off' {
+        $r = Get-YamlFixture "description: D.`napplies_to: **/app.cs"
+        Set-Override $r '{"schemaVersion":1,"rules":{"frontmatter-yaml":"off"}}'
+        $res = Get-Result $r @{ Fix = $true }
+        (Get-RuleFinding $res 'frontmatter-yaml').Count | Should -Be 0
+        @($res.data.filesWritten) | Should -Not -Contain 'one.md'
+    }
+    It 'explains the rule like every other rule' {
+        $out = Get-Output { Test-OctoAgentDocs -Explain frontmatter-yaml }
+        ($out | Where-Object { $_ -match '^\s+rule frontmatter-yaml\s+\[warn\]' }).Count | Should -Be 1
+        ($out | Where-Object { $_ -match '^\s+why: Editors, doc generators and other agents' }).Count | Should -Be 1
+        ($out | Where-Object { $_ -match '^\s+fix: Run Test-OctoAgentDocs -Fix' }).Count | Should -Be 1
+        $r = Get-YamlFixture "description: D.`napplies_to: **/app.cs"
+        @((Get-Result $r @{ Explain = $true }).data.explanations.rule) | Should -Be @('frontmatter-yaml')
+    }
+}
+
 Describe 'routing table and -Fix' {
     It 'reports a stale table, and -Fix -WhatIf names the rewrite without writing' {
         $r = New-Fixture -NoFix

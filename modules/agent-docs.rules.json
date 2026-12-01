@@ -51,6 +51,10 @@
         "maxDescription": 160
       }
     ],
+    "frontmatter-yaml": [
+      "warn",
+      {}
+    ],
     "doc-reachable": [
       "error",
       {}
@@ -160,6 +164,11 @@
       "tier": 3,
       "why": "The description is what the routing table and an agent use to decide whether to open the doc at all.",
       "fix": "Add a frontmatter block with a one-line description under the length limit."
+    },
+    "frontmatter-yaml": {
+      "tier": 3,
+      "why": "Editors, doc generators and other agents read the frontmatter with a standard YAML parser. An unquoted value that starts with '*' or '{' is an alias or a flow mapping there, ': ' starts a nested mapping, and several globs in one string are one string, so those tools reject the block or route differently from the checker.",
+      "fix": "Run Test-OctoAgentDocs -Fix: it writes applies_to as one double-quoted glob or a list of them (applies_to: [\"src/**\", \"tests/**\"]) and double-quotes any other value whose plain form a parser misreads. Join a value spread over several lines into one line and remove a repeated key by hand."
     },
     "doc-reachable": {
       "tier": 3,

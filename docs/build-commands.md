@@ -1,6 +1,6 @@
 ---
 description: Invoke-BuildAll, Invoke-BuildRange, Invoke-Build, lane isolation, build order and the CK intermediate-version sync
-applies_to: modules/Invoke-Build*.psm1, modules/OctoBuildOrder.psm1, modules/Sync-OctoCk*.psm1, modules/scripts/**, tests/BuildRange.Tests.ps1
+applies_to: ["modules/Invoke-Build*.psm1", "modules/OctoBuildOrder.psm1", "modules/Sync-OctoCk*.psm1", "modules/scripts/**", "tests/BuildRange.Tests.ps1"]
 ---
 
 ### Building

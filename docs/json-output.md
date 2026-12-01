@@ -1,6 +1,6 @@
 ---
 description: The -Json envelope and the -EventsFile build event file that octo-tools commands share
-applies_to: modules/OctoJsonOutput.psm1, tests/BuildEvents.Tests.ps1
+applies_to: ["modules/OctoJsonOutput.psm1", "tests/BuildEvents.Tests.ps1"]
 ---
 
 ### Machine-readable output (`-Json`)
