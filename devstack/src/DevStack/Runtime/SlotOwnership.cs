@@ -35,7 +35,8 @@ public sealed class SlotPrefixClaim
 ///             the daemon that created the slot. A prefix another daemon claims is never dropped, started or handed out.
 ///         </item>
 ///         <item>
-///             A development daemon (<c>--dev</c>, or any daemon that is not the shared one) derives prefixes d&lt;index&gt;, skips
+///             A development daemon (<c>--dev</c>, a Debug build, or a daemon neither run by the service manager nor on the shared state
+///             folder) derives prefixes d&lt;index&gt;, never starts or drops a slot of another prefix, skips
 ///             every index, port offset and prefix the shared daemon lists (its state.json, read-only, and its devstack.yaml), and
 ///             refuses a destructive step on a slot the shared daemon lists or that it holds no claim for.
 ///         </item>
@@ -402,6 +403,8 @@ public sealed class SlotOwnership
                 $"(index {slot.Index}, prefix {slot.Prefix}) of this development daemon; its data may be the shared daemon's. Nothing was dropped.");
         }
 
+        RequireDevelopmentPrefix(slot, $"{step} refused", "Nothing was dropped.");
+
         if (claim == null)
         {
             throw new SlotOwnershipException(
@@ -447,7 +450,26 @@ public sealed class SlotOwnership
                 $"{foreign.Describe()} - the two would share ports or data. Give the slot another index or prefix in devstack.dev.yaml.");
         }
 
+        if (Development)
+        {
+            RequireDevelopmentPrefix(slot, $"Slot '{slot.Name}' of this development daemon is not started", "Give it a d-prefix in devstack.dev.yaml.");
+        }
+
         Claim(slot);
+    }
+
+    /// <summary>
+    ///     A development daemon starts and drops only d-prefixes: a slot of another prefix (one from before the guard, or configured
+    ///     by hand) may hold another daemon's data, so it is neither claimed nor dropped.
+    /// </summary>
+    private static void RequireDevelopmentPrefix(SlotInfo slot, string refusal, string outcome)
+    {
+        if (!slot.Prefix.StartsWith(SlotRules.DevelopmentPrefixLetter, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SlotOwnershipException(
+                $"{refusal}: prefix {slot.Prefix} (slot '{slot.Name}', index {slot.Index}) is not a development prefix; a development daemon " +
+                $"starts and drops only {SlotRules.DevelopmentPrefixLetter}-prefixes. {outcome}");
+        }
     }
 
     /// <summary>

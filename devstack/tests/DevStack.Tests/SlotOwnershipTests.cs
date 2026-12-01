@@ -249,6 +249,30 @@ public sealed class SlotOwnershipTests : IDisposable
     }
 
     [Fact]
+    public async Task Dev_daemon_neither_starts_nor_drops_a_slot_without_a_d_prefix()
+    {
+        // A prefix the shared daemon does not list, but not a development prefix: it may hold another daemon's data.
+        WriteSharedState(SharedState);
+        var ownership = Development();
+        var (supervisor, cleanup, state) = Create(ownership, "slots:\n  legacy: { index: 4, prefix: s4 }");
+
+        var start = () => supervisor.StartStackAsync("agent", new StartSpec { Slot = "legacy" }, null, false, false, TimeSpan.FromSeconds(1), CancellationToken.None);
+
+        (await start.Should().ThrowAsync<SlotOwnershipException>()).Which.Message.Should().Contain("not started").And.Contain("d-prefixes");
+        File.Exists(Path.Combine(Claims, "s4.json")).Should().BeFalse("a refused start claims nothing");
+
+        var old = new SlotInfo("old", 6, 600, "s6");
+        ownership.Claim(old);
+        state.RetireSlot("old", 6, new RetiredSlot { Name = "old", Prefix = "s6", PortOffset = 600, RetiredAt = DateTimeOffset.Now });
+        SeedData("s6");
+
+        var drop = () => cleanup.DropRetiredAsync("agent", 6, null, Ct);
+
+        (await drop.Should().ThrowAsync<SlotOwnershipException>()).Which.Message.Should().Contain("not a development prefix");
+        _data.Mongo.Dropped.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Dev_drop_of_a_slot_whose_name_the_shared_daemon_lists_is_refused()
     {
         // Different prefix and index, same name: the octo-cli installation local-<name> and its contexts are machine-wide.
