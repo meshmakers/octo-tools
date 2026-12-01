@@ -20,6 +20,8 @@ the profile or add the folder to `$env:PSModulePath` yourself; also for `powersh
 - `./tests/Invoke-ParallelPester.ps1 [-Path <folder|files>] [-ThrottleLimit <n>] [-PassThru [-IncludePassed]]` runs every `*.Tests.ps1`
   in its own pwsh process (default: up to 8 at a time, biggest files first) and merges the results; exit code 1 when any
   file has a failed test, a failed block or container, no result or no test at all (`tests/ParallelPester.Tests.ps1`).
+  A file whose test waits for input (its job reads `Blocked`: `Read-Host`, a confirmation, a mandatory parameter left
+  out) is ended unread and fails with "waited for input", instead of handing the prompt to the runner.
   `-IncludePassed` adds the names of the passed tests to each file of the `-PassThru` result.
 - One or a few files through octo-devstack: `lane_test(repo="octo-tools", project=["Pester"], filter="StartOctoJobHost")`
   (`Invoke-OctoTestRun -project Pester -filter <files>`; the filter of the Pester project is a file selection, see

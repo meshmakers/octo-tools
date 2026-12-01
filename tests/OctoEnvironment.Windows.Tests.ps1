@@ -50,29 +50,27 @@ Describe 'Network git calls are bounded and non-interactive (AB#8955)' {
     It 'an ssh that never answers is stopped after the timeout' {
         $repo = New-SshFakeRepo 'hang' 'sleep 600'
         $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '3'
-        $watch = [Diagnostics.Stopwatch]::StartNew()
         $result = InModuleScope OctoEnvironment -Parameters @{ repo = $repo } {
             Invoke-OctoEnvironmentGit -path $repo -arguments @('ls-remote', '--symref', 'origin', 'HEAD') -noPrompt
         }
-        $watch.Stop()
+        # A call that waited for the ssh instead would end only after its 600 s, and not as timed out; no time is asserted.
         $result.TimedOut | Should -BeTrue
         $result.ExitCode | Should -Not -Be 0
         "$($result.Output)" | Should -Match 'did not finish within 3 s'
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 30
     }
 
     It 'the base falls back to the last fetched ref with a warning, without waiting for the fetch as well' {
-        $repo = New-SshFakeRepo 'hang-base' 'sleep 600'
-        $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '3'
-        $watch = [Diagnostics.Stopwatch]::StartNew()
+        # The ssh writes one line per start: the number of lines is the number of network calls that were tried.
+        $starts = Join-Path $TestDrive 'ssh/hang-base-starts.txt'
+        $repo = New-SshFakeRepo 'hang-base' "echo started >> '$($starts -replace '\\', '/')'; sleep 600"
+        $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '15'
         $base = InModuleScope OctoEnvironment -Parameters @{ repo = $repo } { Resolve-OctoEnvironmentBase -source $repo }
-        $watch.Stop()
         $base.Ref | Should -Be 'origin/main'
         $base.Fetched | Should -BeFalse
         $base.Commit | Should -Be (Invoke-TestGit $repo rev-parse HEAD)
-        "$($base.Warnings)" | Should -Match 'origin did not answer .*did not finish within 3 s.* origin/main is used as last fetched'
-        # one timeout (ls-remote), not two (ls-remote + fetch)
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 20
+        "$($base.Warnings)" | Should -Match 'origin did not answer .*did not finish within 15 s.* origin/main is used as last fetched'
+        # one network call (ls-remote) that timed out, not two (ls-remote + fetch); no time is asserted
+        @(Get-Content -LiteralPath $starts).Count | Should -Be 1
     }
 
     It 'ssh runs with BatchMode and ConnectTimeout and keeps the configured ssh command' {
@@ -101,17 +99,20 @@ Describe 'Network git calls are bounded and non-interactive (AB#8955)' {
     }
 
     It 'a host that timed out is skipped at once by the next call' {
-        $repo = New-SshFakeRepo 'hang-twice' 'sleep 600'
-        $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '2'
+        # The ssh writes one line per start: the next call must not start it again (no time is asserted).
+        $starts = Join-Path $TestDrive 'ssh/hang-twice-starts.txt'
+        $repo = New-SshFakeRepo 'hang-twice' "echo started >> '$($starts -replace '\\', '/')'; sleep 600"
+        $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '15'
         InModuleScope OctoEnvironment -Parameters @{ repo = $repo } {
             (Invoke-OctoEnvironmentGit -path $repo -arguments @('ls-remote', 'origin', 'HEAD') -noPrompt).TimedOut | Should -BeTrue
-            $watch = [Diagnostics.Stopwatch]::StartNew()
-            $second = Invoke-OctoEnvironmentGit -path $repo -arguments @('fetch', '--quiet', 'origin', 'main') -noPrompt
-            $watch.Stop()
-            $second.TimedOut | Should -BeTrue
-            "$($second.Output)" | Should -Match 'skipped: example\.invalid did not answer within 2 s'
-            $watch.Elapsed.TotalSeconds | Should -BeLessThan 2
         }
+        @(Get-Content -LiteralPath $starts).Count | Should -Be 1
+        $second = InModuleScope OctoEnvironment -Parameters @{ repo = $repo } {
+            Invoke-OctoEnvironmentGit -path $repo -arguments @('fetch', '--quiet', 'origin', 'main') -noPrompt
+        }
+        $second.TimedOut | Should -BeTrue
+        "$($second.Output)" | Should -Match 'skipped: example\.invalid did not answer within 15 s'
+        @(Get-Content -LiteralPath $starts).Count | Should -Be 1
     }
 
     It 'plink gets -batch instead of OpenSSH options; a GIT_SSH program is left alone' {

@@ -783,12 +783,11 @@ Describe 'The CTRL_BREAK helper process (AB#9377)' {
 
     It 'kills a helper that does not return within the timeout and reports it as not sent' {
         Mock -ModuleName OctoDevStack Get-OctoDevStackNativeCommand { $script:Pwsh } -ParameterFilter { $Name -eq 'dotnet' }
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
 
         $sent = InModuleScope OctoDevStack -Parameters @{ dll = $script:Sleeper } { param($dll) Send-OctoDevStackCtrlBreak -ProcessId 4711 -Dll $dll -TimeoutSeconds 2 }
 
+        # A helper that was waited for to its end would exit with 0 and count as sent; no time is asserted.
         $sent | Should -BeFalse
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 15
     }
 
     It 'reports a helper that ends with 0 as sent, and never throws when dotnet is missing' {

@@ -90,6 +90,23 @@ Describe 'Invoke-ParallelPester' {
         ($result.Files | Where-Object File -eq 'Nothing.Tests.ps1').Error | Should -Be 'the file ran no test'
     }
 
+    It 'fails a file whose test waits for input and says so, instead of waiting with it' {
+        # A job has no console: a mandatory parameter left out makes the job wait for input (state Blocked). The runner
+        # must end such a file as failed and name the prompt, not report it as running or wait for it.
+        $suite = New-SampleSuite 'prompt' @{
+            'A.Tests.ps1'      = $script:Passing
+            'Prompt.Tests.ps1' = "Describe 'prompt' { It 'asks' { Microsoft.PowerShell.Core\Wait-Job } }"
+        }
+
+        $result = & $script:Runner -Path $suite -PassThru
+
+        $result.Success | Should -BeFalse
+        ($result.Files | Where-Object File -eq 'A.Tests.ps1').Success | Should -BeTrue
+        $prompt = $result.Files | Where-Object File -eq 'Prompt.Tests.ps1'
+        $prompt.Success | Should -BeFalse
+        $prompt.Error | Should -BeLike '*job state Blocked*waited for input*'
+    }
+
     It 'sets the exit code: 1 when a file fails, 0 when all pass' {
         $red = New-SampleSuite 'exit-red' @{ 'B.Tests.ps1' = $script:Failing }
         $green = New-SampleSuite 'exit-green' @{ 'A.Tests.ps1' = $script:Passing }
