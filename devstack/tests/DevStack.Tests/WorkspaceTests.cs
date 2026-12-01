@@ -296,7 +296,7 @@ public sealed class WorkspaceTests : IDisposable
         store.TakeOver(legacy, store.Workspace)!.Should().Contain("defaultCheckout removed");
 
         File.ReadAllText(store.ConfigPath).Should().NotContain("defaultCheckout:");
-        File.Exists(store.ConfigPath + ".tmp").Should().BeFalse("the take-over writes a temporary file and moves it in place");
+        Directory.GetFiles(Path.GetDirectoryName(store.ConfigPath)!, "*.tmp").Should().BeEmpty("the take-over writes a temporary file and moves it in place");
         store.Load().DefaultCheckout.Should().Be("branches/main", "the workspace's lane, the same folder the file named");
     }
 

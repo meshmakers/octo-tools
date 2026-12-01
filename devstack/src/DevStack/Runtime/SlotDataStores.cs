@@ -279,14 +279,14 @@ public sealed class LocalOctoCliSlotData(DevStackConfig config, IPwshRunner pwsh
             list.Remove(match);
         }
 
-        var temp = file + ".tmp";
-        File.WriteAllText(temp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        if (!OperatingSystem.IsWindows())
+        SharedFile.Write(file, temp =>
         {
-            File.SetUnixFileMode(temp, File.GetUnixFileMode(file));
-        }
-
-        SharedFile.Replace(temp, file);
+            File.WriteAllText(temp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(temp, File.GetUnixFileMode(file));
+            }
+        });
         return (true, backup);
     }
 }

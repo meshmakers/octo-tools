@@ -238,9 +238,7 @@ public sealed class LaneClaims(TimeProvider? time = null)
             .AppendLine("Release it with lease_release on octo-devstack instead of deleting this file.")
             .ToString();
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        var temp = file + ".tmp";
-        File.WriteAllText(temp, text);
-        Common.SharedFile.Replace(temp, file);
+        Common.SharedFile.WriteAllText(file, text);
     }
 
     private void RemoveLocked((string Lane, string Resource) claim)

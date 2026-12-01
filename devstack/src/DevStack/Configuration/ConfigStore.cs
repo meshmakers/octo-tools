@@ -135,9 +135,7 @@ public sealed class ConfigStore
             var header = $"# Taken over from {legacyPath} on {DateTime.Now:yyyy-MM-dd}{note}.";
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
             // Whole or not at all: a half-written file would exist and stop every later take-over.
-            var temp = ConfigPath + ".tmp";
-            File.WriteAllText(temp, header + "\n" + content);
-            Common.SharedFile.Replace(temp, ConfigPath);
+            Common.SharedFile.WriteAllText(ConfigPath, header + "\n" + content);
             return $"{header[2..]} The old file is no longer read and can be deleted.";
         }
     }
@@ -358,9 +356,7 @@ public sealed class ConfigStore
             Validate(config, ConfigPath);
             var yaml = Serialize(config);
             File.Copy(ConfigPath, ConfigPath + ".bak", overwrite: true);
-            var temp = ConfigPath + ".tmp";
-            File.WriteAllText(temp, yaml);
-            Common.SharedFile.Replace(temp, ConfigPath);
+            Common.SharedFile.WriteAllText(ConfigPath, yaml);
             return config;
         }
     }

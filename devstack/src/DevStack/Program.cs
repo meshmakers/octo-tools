@@ -248,6 +248,7 @@ builder.Logging.AddSimpleConsole(o =>
 
 var journal = new DaemonJournal(paths, url.TrimEnd('/'), configPath, development);
 var state = new StateStore(paths);
+state.RemoveStaleTemps();
 var persisted = state.Load();
 // A lane's lease was held by "env:<lane>" before the lane vocabulary: a restored one keeps belonging to the lane.
 var restoredLeases = persisted.LeasesBySlot().ToDictionary(l => l.Key, l => l.Value with { Owner = EnvironmentDiscovery.CurrentLeaseOwner(l.Value.Owner) });

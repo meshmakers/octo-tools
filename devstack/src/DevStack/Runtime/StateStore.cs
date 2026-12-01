@@ -157,6 +157,20 @@ public sealed class StateStore(DevStackPaths paths)
     private readonly Lock _lock = new();
     private PersistedState _state = new();
 
+    /// <summary>
+    ///     How old a temporary file of a write must be before <see cref="RemoveStaleTemps"/> deletes it as left behind by a
+    ///     crash: far beyond the milliseconds between write and replace, so a live writer of the folder is never hit.
+    /// </summary>
+    internal static readonly TimeSpan StaleTempAge = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    ///     The daemon's start: deletes the temporary files (<see cref="SharedFile.TempFor"/>) that a writer which ended between
+    ///     write and replace left in the state and job folders - each write has a name of its own, so no later write
+    ///     overwrites them. Returns how many went.
+    /// </summary>
+    public int RemoveStaleTemps() =>
+        SharedFile.RemoveStaleTemps(Paths.StateDirectory, StaleTempAge) + SharedFile.RemoveStaleTemps(Paths.BuildLogDirectory, StaleTempAge);
+
     public PersistedState Load()
     {
         lock (_lock)
@@ -318,10 +332,14 @@ public sealed class StateStore(DevStackPaths paths)
         }
     }
 
+    /// <summary>Runs between writing the temporary file and replacing the state file (tests: another writer of the folder).</summary>
+    internal Action<string>? BeforeReplace { get; init; }
+
+    // A temporary file per write: another StateStore on the same folder (a second BuildQueue in the restart tests) must
+    // not move it away. The lock only orders the writes of this instance.
     private void WriteLocked()
     {
-        var temp = Paths.StateFile + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(_state, Options));
-        Common.SharedFile.Replace(temp, Paths.StateFile);
+        var json = JsonSerializer.Serialize(_state, Options);
+        SharedFile.Write(Paths.StateFile, temp => File.WriteAllText(temp, json), BeforeReplace);
     }
 }

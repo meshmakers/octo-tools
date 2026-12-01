@@ -424,14 +424,14 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
             list.Add(entry.DeepClone());
         }
 
-        var temp = file + ".tmp";
-        File.WriteAllText(temp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        if (!OperatingSystem.IsWindows() && File.Exists(file))
+        Common.SharedFile.Write(file, temp =>
         {
-            File.SetUnixFileMode(temp, File.GetUnixFileMode(file));
-        }
-
-        Common.SharedFile.Replace(temp, file);
+            File.WriteAllText(temp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            if (!OperatingSystem.IsWindows() && File.Exists(file))
+            {
+                File.SetUnixFileMode(temp, File.GetUnixFileMode(file));
+            }
+        });
         return (backup, replaced);
     }
 

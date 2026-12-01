@@ -81,9 +81,7 @@ public sealed class BuildHistory
 
             try
             {
-                var temp = _file + ".tmp";
-                File.WriteAllText(temp, JsonSerializer.Serialize(new HistoryFile { Series = _series.Values.ToList() }, Json));
-                SharedFile.Replace(temp, _file);
+                SharedFile.WriteAllText(_file, JsonSerializer.Serialize(new HistoryFile { Series = _series.Values.ToList() }, Json));
             }
             catch (IOException)
             {

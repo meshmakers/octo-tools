@@ -252,8 +252,6 @@ public sealed class DaemonJournal
 
     private void Write(IEnumerable<DaemonEvent> events)
     {
-        var temp = _file + ".tmp";
-        File.WriteAllLines(temp, events.Select(e => JsonSerializer.Serialize(e, Options)));
-        Common.SharedFile.Replace(temp, _file);
+        Common.SharedFile.WriteAllLines(_file, events.Select(e => JsonSerializer.Serialize(e, Options)));
     }
 }

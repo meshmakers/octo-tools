@@ -100,9 +100,7 @@ internal sealed class BuildJobStore(string directory)
     public void Save(JobRecord record)
     {
         var file = PathOf(record.Id);
-        var temp = file + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(record, Options));
-        Common.SharedFile.Replace(temp, file);
+        Common.SharedFile.WriteAllText(file, JsonSerializer.Serialize(record, Options));
     }
 
     /// <summary>Every readable job file, oldest job first; an unreadable one is set aside as <c>.corrupt</c> and reported.</summary>

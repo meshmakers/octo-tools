@@ -35,9 +35,7 @@ public static class ServiceFiles
 
             var content = Render(shifted, slot, slotDirectory, service, repoPath, file);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            var temp = target + ".tmp";
-            File.WriteAllText(temp, content);
-            Common.SharedFile.Replace(temp, target);
+            Common.SharedFile.WriteAllText(target, content);
             written.Add(target);
         }
 
