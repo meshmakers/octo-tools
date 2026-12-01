@@ -123,12 +123,13 @@ try {
             $job = Start-Job -ScriptBlock $runFile -ArgumentList $file.FullName, $pesterManifest -WorkingDirectory $PWD.ProviderPath
             $running.Add([pscustomobject]@{ File = $file; Job = $job; Watch = [System.Diagnostics.Stopwatch]::StartNew() })
         }
-        $finished = @($running | Where-Object { $_.Job.State -notin @('Running', 'NotStarted') })
+        # The state is read once per job and kept: a job that only paused (Blocked: its test asked the host for input)
+        # reads Running again by the time it is reported, and it must never be received.
+        $finished = @($running | ForEach-Object { [pscustomobject]@{ Entry = $_; State = "$($_.Job.State)" } } | Where-Object { $_.State -notin @('Running', 'NotStarted') })
         if ($finished.Count -eq 0) { Start-Sleep -Milliseconds 100; continue }
-        foreach ($entry in $finished) {
-            # The state that ended the wait: a job that only paused (Blocked: its test asked the host for input) reads
-            # Running again by the time it is reported.
-            $seenState = "$($entry.Job.State)"
+        foreach ($seen in $finished) {
+            $entry = $seen.Entry
+            $seenState = $seen.State
             $entry.Watch.Stop()
             [void]$running.Remove($entry)
             $jobErrors = @()

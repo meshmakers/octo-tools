@@ -137,7 +137,7 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
     }
 
     # Job types whose StopJob() blocks until released (by a test, or a time a test sets after its start, at most
-    # 20 s) or throws, whose job reaches Stopped only some time after StopJob() returned, and whose state a test
+    # 300 s) or throws, whose job reaches Stopped only some time after StopJob() returned, and whose state a test
     # sets; a disposable that records its Dispose().
     if (-not ('OctoTestDisposable' -as [type])) {
         Add-Type -TypeDefinition @'
