@@ -705,7 +705,10 @@ and test in parallel. A test asserts behaviour, never how long something took:
   `watch.Elapsed.Should().BeLessThan(...)` as the proof that something happened "at once" or "did not wait".
 - **Assert the condition instead.** Say what a slow or waiting implementation would do differently and check that:
   the state of a job when the call returned, which jobs a stop waited for (a pass-through mock or wrapper that records
-  the calls), how many probes ran, the value a call returned after its limit.
+  the calls), how many probes ran, the value a call returned after its limit. A pass-through mock in Pester 5 splats
+  `@PesterBoundParameters`, never `@PSBoundParameters` (empty in a mock body): the real command would then miss its
+  mandatory parameters and prompt, and a test file in `Invoke-ParallelPester.ps1` runs in a job without a console, so
+  the prompt stops the whole file (the runner reports it as "job state Blocked ... waited for input").
 - **Inject the clock** where the code under test decides by time: `TimeProvider` in the daemon
   (`FakeTimeProvider` in its tests); a seam or parameter in PowerShell.
 - **Wait for a condition, with a generous bound.** Poll until the condition holds (a file, a port, a state, an end

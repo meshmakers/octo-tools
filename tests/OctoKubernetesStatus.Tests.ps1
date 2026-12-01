@@ -20,9 +20,9 @@ Describe 'Get-OctoKubernetesStatus -Json when something does not answer' {
             throw 'no other call may run while Docker is down'
         }
 
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
         $result = (Get-OctoKubernetesStatus -SkipS3Probe -Json | ConvertFrom-Json).data
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 10
+        # At once: one docker probe and nothing after it (the mock above throws for every other call), no retry.
+        Should -Invoke Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus -Times 1 -Exactly
 
         $result.dockerReachable | Should -BeFalse
         $result.step | Should -Be 'docker'
@@ -120,9 +120,9 @@ Describe 'Get-OctoKubernetesStatus -Json when something does not answer' {
 
 Describe 'Invoke-OctoStatusProbe' {
     It 'gives up after the timeout and says so' -Skip:($IsWindows) {
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        # A probe that ignored the timeout would wait for sleep to end and report exit code 0, not a timeout; no time
+        # is asserted.
         $probe = Invoke-OctoStatusProbe -FilePath 'sleep' -Arguments @('30') -TimeoutSeconds 1
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 10
         $probe.TimedOut | Should -BeTrue
         $probe.ExitCode | Should -Be -1
     }

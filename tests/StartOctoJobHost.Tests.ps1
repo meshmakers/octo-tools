@@ -53,7 +53,8 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
     $hostRecorded = $false
     $standInRecorded = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($watch.Elapsed.TotalSeconds -lt 60) {
+    # A condition with a generous bound: a pwsh start takes far longer on a machine under heavy load.
+    while ($watch.Elapsed.TotalSeconds -lt 300) {
         $jobHost = Get-OctoJobHost -Job $job
         if ($jobHost -and -not $hostRecorded) { Add-StandInOwnedIdentity $OwnedPath $jobHost; $hostRecorded = $true }
         $line = if (Test-Path $log) { @(Get-Content $log) -match '^listening ' | Select-Object -First 1 }
@@ -64,7 +65,7 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
         }
         Start-Sleep -Milliseconds 100
     }
-    throw "Stand-in job $Name did not report its host and port within 60 s (state $($job.State))"
+    throw "Stand-in job $Name did not report its host and port within 300 s (state $($job.State))"
 }
 '@
 
@@ -107,8 +108,9 @@ function Start-StandInJob([string]$Name, [string]$Pwsh, [string]$ListenerPath, [
         finally { $client.Dispose() }
     }
 
-    # Waits up to -Seconds for a process to end and its port to close; $true when both happened.
-    function script:Wait-ProcessAndPortGone([int]$ProcessId, [int]$Port, [int]$Seconds = 15) {
+    # Waits up to -Seconds for a process to end and its port to close; $true when both happened. The bound is generous on
+    # purpose: the wait ends as soon as both happened, and only a process that is never ended uses it up.
+    function script:Wait-ProcessAndPortGone([int]$ProcessId, [int]$Port, [int]$Seconds = 120) {
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
             if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) -and -not (Test-PortListening $Port)) { return $true }
@@ -153,7 +155,7 @@ public class OctoTestBlockingStopJob : Job
     public override void StopJob()
     {
         if (_releaseAfterMilliseconds >= 0) { _releaseTimer = new Timer(_ => Release.Set(), null, _releaseAfterMilliseconds, Timeout.Infinite); }
-        Release.Wait(TimeSpan.FromSeconds(20));
+        Release.Wait(TimeSpan.FromSeconds(300));
         SetJobState(JobState.Stopped);
     }
     public override bool HasMoreData { get { return false; } }
@@ -748,12 +750,12 @@ Describe 'A stop that does not return within the limit' {
         Mock -ModuleName Start-Octo Wait-Process { }
         Mock -ModuleName Start-Octo Stop-OctoOrphanedServiceProcess { $true }
         Mock -ModuleName Start-Octo Stop-OctoListedProcess { $true }
+        # The real wait, recorded: which jobs the stop waits for is asserted, not how long it took.
+        Mock -ModuleName Start-Octo Wait-Job { Microsoft.PowerShell.Core\Wait-Job @PesterBoundParameters }
 
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
         $output = InModuleScope Start-Octo -Parameters @{ jobs = @($script:Seam.Stuck, $script:Seam.Healthy) } {
             param($jobs) Stop-OctoServiceJob -Jobs $jobs -StopTimeoutSeconds 1 -WaitTimeoutSeconds 30 *>&1 | ForEach-Object { "$_" }
         }
-        $watch.Stop()
 
         $output | Should -Contain "Job SeamStuck did not stop within 1 s; ending its host process (id $hostId)."
         $output | Should -Contain "The host process of job SeamStuck (id $hostId) could not be ended; its services may still be running."
@@ -769,8 +771,9 @@ Describe 'A stop that does not return within the limit' {
         Should -Invoke -ModuleName Start-Octo Stop-OctoListedProcess -Times 0 -Exactly
         @($output | Where-Object { $_ -like '*ended without its job*' }) | Should -BeNullOrEmpty
         $output[-1] | Should -Be 'False'
-        # Generous: the healthy stop takes well under a second; unfixed, a blocking stop never returns.
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 30
+        # Only the healthy job is waited for; a wait for the stuck one would last the whole wait limit.
+        Should -Invoke -ModuleName Start-Octo Wait-Job -Times 1 -Exactly
+        Should -Invoke -ModuleName Start-Octo Wait-Job -Times 0 -Exactly -ParameterFilter { @($Job.Name) -contains 'SeamStuck' }
     }
 
     It 'says that the host had already ended, ends nothing and cleans up, when the host of a stop that hit the limit is gone' {
@@ -968,20 +971,21 @@ Describe 'Stop calls that fail and jobs that failed by themselves' {
     It 'reports a stop call that throws by job name and message, keeps the job out of the wait and counts it as not stopped' {
         $job = [OctoTestThrowingStopJob]::new('ThrowingStop')
         $next = InModuleScope Start-Octo { Start-OctoServiceJob -Name 'AfterThrowing' -ScriptBlock { Start-Sleep -Seconds 300 } }
+        # The real wait, recorded: which jobs the stop waits for is asserted, not how long it took.
+        Mock -ModuleName Start-Octo Wait-Job { Microsoft.PowerShell.Core\Wait-Job @PesterBoundParameters }
         try {
-            $watch = [System.Diagnostics.Stopwatch]::StartNew()
             $output = InModuleScope Start-Octo -Parameters @{ jobs = @($job, $next) } {
                 param($jobs) Stop-OctoServiceJob -Jobs $jobs -StopTimeoutSeconds 10 -WaitTimeoutSeconds 20 *>&1 | ForEach-Object { "$_" }
             }
-            $watch.Stop()
             @($output | Where-Object { $_ -like 'Stopping job ThrowingStop failed: *stop failed on purpose*' }).Count | Should -Be 1
             $output | Should -Contain 'The stop of job ThrowingStop failed; its services may still be running.'
             # The stop goes on with the next job.
             $output | Should -Contain 'Stopping job AfterThrowing'
             $next.State | Should -Be 'Stopped'
             $output[-1] | Should -Be 'False'
-            # The failed job still reads Running: waiting for it would take the whole 20 s.
-            $watch.Elapsed.TotalSeconds | Should -BeLessThan 15
+            # The failed job still reads Running: it is kept out of the wait, which would take the whole 20 s for it.
+            Should -Invoke -ModuleName Start-Octo Wait-Job -Times 1 -Exactly
+            Should -Invoke -ModuleName Start-Octo Wait-Job -Times 0 -Exactly -ParameterFilter { @($Job.Name) -contains 'ThrowingStop' }
         }
         finally { Remove-TestJob $next }
     }
@@ -1630,7 +1634,7 @@ Describe 'The process list of the Windows clean-up (Get-CimInstance, Windows onl
 
 Describe 'The time limit of a stop call' {
     BeforeEach {
-        # A job whose StopJob() blocks until it is released (at most 20 s after the call): the shape of a stop that
+        # A job whose StopJob() blocks until it is released (at most 300 s after the call): the shape of a stop that
         # does not return, without a dead host in this process. One per test, so no test meets a job an earlier
         # test's stop call has already stopped.
         $script:Blocking = [OctoTestBlockingStopJob]::new('BlockingStop')
@@ -1646,21 +1650,20 @@ Describe 'The time limit of a stop call' {
     }
 
     It 'leaves the caller free after the limit when StopJob() does not return' {
-        # The job lets its StopJob() return after 4 s: a limit of 4 s or more instead of the 1 s asked for would see
-        # that and give 'Stopped'. The time bound below is only generous.
-        $script:Blocking.ReleaseAfter(4000)
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        # The job lets its StopJob() return after 30 s: a limit of 30 s or more instead of the 1 s asked for would come
+        # back with 'Stopped', and the job would no longer read Running. The wide gap between 1 s and 30 s keeps the
+        # result the same on a machine under load; no time is asserted.
+        $script:Blocking.ReleaseAfter(30000)
         $returned = InModuleScope Start-Octo -Parameters @{ job = $script:Blocking } { param($job) Invoke-OctoJobStop -Job $job -TimeoutSeconds 1 }
-        $watch.Stop()
         $returned | Should -Be 'TimedOut'
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 10
+        $script:Blocking.JobStateInfo.State | Should -Be 'Running'
     }
 
     It 'gives Stopped when StopJob() returns within the limit' {
-        # The job lets its StopJob() return after 5 s: a limit of 5 s or less instead of the 10 s asked for would
-        # give 'TimedOut'. With the test above, no fixed limit passes both.
+        # The job lets its StopJob() return after 5 s: a limit of 5 s or less instead of the 60 s asked for would
+        # give 'TimedOut'. The wide gap between 5 s and 60 s keeps the result the same on a machine under load.
         $script:Blocking.ReleaseAfter(5000)
-        $returned = InModuleScope Start-Octo -Parameters @{ job = $script:Blocking } { param($job) Invoke-OctoJobStop -Job $job -TimeoutSeconds 10 }
+        $returned = InModuleScope Start-Octo -Parameters @{ job = $script:Blocking } { param($job) Invoke-OctoJobStop -Job $job -TimeoutSeconds 60 }
         $returned | Should -Be 'Stopped'
         # The call really ran: the job's own StopJob() set the state.
         $script:Blocking.JobStateInfo.State | Should -Be 'Stopped'
@@ -1673,19 +1676,16 @@ Describe 'The time limit of a stop call' {
         # Released: the call that was left behind returns and its job reaches Stopped, without anything waiting for it.
         $script:Blocking.Release.Set()
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
-        while ($watch.Elapsed.TotalSeconds -lt 10 -and $script:Blocking.JobStateInfo.State -ne 'Stopped') { Start-Sleep -Milliseconds 50 }
+        while ($watch.Elapsed.TotalSeconds -lt 60 -and $script:Blocking.JobStateInfo.State -ne 'Stopped') { Start-Sleep -Milliseconds 50 }
         $script:Blocking.JobStateInfo.State | Should -Be 'Stopped'
     }
 
     It 'waits for the stopped jobs only up to the wait limit and reports a job that is not stopped by then' {
-        # Its StopJob() returns at once, but the job reaches Stopped only 4 s later: a wait of 4 s or more instead of
-        # the 1 s asked for would find it stopped. The time bound below is only generous.
-        $late = [OctoTestLateStopJob]::new('LateStop', 4000)
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        # Its StopJob() returns at once, but the job reaches Stopped only 60 s later: a wait of 60 s or more instead of
+        # the 1 s asked for would find it stopped. The wide gap keeps the result the same on a machine under load.
+        $late = [OctoTestLateStopJob]::new('LateStop', 60000)
         $output = InModuleScope Start-Octo -Parameters @{ job = $late } { param($job) Stop-OctoServiceJob -Jobs @($job) -StopTimeoutSeconds 5 -WaitTimeoutSeconds 1 *>&1 | ForEach-Object { "$_" } }
-        $watch.Stop()
         $output | Should -Be @('Stopping job LateStop', 'Job LateStop did not reach a final state within 1 s after its stop call returned (state Running); its services may still be running.', 'False')
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 10
     }
 
     It 'passes its limits on to the stop call and to the final wait, 30 s each unless given' {
@@ -1704,16 +1704,19 @@ Describe 'The time limit of a stop call' {
     }
 
     It 'reports a job without a host report whose stop does not return, and stops the next job' {
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        # The real wait, recorded: which jobs the stop waits for is asserted, not how long it took.
+        Mock -ModuleName Start-Octo Wait-Job { Microsoft.PowerShell.Core\Wait-Job @PesterBoundParameters }
         $output = InModuleScope Start-Octo -Parameters @{ jobs = @($script:Blocking, $script:LimitHealthy) } {
             param($jobs) Stop-OctoServiceJob -Jobs $jobs -StopTimeoutSeconds 1 -WaitTimeoutSeconds 30 *>&1 | ForEach-Object { "$_" }
         }
-        $watch.Stop()
         $output | Should -Contain 'Job BlockingStop did not stop within 1 s and its host process is not known; its services may still be running.'
         $output | Should -Contain 'Stopping job LimitHealthy'
         $output[-1] | Should -Be 'False'
         $script:LimitHealthy.State | Should -Be 'Stopped'
-        $watch.Elapsed.TotalSeconds | Should -BeLessThan 15
+        # The stop came back while the blocked StopJob() still had not returned, and only the healthy job was waited for.
+        $script:Blocking.JobStateInfo.State | Should -Be 'Running'
+        Should -Invoke -ModuleName Start-Octo Wait-Job -Times 1 -Exactly
+        Should -Invoke -ModuleName Start-Octo Wait-Job -Times 0 -Exactly -ParameterFilter { @($Job.Name) -contains 'BlockingStop' }
     }
 }
 
@@ -1733,6 +1736,7 @@ $observation = & $module {
     param($StandInPath, $Pwsh, $ListenerPath, $WorkDir, $OwnedPath)
     . $StandInPath
     # Start-StandInJob records every host and stand-in in $OwnedPath as soon as it is known; the test ends them.
+    [Console]::Out.WriteLine('PHASE start')
     $started = [System.Collections.ArrayList]::new()
     $standIns = @()
     foreach ($name in 'FirstService', 'KilledService', 'LastService') {
@@ -1741,24 +1745,35 @@ $observation = & $module {
     $jobs = @($standIns | ForEach-Object Job)
     $beforeKill = Get-OctoEndedServiceJob -Jobs $jobs
     $killed = $standIns[1]
+    [Console]::Out.WriteLine('PHASE killed-poll')
     Stop-Process -Id $killed.HostId -Force
+    # The poll runs until it reports a job, with a bound far above the time PowerShell needs to mark the job of a dead
+    # host as ended by itself (about 60 s). No time is asserted: the job state at the report tells whether the poll
+    # saw the dead host or only waited for the state.
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $ended = $null
-    while (-not $ended -and $watch.Elapsed.TotalSeconds -lt 50) {
+    while (-not $ended -and $watch.Elapsed.TotalSeconds -lt 300) {
         $ended = Get-OctoEndedServiceJob -Jobs $jobs
         if (-not $ended) { Start-Sleep -Milliseconds 250 }
     }
-    $secondsToReport = $watch.Elapsed.TotalSeconds
     $stateAtReport = "$($killed.Job.State)"
-    $watch.Restart()
     $report = @(Write-OctoEndedServiceJob -Job $ended *>&1 | ForEach-Object { "$_" })
-    $reportSeconds = $watch.Elapsed.TotalSeconds
+    # A report that waited for the job (Wait-Job, a blocking Receive-Job) would only return once its state changed.
+    $stateAfterReport = "$($killed.Job.State)"
     $status = @(Write-OctoServiceJobStatus -Jobs $jobs 6>&1 | ForEach-Object { "$_" })
-    $watch.Restart()
-    # A wait limit of 60 s: a stop that also waited for the killed job would take about that long.
-    $stop = @(Stop-OctoServiceJob -Jobs $jobs -StopTimeoutSeconds 15 -WaitTimeoutSeconds 60 *>&1 | ForEach-Object { "$_" })
-    $stopSeconds = $watch.Elapsed.TotalSeconds
+    # Every job the stop waits for is recorded, so a stop that waited for the killed job is seen however fast or slow
+    # the machine is. The wrapper calls the real cmdlet: the healthy jobs are waited for as before.
+    $script:OctoTestWaitedJobs = [System.Collections.Generic.List[string]]::new()
+    function script:Wait-Job {
+        param([System.Management.Automation.Job[]]$Job, [int]$Timeout = -1)
+        foreach ($waited in $Job) { $script:OctoTestWaitedJobs.Add($waited.Name) }
+        Microsoft.PowerShell.Core\Wait-Job -Job $Job -Timeout $Timeout
+    }
+    [Console]::Out.WriteLine('PHASE killed-stop')
+    $stop = @(Stop-OctoServiceJob -Jobs $jobs -StopTimeoutSeconds 60 -WaitTimeoutSeconds 60 *>&1 | ForEach-Object { "$_" })
+    $waitedJobs = @($script:OctoTestWaitedJobs)
 
+    [Console]::Out.WriteLine('PHASE stuck')
     # Phase 2: a stop that does not return (the seam answers "not in time" for StuckService), with the real end of
     # its host and of the processes below it.
     $stuckIns = @()
@@ -1773,6 +1788,7 @@ $observation = & $module {
     }
     $stuckStop = @(Stop-OctoServiceJob -Jobs @($stuckIns | ForEach-Object Job) -StopTimeoutSeconds 2 -WaitTimeoutSeconds 15 *>&1 | ForEach-Object { "$_" })
 
+    [Console]::Out.WriteLine('PHASE tick')
     # Phase 3: a host that dies after one tick of a start wait whose awaited job is another one, before anything else
     # looked at its job: the tick took its identity, so the stop finds what it had started.
     $tickIns = @()
@@ -1787,8 +1803,8 @@ $observation = & $module {
     $null = $runJobs.Add($tickIns[1].Job)
     $tickRunning = & $check
     Stop-Process -Id $tickIns[1].HostId -Force
-    Wait-Process -Id $tickIns[1].HostId -Timeout 10 -ErrorAction SilentlyContinue
-    $tickStop = @(Stop-OctoServiceJob -Jobs @($runJobs) -StopTimeoutSeconds 15 -WaitTimeoutSeconds 15 *>&1 | ForEach-Object { "$_" })
+    Wait-Process -Id $tickIns[1].HostId -Timeout 120 -ErrorAction SilentlyContinue
+    $tickStop = @(Stop-OctoServiceJob -Jobs @($runJobs) -StopTimeoutSeconds 60 -WaitTimeoutSeconds 60 *>&1 | ForEach-Object { "$_" })
     [pscustomobject]@{
         TickRunning     = $tickRunning
         TickStop        = $tickStop
@@ -1797,13 +1813,12 @@ $observation = & $module {
         StuckIns        = @($stuckIns | ForEach-Object { [pscustomobject]@{ Name = $_.Name; HostId = $_.HostId; StandInId = $_.StandInId; Port = $_.Port; State = "$($_.Job.State)" } })
         BeforeKill      = if ($beforeKill) { $beforeKill.Name } else { $null }
         Ended           = if ($ended) { $ended.Name } else { $null }
-        SecondsToReport = $secondsToReport
         StateAtReport   = $stateAtReport
+        StateAfterReport = $stateAfterReport
         Report          = $report
-        ReportSeconds   = $reportSeconds
         Status          = $status
         Stop            = $stop
-        StopSeconds     = $stopSeconds
+        WaitedJobs      = $waitedJobs
         States          = @($standIns | ForEach-Object { [pscustomobject]@{ Name = $_.Name; State = "$($_.Job.State)" } })
         StandIns        = @($standIns | ForEach-Object { [pscustomobject]@{ Name = $_.Name; HostId = $_.HostId; StandInId = $_.StandInId; Port = $_.Port } })
     }
@@ -1820,12 +1835,16 @@ while ($true) { Start-Sleep -Seconds 1 }
         $script:Child = Start-Process -FilePath $script:Pwsh -ArgumentList $argumentList -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         Add-RecordedProcess $script:Owned $script:Child.Id
 
+        # The child starts seven stand-in services and runs three scenarios: on a machine under heavy load that takes
+        # minutes. The wait ends at the end marker or when the child exited; the bound is only a backstop for a child
+        # that hangs, and the phase it reached names the step that did not return.
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         $script:EndMarker = $false
-        while ($watch.Elapsed.TotalSeconds -lt 120 -and -not $script:Child.HasExited) {
+        while ($watch.Elapsed.TotalSeconds -lt 900 -and -not $script:Child.HasExited) {
             if ((Test-Path $stdout) -and (@(Get-Content $stdout) -contains 'END-MARKER')) { $script:EndMarker = $true; break }
             Start-Sleep -Milliseconds 250
         }
+        $script:LastPhase = if (Test-Path $stdout) { @(Get-Content $stdout) -like 'PHASE *' | Select-Object -Last 1 } else { $null }
         $script:ChildErrors = if (Test-Path $stderr) { Get-Content $stderr -Raw } else { '' }
         $script:Observation = if (Test-Path $script:ObservationPath) { Get-Content $script:ObservationPath -Raw | ConvertFrom-Json } else { $null }
     }
@@ -1837,7 +1856,7 @@ while ($true) { Start-Sleep -Seconds 1 }
 
     It 'runs the scenario to its end marker: the poll and the stop returned' {
         $script:ChildErrors | Should -BeNullOrEmpty
-        $script:EndMarker | Should -BeTrue
+        $script:EndMarker | Should -BeTrue -Because "the scenario child reached '$($script:LastPhase)' (exited: $($script:Child.HasExited))"
         $script:Observation | Should -Not -BeNullOrEmpty
     }
 
@@ -1845,12 +1864,13 @@ while ($true) { Start-Sleep -Seconds 1 }
         $killed = $script:Observation.StandIns | Where-Object Name -eq 'KilledService'
         $script:Observation.BeforeKill | Should -BeNullOrEmpty
         $script:Observation.Ended | Should -Be 'KilledService'
-        # Unfixed the job reads Running for about 60 s (Windows: without limit while the stand-in lives).
+        # The poll saw the dead host while the job still read Running: a poll that only read the job state would
+        # report it only after PowerShell changed that state (about 60 s; Windows: never while the stand-in lives).
         $script:Observation.StateAtReport | Should -Be 'Running'
-        $script:Observation.SecondsToReport | Should -BeLessThan 30
         $script:Observation.Report | Should -Contain "Service KilledService: its host process (id $($killed.HostId)) ended; the job itself still reads Running"
         $script:Observation.Report | Should -Contain '--- Last output from KilledService: ---'
-        $script:Observation.ReportSeconds | Should -BeLessThan 10
+        # The report did not wait for the job either: it still read Running when the report returned.
+        $script:Observation.StateAfterReport | Should -Be 'Running'
         $script:Observation.Status | Should -Contain 'Status job KilledService: host process ended (the job still reads Running)'
     }
 
@@ -1862,7 +1882,9 @@ while ($true) { Start-Sleep -Seconds 1 }
         $script:Observation.Stop | Should -Not -Contain 'Stopping job KilledService'
         ($script:Observation.States | Where-Object Name -eq 'FirstService').State | Should -Be 'Stopped'
         ($script:Observation.States | Where-Object Name -eq 'LastService').State | Should -Be 'Stopped'
-        $script:Observation.StopSeconds | Should -BeLessThan 30
+        # The stop waited for the stopped jobs only, never for the killed one.
+        $script:Observation.WaitedJobs | Should -Not -Contain 'KilledService'
+        $script:Observation.WaitedJobs | Should -Contain 'FirstService'
         foreach ($standIn in $script:Observation.StandIns | Where-Object Name -ne 'KilledService') {
             Wait-ProcessAndPortGone -ProcessId $standIn.StandInId -Port $standIn.Port | Should -BeTrue
         }

@@ -126,16 +126,29 @@ try {
         $finished = @($running | Where-Object { $_.Job.State -notin @('Running', 'NotStarted') })
         if ($finished.Count -eq 0) { Start-Sleep -Milliseconds 100; continue }
         foreach ($entry in $finished) {
+            # The state that ended the wait: a job that only paused (Blocked: its test asked the host for input) reads
+            # Running again by the time it is reported.
+            $seenState = "$($entry.Job.State)"
             $entry.Watch.Stop()
             [void]$running.Remove($entry)
             $jobErrors = @()
-            $output = @(Receive-Job -Job $entry.Job -ErrorVariable jobErrors -ErrorAction SilentlyContinue 6>$null 3>$null)
+            $output = if ($seenState -eq 'Blocked') {
+                # Not received: Receive-Job would hand the pending prompt to this process, which then waits for input
+                # itself (or, inside a job, blocks its own caller). The job is ended unread.
+                Stop-Job -Job $entry.Job -ErrorAction SilentlyContinue
+                @()
+            }
+            else { @(Receive-Job -Job $entry.Job -ErrorVariable jobErrors -ErrorAction SilentlyContinue 6>$null 3>$null) }
             $summary = $output | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['FailedContainersCount'] } | Select-Object -Last 1
             $problem = $null
             if ($null -eq $summary) {
                 # The process died, threw, or Pester returned nothing: never a pass.
                 $reason = @(@($jobErrors | ForEach-Object { "$_" }) + @($entry.Job.ChildJobs | ForEach-Object { $_.JobStateInfo.Reason } | Where-Object { $_ } | ForEach-Object { $_.Message })) | Where-Object { $_ } | Select-Object -Unique
-                $problem = "no result from the test process (job state $($entry.Job.State))$(if ($reason) { ': ' + ($reason -join '; ') })"
+                $problem = "no result from the test process (job state $seenState)$(if ($reason) { ': ' + ($reason -join '; ') })"
+                if ($seenState -eq 'Blocked') {
+                    # A job has no console: a prompt (Read-Host, a confirmation, a mandatory parameter left out) waits forever.
+                    $problem += '; the test process waited for input - a test called a command that prompts (Read-Host, a confirmation, a mandatory parameter left out, such as a mock body that splats $PSBoundParameters instead of $PesterBoundParameters)'
+                }
             }
             elseif ($summary.FailedContainersCount -gt 0 -or $summary.FailedBlocksCount -gt 0) {
                 $problem = "$($summary.FailedContainersCount) failed container(s), $($summary.FailedBlocksCount) failed block(s)$(if (@($summary.Errors).Count -gt 0) { ': ' + (@($summary.Errors) -join '; ') })"
