@@ -46,6 +46,79 @@ Describe 'Add-OctoEnvironmentRepo' {
         (Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-sdk -Json)).data.added.Count | Should -Be 0
     }
 
+    It 'AB#10122: -role feature promotes a consumer: role and branch in the manifest, the worktree on the branch' {
+        Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role consumer -Json | Out-Null
+        $wt = Join-Path $envPath 'octo-identity-services'
+        $head = Invoke-TestGit $wt rev-parse HEAD
+        $doc = Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role feature -Json)
+        $doc.data.success | Should -BeTrue
+        $doc.data.added.Count | Should -Be 0
+        $doc.data.promoted[0].branch | Should -Be 'feature/c'
+        $doc.data.promoted[0].branchCreated | Should -BeTrue
+        (Invoke-TestGit $wt rev-parse --abbrev-ref HEAD) | Should -Be 'feature/c'
+        (Invoke-TestGit $wt rev-parse HEAD) | Should -Be $head
+        $manifest = Get-Content (Join-Path $envPath '.octo/environment.json') -Raw | ConvertFrom-Json
+        $entry = $manifest.repos | Where-Object name -eq 'octo-identity-services'
+        $entry.role | Should -Be 'feature'
+        $entry.branch | Should -Be 'feature/c'
+        $listed = (Get-Doc (Get-OctoEnvironment -env 'env-c' -Json)).data.repos | Where-Object name -eq 'octo-identity-services'
+        $listed.role | Should -Be 'feature'
+        # a second call is a no-op
+        (Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role feature -Json)).data.promoted | Should -BeNullOrEmpty
+    }
+
+    It 'AB#10122: promotion keeps commits already made in the consumer; Remove-OctoEnvironment then refuses them as a feature repository' {
+        Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role consumer -Json | Out-Null
+        $wt = Join-Path $envPath 'octo-identity-services'
+        Set-Content -Path (Join-Path $wt 'x.txt') -Value 'x'
+        Invoke-TestGit $wt add -A | Out-Null
+        Invoke-TestGit $wt commit -q -m x | Out-Null
+        $head = Invoke-TestGit $wt rev-parse HEAD
+        (Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role feature -Json)).data.success | Should -BeTrue
+        (Invoke-TestGit $wt rev-parse HEAD) | Should -Be $head
+        (Get-Doc (Get-OctoEnvironment -env 'env-c' -Json)).data.repos | Where-Object name -eq 'octo-identity-services' | ForEach-Object { $_.unpushed } | Should -Be 1
+        (Get-Doc (Remove-OctoEnvironment -env 'env-c' -Json)).data.error | Should -Match 'octo-identity-services: 1 unpushed commit'
+    }
+
+    It 'AB#10122: a consumer that already stands on a hand-made branch gets that branch recorded' {
+        Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role consumer -Json | Out-Null
+        $wt = Join-Path $envPath 'octo-identity-services'
+        Invoke-TestGit $wt switch -q -c 'by/hand' | Out-Null
+        $doc = Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role feature -Json)
+        $doc.data.success | Should -BeTrue
+        $doc.data.promoted[0].branch | Should -Be 'by/hand'
+        $doc.data.promoted[0].branchAdopted | Should -BeTrue
+        @($doc.data.warnings) | Should -Match 'by/hand'
+        (Invoke-TestGit $wt rev-parse --abbrev-ref HEAD) | Should -Be 'by/hand'
+    }
+
+    It 'AB#10122: an existing branch that does not contain the worktree HEAD refuses the promotion and changes nothing' {
+        Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role consumer -Json | Out-Null
+        $wt = Join-Path $envPath 'octo-identity-services'
+        $source = Join-Path $ws.Main 'octo-identity-services'
+        Invoke-TestGit $source branch 'feature/c' | Out-Null
+        Set-Content -Path (Join-Path $wt 'y.txt') -Value 'y'
+        Invoke-TestGit $wt add -A | Out-Null
+        Invoke-TestGit $wt commit -q -m y | Out-Null
+        $doc = Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role feature -Json)
+        $doc.data.success | Should -BeFalse
+        $doc.data.error | Should -Match 'does not contain'
+        (Invoke-TestGit $wt rev-parse --abbrev-ref HEAD) | Should -Be 'HEAD'
+        $manifest = Get-Content (Join-Path $envPath '.octo/environment.json') -Raw | ConvertFrom-Json
+        ($manifest.repos | Where-Object name -eq 'octo-identity-services').role | Should -Be 'consumer'
+    }
+
+    It 'AB#10122: -role consumer never demotes a feature repository; -WhatIf promotes nothing' {
+        Add-OctoEnvironmentRepo -env 'env-c' -repo octo-sdk -role feature -Json | Out-Null
+        (Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-sdk -role consumer -Json)).data.note | Should -Match 'already in'
+        Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role consumer -Json | Out-Null
+        (Get-Doc (Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role feature -WhatIf -Json)).data.dryRun | Should -BeTrue
+        (Invoke-TestGit (Join-Path $envPath 'octo-identity-services') rev-parse --abbrev-ref HEAD) | Should -Be 'HEAD'
+        $manifest = Get-Content (Join-Path $envPath '.octo/environment.json') -Raw | ConvertFrom-Json
+        ($manifest.repos | Where-Object name -eq 'octo-sdk').role | Should -Be 'feature'
+        ($manifest.repos | Where-Object name -eq 'octo-identity-services').role | Should -Be 'consumer'
+    }
+
     It 'a consumer worktree does not block Remove-OctoEnvironment, a commit in it does' {
         Add-OctoEnvironmentRepo -env 'env-c' -repo octo-identity-services -role consumer -Json | Out-Null
         $wt = Join-Path $envPath 'octo-identity-services'

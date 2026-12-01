@@ -876,6 +876,59 @@ function Test-OctoEnvironmentWorkMerged {
     return [pscustomobject]$result
 }
 
+function Convert-OctoEnvironmentConsumerToFeature {
+    <#
+        AB#10122: promotes a consumer worktree of an environment to a feature worktree - the manifest entry gets
+        role feature and the branch, the worktree is switched to that branch. Returns { Entry; Branch; Created;
+        Adopted; Note } or throws.
+        - The worktree is detached (a consumer): the branch is created at HEAD (--no-track, so a plain push never
+          targets origin/main) - HEAD may stand on commits made there already, they come with it - or, when the
+          branch exists, checked out when HEAD is the branch tip or one of its ancestors (nothing is lost).
+        - The worktree already stands on a branch (made by hand, the workaround before this fix): that branch is
+          recorded as it is, nothing is switched.
+        An in-place (adopted) worktree is not promoted: it belongs to its original owner.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [System.Collections.IDictionary]$manifest,
+        [Parameter(Mandatory = $true)] [string]$environmentPath,
+        [Parameter(Mandatory = $true)] [string]$name,
+        [Parameter(Mandatory = $true)] [string]$branchName
+    )
+    $entry = @($manifest['repos'] | Where-Object { $_['name'] -eq $name }) | Select-Object -First 1
+    if ($null -eq $entry) { throw "$name is not in the environment." }
+    if ([string]$entry['role'] -ne 'consumer') { throw "$name is not a consumer." }
+    $path = [string]$entry['path']
+    if (Test-OctoEnvironmentRepoInPlace -repo $entry -environmentPath $environmentPath) { throw "$name is an in-place worktree ($path) and belongs to its original owner: create the branch there, or add the repository as a new worktree." }
+    if (-not (Test-Path -LiteralPath $path -PathType Container) -or -not (Test-Path -LiteralPath (Join-Path $path '.git'))) { throw "$path is not a git worktree - cannot promote $name." }
+    $current = Invoke-OctoEnvironmentGit -path $path -arguments @('symbolic-ref', '--quiet', '--short', 'HEAD')
+    $onBranch = if ($current.ExitCode -eq 0 -and $current.Output) { [string]($current.Output | Select-Object -Last 1) } else { '' }
+    $created = $false
+    $adopted = $false
+    $note = $null
+    if ($onBranch) {
+        $branch = $onBranch
+        $adopted = $true
+        if ($onBranch -ne $branchName) { $note = "$name stands on $onBranch (not $branchName): that branch is recorded." }
+    }
+    else {
+        $branch = $branchName
+        $exists = Invoke-OctoEnvironmentGit -path $path -arguments @('rev-parse', '--verify', '--quiet', "refs/heads/$branch")
+        if ($exists.ExitCode -eq 0) {
+            $anc = Invoke-OctoEnvironmentGit -path $path -arguments @('merge-base', '--is-ancestor', 'HEAD', "refs/heads/$branch")
+            if ($anc.ExitCode -ne 0) { throw "Branch $branch exists in $name and does not contain the worktree's HEAD: switch to it by hand or pick another branch (nothing was changed)." }
+            $switch = Invoke-OctoEnvironmentGit -path $path -arguments @('switch', $branch)
+        }
+        else {
+            $switch = Invoke-OctoEnvironmentGit -path $path -arguments @('switch', '--no-track', '-c', $branch)
+            $created = $true
+        }
+        if ($switch.ExitCode -ne 0) { throw "git switch to $branch failed in ${name}: $($switch.Output -join ' ')" }
+    }
+    $entry['role'] = 'feature'
+    $entry['branch'] = $branch
+    return [pscustomobject]@{ Entry = $entry; Branch = $branch; Created = $created; Adopted = $adopted; Note = $note }
+}
+
 function Add-OctoEnvironmentWorktree {
     <#
         Creates one worktree. Returns { Entry (manifest entry); Source (main checkout); CreatedBranch (the branch this
@@ -2449,6 +2502,11 @@ function Get-OctoEnvironment {
     environment's packages (read-only by convention). Both start from the upstream of the base checkout's branch
     (origin/main, fetched), -localBase from the local checkout's HEAD - see New-OctoEnvironment (baseDrift,
     feedSnapshot). octo-tools (next to the lanes; it contains devstack/) can be added; it is not built.
+    A repository that is already in the environment as a consumer is promoted by -role feature (AB#10122): the
+    manifest gets role feature and the branch, the detached worktree is switched to the environment's branch (created
+    at the worktree's HEAD, --no-track; an existing branch only when it contains HEAD). A worktree that already stands
+    on a branch (made by hand) keeps it; that branch is recorded. An in-place worktree is not promoted. -role consumer
+    never demotes a feature repository.
     Repeatable: worktrees added before a failure stay in the manifest, the same call adds what is missing. -addAffected also adds, as
     consumers, every affected repository on the path from a feature repository to -repo (Get-OctoAffectedRepos -target).
 
@@ -2513,6 +2571,9 @@ function Add-OctoEnvironmentRepo {
     catch { & $fail $_.Exception.Message; return }
     $toAdd = [System.Collections.Generic.List[object]]::new()
     if ($present -notcontains $name) { $toAdd.Add([pscustomobject]@{ Name = $name; Role = $role }) }
+    # AB#10122: -role feature for a consumer already in the environment promotes it (it used to answer "already in",
+    # leaving the role and the branch unrecorded); -role consumer for a feature repository is a no-op (no demotion).
+    $promote = $role -eq 'feature' -and $present -contains $name -and @($manifest['repos'] | Where-Object { $_['name'] -eq $name -and $_['role'] -eq 'consumer' }).Count -gt 0
     if ($addAffected) {
         $affected = Get-OctoEnvironmentAffected -manifest $manifest -basePath $basePath
         if ($affected.Features.Count -eq 0) { & $fail "-addAffected needs at least one feature repository in $env."; return }
@@ -2520,14 +2581,35 @@ function Add-OctoEnvironmentRepo {
             if ($onPath -ne $name -and $present -notcontains $onPath) { $toAdd.Add([pscustomobject]@{ Name = $onPath; Role = 'consumer' }) }
         }
     }
+    $branchName = @($manifest['repos'] | Where-Object { $_['role'] -eq 'feature' -and $_['branch'] } | ForEach-Object { $_['branch'] } | Select-Object -First 1)
+    $branchName = if ($branchName) { [string]$branchName[0] } else { Get-OctoEnvironmentDefaultBranchName -env $env -workItem $manifest['workItem'] }
+    if ($promote) {
+        if (-not $PSCmdlet.ShouldProcess($environmentPath, "Promote consumer $name to a feature worktree on branch $branchName")) {
+            if ($Json) { Write-OctoJson -Command 'Add-OctoEnvironmentRepo' -Data ([ordered]@{ success = $true; exitCode = 0; dryRun = $true; environment = $env; added = @(); promoted = @("feature $name") }) }
+            return
+        }
+        try {
+            $promotion = Convert-OctoEnvironmentConsumerToFeature -manifest $manifest -environmentPath $environmentPath -name $name -branchName $branchName
+            Write-OctoEnvironmentManifest -environmentPath $environmentPath -manifest $manifest
+        }
+        catch { & $fail $_.Exception.Message; return }
+        $global:LASTEXITCODE = 0
+        $promotedRow = [ordered]@{ name = $name; role = 'feature'; branch = $promotion.Branch; branchCreated = $promotion.Created; branchAdopted = $promotion.Adopted; baseCommit = $promotion.Entry['baseCommit']; baseRef = $promotion.Entry['baseRef'] }
+        if ($Json) {
+            Write-OctoJson -Command 'Add-OctoEnvironmentRepo' -Data (New-OctoActionResult -Success $true -ExitCode 0 -Extra @{ environment = $env; added = @(); promoted = @($promotedRow); note = "$name was a consumer: now a feature repository on $($promotion.Branch)"; warnings = @($promotion.Note | Where-Object { $_ }) })
+        }
+        else {
+            Write-Host "Promoted consumer $name of $env to a feature repository on $($promotion.Branch)$(if ($promotion.Created) { ' (branch created)' } elseif ($promotion.Adopted) { ' (existing branch recorded)' })." -ForegroundColor Green
+            if ($promotion.Note) { Write-Warning $promotion.Note }
+        }
+        return
+    }
     if ($toAdd.Count -eq 0) {
         $global:LASTEXITCODE = 0
         if ($Json) { Write-OctoJson -Command 'Add-OctoEnvironmentRepo' -Data (New-OctoActionResult -Success $true -ExitCode 0 -Extra @{ environment = $env; added = @(); note = "$name is already in $env" }) }
         else { Write-Host "$name is already in $env - nothing to add." }
         return
     }
-    $branchName = @($manifest['repos'] | Where-Object { $_['role'] -eq 'feature' -and $_['branch'] } | ForEach-Object { $_['branch'] } | Select-Object -First 1)
-    $branchName = if ($branchName) { [string]$branchName[0] } else { Get-OctoEnvironmentDefaultBranchName -env $env -workItem $manifest['workItem'] }
 
     $plan = @($toAdd | ForEach-Object { "$($_.Role) $($_.Name)" })
     if (-not $PSCmdlet.ShouldProcess($environmentPath, "Add worktree(s): $($plan -join ', ')")) {
