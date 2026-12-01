@@ -171,6 +171,7 @@ public sealed partial class BuildQueue
         private readonly Dictionary<string, string> _perRepoLogs = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<JsonObject> _results = [];
         private readonly List<string> _stopped = [];
+        private readonly List<BuildLaneStack> _laneStacks = [];
         private readonly Lock _sync = new();
         private Action? _changed;
         private int _errorCount;
@@ -377,6 +378,43 @@ public sealed partial class BuildQueue
             _changed?.Invoke();
         }
 
+        /// <summary>The lane stacks this base lane build stopped.</summary>
+        public IReadOnlyList<BuildLaneStack> LaneStacks
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _laneStacks.ToList();
+                }
+            }
+        }
+
+        public void SetLaneStacks(IReadOnlyList<BuildLaneStack> stacks)
+        {
+            lock (_sync)
+            {
+                _laneStacks.Clear();
+                _laneStacks.AddRange(stacks);
+            }
+
+            _changed?.Invoke();
+        }
+
+        /// <summary>Marks a lane stack restarted when every one of its services started again.</summary>
+        public void MarkLaneStacksRestarted(IReadOnlyCollection<string> restarted)
+        {
+            lock (_sync)
+            {
+                for (var i = 0; i < _laneStacks.Count; i++)
+                {
+                    _laneStacks[i] = _laneStacks[i] with { Restarted = _laneStacks[i].Qualified().All(restarted.Contains) };
+                }
+            }
+
+            _changed?.Invoke();
+        }
+
         public void SetStopped(StoppedForBuild stopped)
         {
             lock (_sync)
@@ -576,6 +614,7 @@ public sealed partial class BuildQueue
                     StartedAt = StartedAt, FinishedAt = FinishedAt, Phase = _phase, Outcome = _outcome, LeaseRequired = LeaseRequired,
                     LeaseSlots = LeaseSlots.ToList(), PlannedStops = PlannedStops.ToList(), StoppedNames = Stopped.Names.ToList(),
                     StoppedOverrides = Stopped.Overrides.ToDictionary(o => o.Key, o => o.Value), Notes = _notes.ToList(),
+                    LaneStacks = _laneStacks.Count > 0 ? _laneStacks.ToList() : null,
                     Errors = _errors.ToDictionary(e => e.Key, e => e.Value.ToList()), Counts = new Dictionary<string, RepoCounts>(_counts),
                     ErrorCount = _errorCount, WarningCount = _warningCount, PerRepoLogs = new Dictionary<string, string>(_perRepoLogs),
                     Results = _results.Select(r => (JsonObject)r.DeepClone()).ToList(), OutputTail = _outputTail, Files = _files.ToList(),
@@ -602,6 +641,7 @@ public sealed partial class BuildQueue
                 _errorCount = record.ErrorCount, _warningCount = record.WarningCount, _tests = record.Tests
             };
             job._stopped.AddRange(record.StoppedNames);
+            job._laneStacks.AddRange(record.LaneStacks ?? []);
             job._notes.AddRange(record.Notes);
             job._evidence.AddRange(record.Evidence ?? []);
             job._results.AddRange(record.Results);

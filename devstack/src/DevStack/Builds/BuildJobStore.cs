@@ -33,6 +33,9 @@ internal sealed class JobRecord
     public List<string> StoppedNames { get; set; } = [];
 
     public Dictionary<string, ServiceOverride> StoppedOverrides { get; set; } = [];
+
+    /// <summary>The lane stacks a base lane build stopped, with whether they were started again.</summary>
+    public List<BuildLaneStack>? LaneStacks { get; set; }
     public List<string> Notes { get; set; } = [];
     public Dictionary<string, List<BuildError>> Errors { get; set; } = [];
     public Dictionary<string, RepoCounts> Counts { get; set; } = [];

@@ -300,22 +300,110 @@ public sealed class SlotTests : IDisposable
         var queue = new BuildQueue(store, supervisor, lease, new DevStackPaths(_checkout.StateDirectory), NullLogger<BuildQueue>.Instance, fake, state, null,
             new BuildQueueOptions { PollInterval = TimeSpan.FromMilliseconds(50) }, () => Task.FromResult(ExternalSnapshot.Empty));
 
-        var plan = await queue.PlanAsync(new BuildRequest { Owner = "b", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true },
+        var plan = await queue.PlanAsync(new BuildRequest { Owner = "b", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true, StopLaneStacks = true },
             TestContext.Current.CancellationToken);
         plan.Conflicts.Single().Service.Should().Be("second/sleeper");
         plan.Gates.LeaseSlots.Should().Equal("second");
 
-        var repo = () => queue.EnqueueAsync(new BuildRequest { Owner = "b", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true },
+        var repo = () => queue.EnqueueAsync(new BuildRequest { Owner = "b", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true, StopLaneStacks = true },
             TestContext.Current.CancellationToken);
         await repo.Should().ThrowAsync<LeaseHeldException>().WithMessage("The stack of slot 'second' is held by 'a'*");
 
-        var all = () => queue.EnqueueAsync(new BuildRequest { Owner = "b", Kind = BuildKind.All, Confirm = true }, TestContext.Current.CancellationToken);
+        var all = () => queue.EnqueueAsync(new BuildRequest { Owner = "b", Kind = BuildKind.All, Confirm = true, StopLaneStacks = true }, TestContext.Current.CancellationToken);
         await all.Should().ThrowAsync<LeaseHeldException>().WithMessage("*leases of the slots default, second*slot 'second' is held by 'a'*");
         supervisor.Leases.Get("second").Current()!.Owner.Should().Be("a", "a refused build takes no lease");
         lease.Current()!.Owner.Should().Be("b");
         fake.BuildCalls.Should().BeEmpty();
 
         await supervisor.StopServicesAsync("a", null, CancellationToken.None, "second");
+    }
+
+    [Fact]
+    public async Task A_base_build_that_would_stop_another_sessions_stack_is_refused_naming_it_and_takes_no_lease_even_when_it_expired()
+    {
+        var fake = new FakePwsh();
+        var (supervisor, lease, state, store) = Create();
+        await Start(supervisor, "a", "second");
+        supervisor.Leases.Get("second").Release("a", force: false); // the stack's lease expired: free to take
+        var queue = new BuildQueue(store, supervisor, lease, new DevStackPaths(_checkout.StateDirectory), NullLogger<BuildQueue>.Instance, fake, state, null,
+            new BuildQueueOptions { PollInterval = TimeSpan.FromMilliseconds(50) }, () => Task.FromResult(ExternalSnapshot.Empty));
+
+        var plan = await queue.PlanAsync(new BuildRequest { Owner = "b", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true },
+            TestContext.Current.CancellationToken);
+        var stack = plan.Gates.LaneStacks.Should().ContainSingle().Subject;
+        stack.Slot.Should().Be("second");
+        stack.Services.Should().Equal("sleeper");
+        stack.Owner.Should().Be("a", "the session that started it is named before anything is stopped");
+        stack.RestartCommand.Should().Be("stack_start(owner=\"a\", slot=\"second\", services=[\"sleeper\"])");
+        plan.Gates.Unmet.Should().Contain(u => u.StartsWith("stopLaneStacks=true") && u.Contains("sleeper") && u.Contains("owner a"));
+
+        var refused = () => queue.EnqueueAsync(new BuildRequest { Owner = "b", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true },
+            TestContext.Current.CancellationToken);
+        await refused.Should().ThrowAsync<InvalidOperationException>().WithMessage("*nothing was stopped and no lease taken*stopLaneStacks=true*second (sleeper; owner a*");
+        supervisor.Leases.Get("second").Current().Should().BeNull("the refusal comes before a free lease is taken");
+        fake.BuildCalls.Should().BeEmpty();
+        (await supervisor.StatusAsync(false, "second")).Services.Should().ContainSingle(s => s.State != "exited", "nothing was stopped");
+
+        await supervisor.StopServicesAsync("a", null, CancellationToken.None, "second");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_base_build_with_stopLaneStacks_records_the_stacks_it_stopped_and_starts_them_again_after_success_only(bool succeeds)
+    {
+        var fake = new FakePwsh();
+        var (supervisor, lease, state, store) = Create();
+        await Start(supervisor, "a", "second");
+        supervisor.Leases.Get("second").Release("a", force: false);
+        if (!succeeds)
+        {
+            fake.Build = (body, _, _) => Task.FromResult(FakePwsh.Ok("Invoke-Build", """{"success":false,"exitCode":1}""", 1));
+        }
+
+        var queue = new BuildQueue(store, supervisor, lease, new DevStackPaths(_checkout.StateDirectory), NullLogger<BuildQueue>.Instance, fake, state, null,
+            new BuildQueueOptions { PollInterval = TimeSpan.FromMilliseconds(50) }, () => Task.FromResult(ExternalSnapshot.Empty));
+
+        // restartServices=false: the lane stack comes back anyway after a successful build - its session did not ask for the stop.
+        var job = await queue.EnqueueAsync(new BuildRequest { Owner = "b", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true, StopLaneStacks = true },
+            TestContext.Current.CancellationToken);
+        var status = await WaitForEnd(queue, job.Id);
+
+        status.State.Should().Be(succeeds ? "succeeded" : "failed");
+        status.StoppedServices.Should().Equal("second/sleeper");
+        var stopped = status.StoppedLaneStacks.Should().ContainSingle().Subject;
+        stopped.Slot.Should().Be("second");
+        stopped.Services.Should().Equal("sleeper");
+        stopped.Owner.Should().Be("a");
+        stopped.StoppedAt.Should().NotBeNull();
+        stopped.Restarted.Should().Be(succeeds);
+        supervisor.Leases.Get("second").Current().Should().BeNull("the build gives the lane stack's lease back once it ended");
+        if (succeeds)
+        {
+            status.Notes.Should().Contain(n => n.StartsWith("restarted second/sleeper"));
+            (await supervisor.StatusAsync(false, "second")).Services.Should().ContainSingle(s => s.State != "exited");
+        }
+        else
+        {
+            status.Notes.Should().Contain(n => n.StartsWith("lane stack second stays stopped") && n.Contains(stopped.RestartCommand));
+            (await supervisor.StatusAsync(false, "second")).Services.Should().NotContain(s => s.State == "healthy" || s.State == "starting" || s.State == "unhealthy", "it stays stopped");
+        }
+
+        await supervisor.StopServicesAsync("a", null, CancellationToken.None, "second");
+    }
+
+    private static async Task<BuildStatus> WaitForEnd(BuildQueue queue, string id)
+    {
+        // A generous bound: the condition decides, not the clock (a loaded machine only makes it take longer).
+        var deadline = DateTime.UtcNow.AddMinutes(2);
+        var status = queue.Get(id);
+        while (status.Times.FinishedAt == null && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+            status = queue.Get(id);
+        }
+
+        return status;
     }
 
     [Fact]
