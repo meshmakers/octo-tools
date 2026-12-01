@@ -284,6 +284,34 @@ Describe 'frontmatter as YAML' {
         $new.data.findings.Count | Should -Be 0
         @($old.data.findings | Where-Object { $_.severity -eq 'error' }).Count | Should -Be 0
     }
+    It 'opens a quote only at the start of a list item: <case>' -ForEach @(
+        @{ case = 'an apostrophe inside the first item'; fm = "applies_to: [it's/**, tests/**]"; globs = @("it's/**", 'tests/**') }
+        @{ case = 'a double quote inside the first item'; fm = 'applies_to: [src/a"b/**, tests/**]'; globs = @('src/a"b/**', 'tests/**') }
+        @{ case = 'an apostrophe after a quoted item'; fm = "applies_to: [""src/**"", it's/**]"; globs = @('src/**', "it's/**") }
+        @{ case = 'quoted items after blanks, as before'; fm = "applies_to: [ ""src/**"",  'tests/**' ]"; globs = @('src/**', 'tests/**') }
+        @{ case = 'a doubled apostrophe and a comma in a single-quoted item'; fm = "applies_to: ['it''s,docs/**', tests/**]"; globs = @("it's,docs/**", 'tests/**') }
+    ) {
+        @((Get-Result (Get-YamlFixture "description: D.`n$fm")).data.routes[0].globs) | Should -Be $globs
+    }
+    It '-Fix output parses with a standard YAML parser and routes the same: <case>' -Skip:(-not (Get-Module -ListAvailable -Name 'powershell-yaml')) -ForEach @(
+        @{ case = 'plain globs and a description with a colon'; fm = "description: Build: how it works.`napplies_to: **/app.cs, tests/**" }
+        @{ case = 'an apostrophe in a list item and a boolean word'; fm = "description: yes`napplies_to: [it's/**, tests/**]" }
+        @{ case = 'quotes in the description and a brace alternation'; fm = "description: Say ""hi"": now.`napplies_to: src/{app,lib}.cs, tests/**" }
+        @{ case = 'keys without a blank after the colon'; fm = "description:D.`napplies_to:src/**" }
+        @{ case = 'a doubled apostrophe in a single-quoted list item'; fm = "description: D.`napplies_to: ['it''s,docs/**', tests/**]" }
+        @{ case = 'a value with a continuation line after a blank line'; fm = "description: D.`napplies_to: ""src/**""`nowner: yes`n`n  more" }
+    ) {
+        Import-Module powershell-yaml -ErrorAction Stop
+        $r = Get-YamlFixture $fm
+        $before = (Get-Result $r).data.routes[0]
+        $after = (Get-Result $r @{ Fix = $true }).data.routes[0]
+        @($after.globs) | Should -Be @($before.globs)
+        $after.description | Should -BeExactly $before.description
+        $text = [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md'))
+        $yaml = ConvertFrom-Yaml ($text -replace '(?s)^---\n(.*?)\n---\n.*$', '$1')
+        @($yaml['applies_to']) | Should -Be @($after.globs)
+        $yaml['description'] | Should -BeExactly $after.description
+    }
     It 'reads a single-quoted glob and a quoted list item with a comma in it' {
         $res = Get-Result (Get-YamlFixture "description: D.`napplies_to: ['src/**', ""src/{app,x}.cs""]")
         @($res.data.routes[0].globs) | Should -Be @('src/**', 'src/{app,x}.cs')
@@ -378,6 +406,8 @@ Describe 'frontmatter as YAML' {
         @{ case = 'a folded block scalar'; text = "description: >-`n  Long text.`napplies_to: ""src/**""" }
         @{ case = 'a literal block scalar without continuation'; text = "description: |`napplies_to: ""src/**""" }
         @{ case = 'an anchor with a continuation line'; text = "description: &d Text`n  more.`napplies_to: ""src/**""" }
+        @{ case = 'a continuation line after a blank line'; text = "description: Build: how it works.`n`n  more text`napplies_to: ""src/**""" }
+        @{ case = 'a continuation line after a blank and a comment line'; text = "description: Build: how it works.`n`n# note`n  more text`napplies_to: ""src/**""" }
     ) {
         $r = Get-YamlFixture $text
         $res = Get-Result $r @{ Fix = $true }
