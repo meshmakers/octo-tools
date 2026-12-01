@@ -50,11 +50,22 @@ public static partial class SlotRules
         return ConfigStore.BuiltIn.Services.TryGetValue(service, out var builtIn) && builtIn.Exclusive == true;
     }
 
+    /// <summary>
+    ///     Whether an exclusive service has a slot variant (<see cref="ServiceConfig.Slot"/>): it is left out of a start of
+    ///     every service in another slot, like every exclusive service, but runs there when the start names it - a frontend
+    ///     served from its build output on the slot's own port instead of its dev server's fixed port (refineryStudio).
+    /// </summary>
+    public static bool RunsWhenNamed(DevStackConfig config, string service) =>
+        IsExclusive(config, service) && config.Services.TryGetValue(service, out var s) && s.Slot != null;
+
+    /// <summary>Whether a service runs in the default slot only, also when a start names it (exclusive, no slot variant).</summary>
+    public static bool IsSharedStackOnly(DevStackConfig config, string service) => IsExclusive(config, service) && !RunsWhenNamed(config, service);
+
     /// <summary>What a start in a non-default slot may not do. Throws naming the rule.</summary>
     public static void CheckSpec(DevStackConfig materialized, string slot, IReadOnlyList<string> services, StartSpec spec,
         IReadOnlyDictionary<string, string?> env)
     {
-        var exclusive = services.Where(n => IsExclusive(materialized, n)).ToList();
+        var exclusive = services.Where(n => IsSharedStackOnly(materialized, n)).ToList();
         if (exclusive.Count > 0)
         {
             throw new InvalidOperationException(
@@ -130,12 +141,14 @@ public static partial class SlotRules
         {
             foreach (var (name, service) in config.Services)
             {
-                if (!slot.IsDefault && IsExclusive(config, name))
+                if (!slot.IsDefault && IsSharedStackOnly(config, name))
                 {
                     continue;
                 }
 
-                foreach (var port in service.Ports.Select(p => p + slot.PortOffset))
+                // In another slot a service with a slot variant listens on the variant's ports (when it names any).
+                var ports = !slot.IsDefault && service.Slot?.Ports is { Count: > 0 } variant ? variant : service.Ports;
+                foreach (var port in ports.Select(p => p + slot.PortOffset))
                 {
                     if (!slot.IsDefault && InfraPorts.Contains(port))
                     {

@@ -114,7 +114,8 @@ public sealed partial class BuildQueue
 
     /// <summary>
     ///     lane_test of a frontend repository (octo-frontend-*): refused before it builds anything when the lane does not hold
-    ///     octo-frontend-libraries (the frontends build against the lane's copy) or a variable the frontend builds need
+    ///     octo-frontend-libraries (the frontends build against the lane's copy), when the lane's libraries have no dist yet (their
+    ///     tsconfig paths and the apps' file: references point into it; without it the specs fail with TS2307), or a variable the frontend builds need
     ///     (TELERIK_LICENSE, devstack.yaml buildVariables) is not set for the daemon's builds - looked at by name only, never
     ///     by value. A probe that does not answer refuses nothing.
     /// </summary>
@@ -132,6 +133,14 @@ public sealed partial class BuildQueue
             throw new InvalidOperationException(
                 $"Test run of {repo} refused before it built anything: lane {lane} does not hold {FrontendLibraries}, and the frontend tests build " +
                 $"against the lane's copy of it. Add it with lane_add_repo(owner, lane=\"{lane}\", repo=\"{FrontendLibraries}\") and run lane_test again.");
+        }
+
+        if (BuildPlanner.NpmWorkspace(Path.Combine(planned.Lane, FrontendLibraries)) is { } workspace && !Directory.Exists(Path.Combine(workspace, "dist")))
+        {
+            throw new InvalidOperationException(
+                $"Test run of {repo} refused before it built anything: the {FrontendLibraries} of lane {lane} have no dist yet " +
+                $"({Path.GetRelativePath(planned.Lane, Path.Combine(workspace, "dist"))}), which the specs import (@meshmakers/* would fail with TS2307). " +
+                $"Build them with lane_build(owner, lane=\"{lane}\") - it builds the libraries with npm - and run lane_test again.");
         }
 
         var config = _store.Load();

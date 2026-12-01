@@ -491,10 +491,11 @@ public sealed class SlotTests : IDisposable
         overlay.Should().Contain("overlayName: local-dev-second")
             .And.Contain("https://localhost:5103/swagger/oauth2-redirect.html")
             .And.Contain("https://localhost:5117/swagger/oauth2-redirect.html")
-            .And.Contain("http://localhost:4300/auth-callback")
+            .And.Contain("- https://localhost:4350/", "Studio's client on the slot's Studio port (refineryStudio identityClients)")
+            .And.NotContain(":4300/auth-callback", "the template no longer names Studio's dev-server URIs")
             .And.Contain("http://localhost:5000/callback", "octo-cli's own callback is not a slot port")
             .And.NotContain("{");
-        new YamlDotNet.Serialization.Deserializer().Deserialize<Dictionary<string, object>>(overlay)["clients"].As<List<object>>().Should().HaveCount(5, "the four of the template and the client of voestApp (system tenant)");
+        new YamlDotNet.Serialization.Deserializer().Deserialize<Dictionary<string, object>>(overlay)["clients"].As<List<object>>().Should().HaveCount(5, "the three of the template, Studio's client and the client of voestApp (system tenant)");
 
         var installation = SlotArtifacts.RenderInstallation(shifted, second);
         installation["name"]!.GetValue<string>().Should().Be("local-second");

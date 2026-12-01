@@ -34,7 +34,7 @@ public sealed class SlotTools(StackSupervisor supervisor, ConfigStore store, Slo
                 var slot = new SlotInfo(summary.Name, summary.Index, summary.PortOffset, summary.Prefix);
                 var derivation = SlotDeriver.Apply(config, slot, SlotDeriver.SlotDirectory(supervisor.StateDirectory, slot));
                 var ports = derivation.Config.Services
-                    .Where(s => s.Value.Ports.Count > 0 && (slot.IsDefault || !exclusive.Contains(s.Key)))
+                    .Where(s => s.Value.Ports.Count > 0 && (slot.IsDefault || !SlotRules.IsSharedStackOnly(config, s.Key)))
                     .ToDictionary(s => s.Key, s => (IReadOnlyList<int>)s.Value.Ports);
                 result.Add(new SlotListEntry(summary, ports, derivation.Rows.ToDictionary(r => r.Id, r => r.Value), exclusive));
             }

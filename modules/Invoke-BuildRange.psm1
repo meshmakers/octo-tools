@@ -101,12 +101,83 @@ function Get-OctoSrcProjects {
     return @($projects | Where-Object { ($_ -replace '\\', '/') -like 'src/*' })
 }
 
+function Get-OctoNpmWorkspace {
+    <#
+    .SYNOPSIS
+        The Angular npm workspace of a repository that has neither a build.ps1 nor a solution in its root
+        (octo-frontend-libraries: src/frontend-libraries): the one folder src/<name> holding an angular.json and a
+        package.json with a "build" script. $null when there is none or more than one.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$path)
+    $src = Join-Path -Path $path -ChildPath 'src'
+    if (-not (Test-Path -LiteralPath $src -PathType Container)) { return $null }
+    $found = @(Get-ChildItem -LiteralPath $src -Directory | Where-Object {
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'angular.json') -PathType Leaf) -and
+            $null -ne (Get-OctoNpmScripts -workspace $_.FullName).build
+        })
+    if ($found.Count -ne 1) { return $null }
+    return $found[0].FullName
+}
+
+function Get-OctoNpmScripts {
+    # The "scripts" object of <workspace>/package.json ($null when the file is missing or not JSON).
+    param([Parameter(Mandatory = $true)] [string]$workspace)
+    $file = Join-Path -Path $workspace -ChildPath 'package.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $null }
+    try { return (Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).scripts }
+    catch { return $null }
+}
+
+function Test-OctoNpmInstallNeeded {
+    # npm ci is needed when node_modules was never installed (no node_modules/.package-lock.json) or package-lock.json
+    # changed after the last install.
+    param([Parameter(Mandatory = $true)] [string]$workspace)
+    $installed = Join-Path -Path $workspace -ChildPath 'node_modules/.package-lock.json'
+    if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { return $true }
+    $lock = Join-Path -Path $workspace -ChildPath 'package-lock.json'
+    # [IO.File]: Get-Item does not see the hidden .package-lock.json on Linux and macOS without -Force.
+    return (Test-Path -LiteralPath $lock -PathType Leaf) -and [IO.File]::GetLastWriteTimeUtc($lock) -gt [IO.File]::GetLastWriteTimeUtc($installed)
+}
+
+function Invoke-OctoNpmWorkspaceBuild {
+    <#
+    .SYNOPSIS
+        Builds an npm workspace the way an app's build.ps1 builds the frontend libraries: npm ci when needed, then
+        `npm run build` (Release: `npm run build:prod` when the workspace has it). npm's output goes to the host, so a
+        -Json caller's document stays clean. Returns { Success; Step; ExitCode }.
+    .EXAMPLE
+        Invoke-OctoNpmWorkspaceBuild -workspace ./octo-frontend-libraries/src/frontend-libraries -configuration DebugL
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$workspace,
+        [Parameter(Mandatory = $true)] [string]$configuration
+    )
+    $scripts = Get-OctoNpmScripts -workspace $workspace
+    $script = if ($configuration -ieq 'Release' -and $null -ne $scripts.'build:prod') { 'build:prod' } else { 'build' }
+    Push-Location -LiteralPath $workspace
+    try {
+        if (Test-OctoNpmInstallNeeded -workspace $workspace) {
+            $global:LASTEXITCODE = 0
+            & npm ci 2>&1 | Out-Host
+            if ($global:LASTEXITCODE -ne 0) { return [pscustomobject]@{ Success = $false; Step = 'npm ci'; ExitCode = $global:LASTEXITCODE } }
+        }
+        $global:LASTEXITCODE = 0
+        & npm run $script 2>&1 | Out-Host
+        return [pscustomobject]@{ Success = ($global:LASTEXITCODE -eq 0); Step = "npm run $script"; ExitCode = $global:LASTEXITCODE }
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 function Get-OctoRepoBuildMode {
-    # Mirrors the dispatch in Invoke-BuildAll's Compile-Repo.
+    # Mirrors the dispatch in Invoke-BuildAll's Compile-Repo, plus 'npm': a repository without build.ps1 and solution whose
+    # npm workspace (Get-OctoNpmWorkspace) builds on its own - octo-frontend-libraries, which a lane must build itself so
+    # its tests and the apps of the lane find the library dist. Invoke-BuildAll leaves it to the app's build.ps1.
     param([Parameter(Mandatory = $true)] [object]$repo)
 
     if (Test-Path (Join-Path -Path $repo.Path -ChildPath 'build.ps1')) { return 'script' }
-    if (-not (Get-OctoRepoSolution -path $repo.Path)) { return 'none' }
+    if (-not (Get-OctoRepoSolution -path $repo.Path)) { return $(if (Get-OctoNpmWorkspace -path $repo.Path) { 'npm' } else { 'none' }) }
     if ($repo.Name -like '*frontend*') { return 'frontend' }
     if ($repo.Name -like '*octo-plug-zenon*') { return 'zenon' }
     return 'dotnet'
@@ -380,6 +451,7 @@ function Get-OctoBuildRangePlan {
             'script' { $target = 'build.ps1'; $notes += 'custom build.ps1 - src-only filtering does not apply' }
             'frontend' { $target = 'Invoke-Publish'; $notes += 'frontend - src-only filtering does not apply' }
             'zenon' { $target = 'Invoke-BuildZenonPlug'; $notes += 'zenon plug - src-only filtering does not apply' }
+            'npm' { $target = 'npm run build'; $notes += "npm workspace $(Split-Path -Leaf (Get-OctoNpmWorkspace -path $repo.Path)) - npm ci when needed, then npm run build" }
             'none' { $target = 'skip'; $notes += 'no solution file - nothing to build' }
         }
 
@@ -403,6 +475,7 @@ function Get-OctoBuildRangePlan {
             Mode          = $mode
             Target        = $target
             Solution      = if ($solution) { $solution.FullName } else { $null }
+            NpmWorkspace  = if ($mode -eq 'npm') { Get-OctoNpmWorkspace -path $repo.Path } else { $null }
             Projects      = $projects
             TestProjects  = $testProjects
             PackageIds    = $packageIds
@@ -488,7 +561,7 @@ function Invoke-OctoBuildRangeRepo {
 
     $logFile = Join-Path -Path $entry.Path -ChildPath 'Invoke-Build.log'
     $propertyArgs = @(ConvertTo-OctoMsBuildPropertyArgs -properties $msbuildProperties)
-    if ($propertyArgs.Count -gt 0 -and $entry.Mode -in @('script', 'frontend', 'zenon')) {
+    if ($propertyArgs.Count -gt 0 -and $entry.Mode -in @('script', 'frontend', 'zenon', 'npm')) {
         Write-Warning "-msbuildProperties is not applied to $($entry.Name) ($($entry.Mode) build)"
     }
     switch ($entry.Mode) {
@@ -506,6 +579,11 @@ function Invoke-OctoBuildRangeRepo {
         'zenon' {
             Invoke-BuildZenonPlug -repositoryPath $entry.Path -configuration $configuration
             return [pscustomobject]@{ Success = ($Global:LASTEXITCODE -eq 0); LogFile = $null }
+        }
+        'npm' {
+            $npm = Invoke-OctoNpmWorkspaceBuild -workspace $entry.NpmWorkspace -configuration $configuration
+            if (-not $npm.Success -and -not $Json) { Write-Host "$($npm.Step) failed in $($entry.NpmWorkspace) (exit $($npm.ExitCode))" -ForegroundColor Red }
+            return [pscustomobject]@{ Success = $npm.Success; LogFile = $null; ExitCode = $npm.ExitCode; FailedIn = $(if (-not $npm.Success) { $npm.Step }) }
         }
     }
 
@@ -1425,6 +1503,10 @@ function Invoke-OctoBuildRangeCore {
                 }
             }
         }
+        # An npm workspace whose sources are unchanged still builds when its dist is gone (a fresh lane worktree has none).
+        if ($compare.Unchanged -and $entry.Mode -eq 'npm' -and -not (Test-Path -LiteralPath (Join-Path $entry.NpmWorkspace 'dist') -PathType Container)) {
+            return [pscustomobject]@{ Action = 'build'; Reason = 'noBuildOutput'; Detail = "no dist folder in $(Split-Path -Leaf $entry.NpmWorkspace)"; Inputs = $inputs }
+        }
         return [pscustomobject]@{ Action = $(if ($compare.Unchanged) { 'skip' } else { 'build' }); Reason = $compare.Reason; Detail = $compare.Detail; Inputs = $inputs }
     }
     # A repository about to be built whose consumed feed packages differ from its last build here (or that was never built
@@ -2100,4 +2182,4 @@ function Invoke-OctoBuildRangeCore {
     $global:LASTEXITCODE = 0
 }
 
-Export-ModuleMember -Function @('Invoke-BuildRange', 'Invoke-OctoBuildRangeRepoStep', 'Get-OctoStaleGlobalPackages')
+Export-ModuleMember -Function @('Invoke-BuildRange', 'Invoke-OctoBuildRangeRepoStep', 'Get-OctoStaleGlobalPackages', 'Invoke-OctoNpmWorkspaceBuild')

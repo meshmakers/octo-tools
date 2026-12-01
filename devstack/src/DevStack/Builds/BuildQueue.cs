@@ -1582,14 +1582,22 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
     ///     AB#9384: a repo the step reports as done, but in which nothing could be built - no solution, no project file and
     ///     no build.ps1 in its root (octo-tools: "No solution file found"), e.g. octo-frontend-libraries in Invoke-BuildAll -
     ///     is never "done": it is "skipped" with reason nothingToBuild, and the detail names the repo of the step whose
-    ///     build.ps1 builds it (octo-frontend-refinery-studio builds ../octo-frontend-libraries) where one does.
+    ///     build.ps1 builds it (octo-frontend-refinery-studio builds ../octo-frontend-libraries) where one does. An npm workspace
+    ///     (mode npm) counts as built in a lane or repo build, which builds it, but not in Invoke-BuildAll (kind=all), which leaves
+    ///     it to the app's build.ps1.
     /// </summary>
     internal static void MarkNothingBuilt(StepEvents events, StepSpec spec)
     {
         foreach (var run in events.Repos.Where(r => r.State == "done").ToList())
         {
             var plan = spec.Repos.FirstOrDefault(p => string.Equals(p.Name, run.Repo, StringComparison.OrdinalIgnoreCase));
-            if (plan == null || !(plan.Mode == "none" || BuildPlanner.RepoBuildMode(plan.Path, plan.Name) == "none"))
+            if (plan == null)
+            {
+                continue;
+            }
+
+            var mode = plan.Mode == "none" ? "none" : BuildPlanner.RepoBuildMode(plan.Path, plan.Name);
+            if (!(mode == "none" || (mode == "npm" && spec.Kind == BuildKind.All)))
             {
                 continue;
             }

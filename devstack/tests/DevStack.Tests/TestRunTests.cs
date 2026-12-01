@@ -1711,6 +1711,28 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
+    public async Task A_frontend_lane_test_whose_libraries_have_no_dist_is_refused_naming_lane_build()
+    {
+        Env("ab1-one", "octo-frontend-libraries", "octo-frontend-refinery-studio");
+        var workspace = Path.Combine(_checkout.Root, "wt-ab1-one", "octo-frontend-libraries", "src", "frontend-libraries");
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "angular.json"), "{}");
+        File.WriteAllText(Path.Combine(workspace, "package.json"), """{ "scripts": { "build": "ng build" } }""");
+        var queue = Create();
+
+        var run = () => queue.EnqueueAsync(Tests("octo-frontend-libraries", "ab1-one"), Ct);
+
+        (await run.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should()
+            .StartWith("Test run of octo-frontend-libraries refused before it built anything: the octo-frontend-libraries of lane ab1-one have no dist yet")
+            .And.Contain("lane_build(owner, lane=\"ab1-one\")");
+        _fake.BuildCalls.Should().BeEmpty();
+
+        Directory.CreateDirectory(Path.Combine(workspace, "dist", "meshmakers"));
+        var second = await Record.ExceptionAsync(() => queue.EnqueueAsync(Tests("octo-frontend-libraries", "ab1-one"), Ct));
+        (second?.Message ?? "").Should().NotContain("no dist", "with the dist the run gets past this check");
+    }
+
+    [Fact]
     public async Task A_frontend_lane_test_without_the_telerik_license_is_refused_naming_the_variable_but_never_a_value()
     {
         Env("ab1-one", "octo-frontend-libraries", "octo-frontend-refinery-studio");

@@ -1351,7 +1351,8 @@ internal sealed class BuildPlanner(
     ///     The build mode of one repository, as octo-tools decides it for Invoke-BuildAll (Get-RepoBuilder) and
     ///     Invoke-BuildRange (Get-OctoRepoBuildMode): a build.ps1 in the root runs that script ('script', e.g.
     ///     octo-frontend-refinery-studio, whose script also builds ../octo-frontend-libraries); without a .sln/.slnx in the
-    ///     root (nor a project file, which Invoke-Build takes as well) there is nothing to build ('none', e.g. octo-frontend-libraries); a solution of a repo named *frontend* is
+    ///     root (nor a project file, which Invoke-Build takes as well) an npm workspace (<see cref="NpmWorkspace"/>) builds on its own
+    ///     ('npm', e.g. octo-frontend-libraries: npm ci, npm run build), else there is nothing to build ('none'); a solution of a repo named *frontend* is
     ///     published ('frontend', Invoke-Publish); every other repo is 'dotnet' (Invoke-Build). octo-plug-zenon repos stay
     ///     'dotnet' here: Invoke-BuildZenonPlug builds a Windows service and has no -Json result.
     /// </summary>
@@ -1367,13 +1368,42 @@ internal sealed class BuildPlanner(
             .Any(f => System.IO.Path.GetExtension(f) is ".sln" or ".slnx" or ".csproj" or ".fsproj");
         if (!hasSolution)
         {
-            return "none";
+            return NpmWorkspace(path) != null ? "npm" : "none";
         }
 
         return name.Contains("frontend", StringComparison.OrdinalIgnoreCase) ? "frontend" : "dotnet";
     }
 
-    /// <summary>The pwsh of a repo step in mode script, frontend or none; script and none print their own -Json document.</summary>
+    /// <summary>
+    ///     The npm workspace of a repository without build.ps1 and solution, as octo-tools' Get-OctoNpmWorkspace finds it: the one
+    ///     folder src/&lt;name&gt; with an angular.json and a package.json whose scripts have "build". Null when there is none or more.
+    /// </summary>
+    internal static string? NpmWorkspace(string path)
+    {
+        var src = System.IO.Path.Combine(path, "src");
+        if (!Directory.Exists(src))
+        {
+            return null;
+        }
+
+        var found = Directory.EnumerateDirectories(src).Where(d => File.Exists(System.IO.Path.Combine(d, "angular.json")) && HasBuildScript(d)).Take(2).ToList();
+        return found.Count == 1 ? found[0] : null;
+
+        static bool HasBuildScript(string folder)
+        {
+            try
+            {
+                var file = System.IO.Path.Combine(folder, "package.json");
+                return File.Exists(file) && System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))?["scripts"]?["build"] != null;
+            }
+            catch (Exception e) when (e is System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>The pwsh of a repo step in mode script, npm, frontend or none; script, npm and none print their own -Json document.</summary>
     internal static string NonDotnetRepoScript(string mode, string target, string configuration)
     {
         var quotedTarget = PwshRunner.Quote(target);
@@ -1386,6 +1416,13 @@ internal sealed class BuildPlanner(
         string Document(string success, string exitCode, string detail) =>
             $"[ordered]@{{ schemaVersion = 1; command = '{RepoScriptCommand}'; data = [ordered]@{{ success = {success}; exitCode = {exitCode}; " +
             $"mode = '{mode}'; repositoryPath = {quotedTarget}; detail = {detail} }} }} | ConvertTo-Json -Depth 4 -Compress";
+
+        if (mode == "npm" && NpmWorkspace(target) is { } workspace)
+        {
+            // octo-tools' own npm build (Invoke-BuildRange.psm1): npm ci when needed, npm run build; npm's output goes to the host.
+            return $"$npm = Invoke-OctoNpmWorkspaceBuild -workspace {PwshRunner.Quote(workspace)} -configuration {quotedConfiguration}; $code = [int]$npm.ExitCode; " +
+                   Document("[bool]$npm.Success", "$code", "$npm.Step") + "; exit $code";
+        }
 
         if (mode == "script")
         {

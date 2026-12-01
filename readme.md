@@ -406,6 +406,10 @@ Remove-OctoEnvironment -env enum-null
   worktree of it all the same.
   `Invoke-BuildEnvironment` does not build them (`-Json`: `environment.toolRepos`); an environment that holds only
   tools builds nothing and succeeds.
+- **Frontend libraries.** octo-frontend-libraries has no solution and no build.ps1: `Invoke-BuildEnvironment` (and
+  `Invoke-BuildRange`) build its npm workspace (`npm ci` when needed, `npm run build`), so the environment's tests and
+  apps find its `dist`. An app whose build.ps1 builds `../octo-frontend-libraries` (octo-frontend-refinery-studio)
+  waits for that build and uses exactly that `dist`. `Invoke-BuildAll` still leaves the workspace to the app's build.ps1.
 - **Atomic creation.** A `New-OctoEnvironment` that fails (a worktree, the seeding, `-addAffected`) rolls back what
   it created - its worktrees, the environment folder and the branches it created, never a branch that existed
   before - so the same call can simply be repeated after the cause is fixed (`-Json`: `rolledBack`).

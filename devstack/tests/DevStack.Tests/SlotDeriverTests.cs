@@ -73,7 +73,7 @@ public sealed class SlotDeriverTests
             .And.Contain("OCTO_AIWORKSPACE__BASEPATH", $"{SlotDir}/ai/workspaces")
             .And.Contain("OCTO_IDENTITY__AUTHORITYURL", "https://localhost:5103")
             .And.Contain("OCTO_ASSETREPOSITORY__AUTHORITY", "https://localhost:5103")
-            .And.Contain("OCTO_IDENTITY__REFINERYSTUDIOURL", "https://localhost:4300")
+            .And.Contain("OCTO_IDENTITY__REFINERYSTUDIOURL", "https://localhost:4350", "where the slot's Studio serves (4250 + offset)")
             .And.Contain("OCTO_ASSETREPOSITORY__PUBLICURL", "https://localhost:5101")
             .And.Contain("OCTO_COMMUNICATIONCONTROLLER__SERVICEURLS__BOT", "https://localhost:5109")
             .And.Contain("OCTO_ADAPTER__COMMUNICATIONCONTROLLERSERVICESURI", "https://localhost:5115")
@@ -241,8 +241,11 @@ public sealed class SlotDeriverTests
         resolved.Services.Should().NotContain(["refineryStudio", "frontendLibraries"]);
         resolved.Dropped.Should().BeEquivalentTo("refineryStudio", "frontendLibraries");
 
-        var explicitFrontend = () => ProfileResolver.Resolve(config, null, new StartSpec { Slot = "second", Services = ["identityServices", "refineryStudio"] });
-        explicitFrontend.Should().Throw<InvalidOperationException>().WithMessage("*refineryStudio*shared stack only*");
+        var explicitFrontend = () => ProfileResolver.Resolve(config, null, new StartSpec { Slot = "second", Services = ["identityServices", "frontendLibraries"] });
+        explicitFrontend.Should().Throw<InvalidOperationException>().WithMessage("*frontendLibraries*shared stack only*");
+        // Studio has a slot variant: named, it runs (its build output on the slot's own port).
+        ProfileResolver.Resolve(config, null, new StartSpec { Slot = "second", Services = ["identityServices", "refineryStudio"] }).Services
+            .Should().Contain("refineryStudio");
 
         var activator = () => ProfileResolver.Resolve(config, null, new StartSpec
         {

@@ -217,6 +217,36 @@ public sealed class ConfigStore
     /// <summary>The embedded default, parsed once without validation (built-in slot table, built-in service flags).</summary>
     public static DevStackConfig BuiltIn => BuiltInConfig.Value;
 
+    /// <summary>
+    ///     A service the file gives no slot variant takes the one of the built-in service of the same name and repository, with
+    ///     its generated files, identity clients and required repositories where the file has none: a devstack.yaml written
+    ///     before a frontend could run in a lane stack (refineryStudio) gets it without an edit, as it gets the built-in startAfter.
+    /// </summary>
+    internal static void ApplyBuiltInSlotVariant(string name, ServiceConfig service)
+    {
+        if (service.Slot != null || !BuiltIn.Services.TryGetValue(name, out var builtIn) || builtIn.Slot == null ||
+            !string.Equals(builtIn.Repo, service.Repo, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        service.Slot = builtIn.Slot.Clone();
+        if (service.Files.Count == 0)
+        {
+            service.Files = builtIn.Files.Select(f => f.Clone()).ToList();
+        }
+
+        if (service.IdentityClients.Count == 0)
+        {
+            service.IdentityClients = builtIn.IdentityClients.Select(c => c.Clone()).ToList();
+        }
+
+        if (service.RequiresRepos.Count == 0)
+        {
+            service.RequiresRepos = [..builtIn.RequiresRepos];
+        }
+    }
+
     /// <summary>The startAfter of the built-in service of that name (empty for a service the default does not have).</summary>
     internal static IReadOnlyList<string> BuiltInStartAfter(string service) =>
         BuiltIn.Services.TryGetValue(service, out var builtIn) ? builtIn.StartAfter : [];
@@ -313,6 +343,8 @@ public sealed class ConfigStore
             {
                 service.StartAfter = [.. service.StartAfter, .. missing];
             }
+
+            ApplyBuiltInSlotVariant(name, service);
 
             foreach (var dependency in service.StartAfter)
             {

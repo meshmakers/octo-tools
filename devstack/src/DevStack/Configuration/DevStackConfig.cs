@@ -311,10 +311,17 @@ public sealed class ServiceSlotVariant
     /// <summary>Added to the service's env (a slot value wins over the service's own).</summary>
     public Dictionary<string, string>? Env { get; set; }
 
+    /// <summary>
+    ///     The service's ports in a non-default slot, before the slot's shift (a frontend whose dev server has no ports of its
+    ///     own: the port its build output is served on). They replace the service's ports there, so the slot's port checks,
+    ///     the health probe and {port.&lt;service&gt;.&lt;n&gt;} see them.
+    /// </summary>
+    public List<int>? Ports { get; set; }
+
     public ServiceSlotVariant Clone() => new()
     {
         Command = Command, Args = Args == null ? null : [..Args], WorkingDirectory = WorkingDirectory, HealthUrl = HealthUrl,
-        Env = Env == null ? null : new Dictionary<string, string>(Env)
+        Env = Env == null ? null : new Dictionary<string, string>(Env), Ports = Ports == null ? null : [..Ports]
     };
 }
 
