@@ -468,7 +468,7 @@ public sealed class BuildParsingTests : IDisposable
 
         var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions
         {
-            Timeout = TimeSpan.FromSeconds(20),
+            Timeout = TimeSpan.FromMinutes(10), // far beyond the test: only the idle watchdog can end it early
             IdleTimeout = TimeSpan.FromMilliseconds(400),
             LastActivity = _ => DateTimeOffset.Now,
             Environment = new Dictionary<string, string?> { ["DEVSTACK_TEST"] = "42" }
@@ -489,7 +489,7 @@ public sealed class BuildParsingTests : IDisposable
 
         var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions
         {
-            Timeout = TimeSpan.FromSeconds(20),
+            Timeout = TimeSpan.FromMinutes(10), // far beyond the test: only the idle watchdog can end it early
             IdleTimeout = TimeSpan.FromMilliseconds(400),
             LastActivity = force =>
             {
@@ -523,7 +523,7 @@ public sealed class BuildParsingTests : IDisposable
 
         var result = await PwshRunner.RunProcessAsync(psi, new PwshRunOptions
         {
-            Timeout = TimeSpan.FromSeconds(30),
+            Timeout = TimeSpan.FromMinutes(10), // far beyond the test: only the idle watchdog can end it early
             IdleTimeout = TimeSpan.FromMilliseconds(400),
             LogFile = log,
             Environment = new Dictionary<string, string?> { ["DEVSTACK_GATE"] = gate },

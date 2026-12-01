@@ -132,13 +132,14 @@ public sealed class SupervisorTests : IDisposable
                                             repo: tools
                                             workingDirectory: .
                                             command: pwsh
-                                            args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 30"]
+                                            args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 900"]
                                         """);
 
         await supervisor.StartStackAsync("tester", null, null, false, false, TimeSpan.FromSeconds(1), CancellationToken.None);
-        // Until the crasher's exit is seen (a slow pwsh start takes longer than any fixed wait), bounded.
+        // Until the crasher's exit is seen (a slow pwsh start takes longer than any fixed wait), with a generous bound: the
+        // condition decides, a loaded machine only takes longer.
         StackStatus status;
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        var deadline = DateTime.UtcNow.AddMinutes(5);
         do
         {
             await Task.Delay(100, TestContext.Current.CancellationToken);
