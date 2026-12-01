@@ -155,14 +155,12 @@ function Get-CkSyncVersions {
 
 # The rule: source versions of the declared major strictly between the target baseline and the declared version.
 function Select-CkSyncCandidates {
-  param([object[]]$SourceVersions, [object[]]$TargetVersions, [version]$Declared)
-  # The target already holds the declared version (or a newer one of the major): the missing older versions can never be
-  # published (the gate refuses a downgrade, OCTO-CK201). Typical: the model was published before the sync step existed.
-  $atOrAbove = @($TargetVersions | Where-Object { $_.Version.Major -eq $Declared.Major -and $_.Version -ge $Declared })
-  if ($atOrAbove.Count -gt 0) {
-    Write-Host "[CK sync] target already holds $(($atOrAbove | Sort-Object Version | Select-Object -First 1).Version) >= declared ${Declared}: nothing to sync (older versions cannot be added below it)."
-    return @()
-  }
+  param([object[]]$SourceVersions, [object[]]$TargetVersions, [version]$Declared, [bool]$GatedTarget = $true)
+  # A GATED target (the private/public catalogs) that already holds the declared version or a newer one of the major:
+  # the missing older versions can never be published, the gate refuses a downgrade (OCTO-CK201). Typical: the model was
+  # published before the sync step existed. The ungated local catalog still takes them (its compile gate keeps judging
+  # against the older baseline until they arrive).
+  if ($GatedTarget -and @($TargetVersions | Where-Object { $_.Version.Major -eq $Declared.Major -and $_.Version -ge $Declared }).Count -gt 0) { return @() }
   $below = @($TargetVersions | Where-Object { $_.Version.Major -eq $Declared.Major -and $_.Version -lt $Declared })
   if ($below.Count -eq 0) { return @() }
   $baseline = ($below | Sort-Object Version | Select-Object -Last 1).Version
@@ -238,9 +236,15 @@ function Invoke-CkSyncMain {
           Write-CkSyncIssue warning "[CK sync] $($model.Name)-$($model.Version): target catalog '$target' unreadable: $($_.Exception.Message). Nothing synced for this model; the publish gate decides."
           continue
         }
-        $missing = @(Select-CkSyncCandidates $sourceVersions $targetVersions $model.Version)
+        $gatedTarget = $target -ne 'LocalFileSystemCatalog'
+        $missing = @(Select-CkSyncCandidates $sourceVersions $targetVersions $model.Version $gatedTarget)
         $baseline = @($targetVersions | Where-Object { $_.Version.Major -eq $model.Version.Major -and $_.Version -lt $model.Version } | Select-Object -Last 1)
         $baselineText = if ($baseline.Count -gt 0) { $baseline[0].Version.ToString() } else { 'none' }
+        $holdsDeclared = $gatedTarget -and @($targetVersions | Where-Object { $_.Version.Major -eq $model.Version.Major -and $_.Version -ge $model.Version }).Count -gt 0
+        if ($missing.Count -eq 0 -and $holdsDeclared) {
+          Write-Host "[CK sync] $($model.Name)-$($model.Version) -> ${target}: the target already holds the declared version or a newer one of the major; older versions cannot be added below it (the gate refuses a downgrade), nothing to sync."
+          continue
+        }
         if ($missing.Count -eq 0) {
           Write-Host "[CK sync] $($model.Name)-$($model.Version) -> ${target}: baseline $baselineText, no intermediate version missing."
           continue
