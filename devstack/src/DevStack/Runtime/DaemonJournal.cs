@@ -8,8 +8,10 @@ using Meshmakers.Octo.DevStack.Leasing;
 namespace Meshmakers.Octo.DevStack.Runtime;
 
 /// <summary>
-///     One start or stop of the daemon. event: start | stop | lost (a run that left no stop record: killed or crashed;
-///     written by the next start). trigger: what ended the run (the signal's name, or "host shutdown").
+///     One start or stop of the daemon. event: start | stop | lost (a run that left no stop record and whose end nobody
+///     announced: killed or crashed; written by the next start). trigger: what ended the run (the signal's name, "host
+///     shutdown", or "restart" for a run Start-OctoDevStackDaemon -Restart announced and its service manager ended before
+///     the run could write its own record).
 /// </summary>
 public sealed record DaemonEvent(
     DateTimeOffset At,
@@ -62,7 +64,11 @@ public sealed class DaemonJournal
 
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
+    /// <summary>The file Start-OctoDevStackDaemon -Restart writes before it ends the running daemon: {pid, at, by}.</summary>
+    public const string RestartNoteFile = "restart-requested.json";
+
     private readonly string _file;
+    private readonly string _restartNote;
     private readonly Lock _lock = new();
     private string? _signal;
     private bool _stopped;
@@ -70,6 +76,7 @@ public sealed class DaemonJournal
     public DaemonJournal(DevStackPaths paths, string url, string configPath, bool development = false, DateTimeOffset? startedAt = null)
     {
         _file = Path.Combine(paths.StateDirectory, "daemon-history.jsonl");
+        _restartNote = Path.Combine(paths.StateDirectory, RestartNoteFile);
         var assembly = typeof(DaemonJournal).Assembly;
         var (version, commit) = SplitVersion(assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ??
                                              assembly.GetName().Version?.ToString() ?? "0.0.0");
@@ -98,16 +105,51 @@ public sealed class DaemonJournal
         {
             var events = Read();
             var written = new List<DaemonEvent>();
+            var announced = ReadRestartNote();
             if (events.LastOrDefault() is { Event: "start" } previous)
             {
-                written.Add(new DaemonEvent(Daemon.StartedAt, "lost", previous.Pid, previous.Version, previous.Commit, "unknown",
-                    $"the run started at {previous.At.ToLocalTime():yyyy-MM-dd HH:mm:ss} left no shutdown record: it was killed (SIGKILL), crashed, or the machine went down"));
+                // A restart Start-OctoDevStackDaemon -Restart announced for exactly that run is a stop, not a crash: the service
+                // manager ended it (launchd's exit timeout, kickstart -k) before it could write its own record.
+                written.Add(announced is { } note && note.Pid == previous.Pid
+                    ? new DaemonEvent(Daemon.StartedAt, "stop", previous.Pid, previous.Version, previous.Commit, "restart",
+                        $"restart announced by {note.By ?? "Start-OctoDevStackDaemon -Restart"} at {note.At.ToLocalTime():yyyy-MM-dd HH:mm:ss}; the run ended " +
+                        "before it wrote a shutdown record of its own (its service manager ended it)")
+                    : new DaemonEvent(Daemon.StartedAt, "lost", previous.Pid, previous.Version, previous.Commit, "unknown",
+                        $"the run started at {previous.At.ToLocalTime():yyyy-MM-dd HH:mm:ss} left no shutdown record: it was killed (SIGKILL), crashed, or the machine went down"));
             }
+
+            DeleteRestartNote(); // read once: a note for an earlier run must not explain a later crash
 
             written.Add(new DaemonEvent(Daemon.StartedAt, "start", Daemon.Pid, Daemon.Version, Daemon.Commit,
                 Detail: $"{Daemon.Configuration} build of {Daemon.BinaryWrittenAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}, {Daemon.Url}"));
             Write(events.Concat(written).TakeLast(KeptEvents));
             return written;
+        }
+    }
+
+    private sealed record RestartNote(int Pid, DateTimeOffset At, string? By);
+
+    private RestartNote? ReadRestartNote()
+    {
+        try
+        {
+            return File.Exists(_restartNote) ? JsonSerializer.Deserialize<RestartNote>(File.ReadAllText(_restartNote), Options) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private void DeleteRestartNote()
+    {
+        try
+        {
+            File.Delete(_restartNote);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Read again at the next start; its pid will not match a later run.
         }
     }
 
@@ -120,6 +162,9 @@ public sealed class DaemonJournal
         }
     }
 
+    /// <summary>The stop record this run wrote (null before it stopped).</summary>
+    public DaemonEvent? LastStop { get; private set; }
+
     /// <summary>Records the shutdown once. The sender of a signal is not available to a .NET process, so only its name is kept.</summary>
     public DaemonEvent? RecordStop(string? detail = null)
     {
@@ -131,7 +176,7 @@ public sealed class DaemonJournal
             }
 
             _stopped = true;
-            var stop = new DaemonEvent(DateTimeOffset.Now, "stop", Daemon.Pid, Daemon.Version, Daemon.Commit,
+            var stop = LastStop = new DaemonEvent(DateTimeOffset.Now, "stop", Daemon.Pid, Daemon.Version, Daemon.Commit,
                 _signal != null ? $"signal {_signal}" : "host shutdown", detail);
             try
             {
