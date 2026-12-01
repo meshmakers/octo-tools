@@ -92,6 +92,13 @@ if (development)
     stateOverride ??= Environment.GetEnvironmentVariable("OCTO_DEVSTACK_STATE") is { Length: > 0 } ? null : DevelopmentDaemon.StateDirectory();
 }
 
+// A development daemon never runs on the shared daemon's state folder: it would take over its slots, leases and jobs.
+if (development && SlotOwnership.IsSharedStateFolder(stateOverride ?? DevStackPaths.DefaultStateDirectory(), DevStackPaths.DefaultStateDirectory()))
+{
+    Console.Error.WriteLine(SlotOwnership.SharedStateProblem(DevStackPaths.DefaultStateDirectory()));
+    return 1;
+}
+
 // Windows (AB#9377): the services, builds and probes this daemon starts must not inherit its own log (see StdHandles).
 if (OperatingSystem.IsWindows())
 {
@@ -183,6 +190,40 @@ catch (InvalidOperationException e)
     return 1;
 }
 
+// Which slot prefixes are this daemon's (claims of the machine; a development daemon also keeps away from the shared daemon's
+// slots, read from its state and devstack.yaml, and refuses destructive steps when it cannot read them).
+var sharedConfigPath = development ? ConfigStore.PathIn(workspace) : null;
+SlotOwnership ownership;
+try
+{
+    ownership = new SlotOwnership(paths.StateDirectory, development, SlotOwnership.DefaultClaimsDirectory(),
+        development ? DevStackPaths.DefaultStateDirectory() : null, sharedConfigPath != null && File.Exists(sharedConfigPath) ? sharedConfigPath : null);
+}
+catch (SlotOwnershipException e)
+{
+    Console.Error.WriteLine(e.Message);
+    return 1;
+}
+
+string? sharedRootPathWarning = null;
+if (development && sharedConfigPath != null && File.Exists(sharedConfigPath))
+{
+    try
+    {
+        var sharedRoot = ServicePlanner.RootPath(new ConfigStore(sharedConfigPath) { WorkspaceInfo = workspace }.Load());
+        sharedRootPathWarning = SlotOwnership.SharedRootPathWarning(development, ServicePlanner.RootPath(config), sharedRoot);
+    }
+    catch (InvalidOperationException e)
+    {
+        sharedRootPathWarning = $"The shared daemon's configuration {sharedConfigPath} cannot be read ({e.Message}); whether this development daemon shares its rootPath is unknown.";
+    }
+}
+
+if (sharedRootPathWarning != null)
+{
+    Console.WriteLine($"WARNING: {sharedRootPathWarning}");
+}
+
 var url = urlOverride ?? config.Server.Url;
 if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !IsLoopback(uri.Host))
 {
@@ -220,8 +261,9 @@ builder.Services.AddSingleton(claims);
 builder.Services.AddSingleton(new PreStartChecks());
 builder.Services.AddSingleton<ExternalDetector>();
 builder.Services.AddSingleton<IPwshRunner, PwshProcessRunner>();
+builder.Services.AddSingleton(ownership);
 builder.Services.AddSingleton(sp => new StackSupervisor(store, lease, state, sp.GetRequiredService<ILogger<StackSupervisor>>(),
-    sp.GetRequiredService<ExternalDetector>(), claims, sp.GetRequiredService<PreStartChecks>(), leases));
+    sp.GetRequiredService<ExternalDetector>(), claims, sp.GetRequiredService<PreStartChecks>(), leases, ownership));
 var dockerVm = new DockerVm(store);
 builder.Services.AddSingleton(dockerVm);
 var diskSpace = new DiskSpace(store, docker: dockerVm);
@@ -266,7 +308,7 @@ app.Use(async (context, next) =>
 app.MapGet("/health", () => Results.Ok(new
 {
     status = "ok", config = configPath, pid = journal.Daemon.Pid, version = journal.Daemon.Version, commit = journal.Daemon.Commit,
-    startedAt = journal.Daemon.StartedAt, development
+    startedAt = journal.Daemon.StartedAt, development, sharesRootPath = sharedRootPathWarning
 }));
 app.MapMcp("/mcp");
 app.MapStatusUi();
@@ -282,6 +324,18 @@ foreach (var problem in ServicePlanner.FolderProblems(config, configPath))
 
 var supervisor = app.Services.GetRequiredService<StackSupervisor>();
 supervisor.Restore(persisted);
+// The prefixes of this daemon's slots (created, configured, retired) are claimed machine-wide; one it cannot claim stays refused
+// every destructive step.
+foreach (var problem in ownership.Backfill(supervisor.Registry.Known().Select(k => k.Slot)
+             .Concat(supervisor.State.RetiredSlots().Select(r => new SlotInfo(r.Value.Name, r.Key, r.Value.PortOffset, r.Value.Prefix)))))
+{
+    app.Logger.LogWarning("Slot ownership: {Problem}", problem);
+}
+
+if (sharedRootPathWarning != null)
+{
+    app.Logger.LogWarning("{Warning}", sharedRootPathWarning);
+}
 // Now, not at the first tool call: the queue restores the jobs of the previous run and re-attaches to builds still running.
 var buildQueue = app.Services.GetRequiredService<BuildQueue>();
 // A lane stack sets itself up after a start that brought its identity service up healthy (slotOptions.autoSetup).

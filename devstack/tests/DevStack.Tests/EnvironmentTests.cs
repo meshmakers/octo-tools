@@ -93,21 +93,22 @@ public sealed partial class EnvironmentTests : IDisposable
         return folder;
     }
 
-    private (StackSupervisor Supervisor, ConfigStore Store, StateStore State) CreateSupervisor()
+    private (StackSupervisor Supervisor, ConfigStore Store, StateStore State) CreateSupervisor(SlotOwnership? ownership = null)
     {
         _checkout.Repo("octo-a");
         _checkout.Repo("octo-b");
         var store = _checkout.WriteConfig(Services);
         var state = new StateStore(new DevStackPaths(_checkout.StateDirectory));
         state.Load();
-        var supervisor = new StackSupervisor(store, new LeaseManager(), state, NullLogger<StackSupervisor>.Instance, external: new ExternalDetector(store));
+        var supervisor = new StackSupervisor(store, new LeaseManager(), state, NullLogger<StackSupervisor>.Instance, external: new ExternalDetector(store),
+            ownership: ownership);
         _supervisors.Add(supervisor);
         return (supervisor, store, state);
     }
 
-    private (BuildQueue Queue, StackSupervisor Supervisor, ConfigStore Store) CreateQueue()
+    private (BuildQueue Queue, StackSupervisor Supervisor, ConfigStore Store) CreateQueue(SlotOwnership? ownership = null)
     {
-        var (supervisor, store, state) = CreateSupervisor();
+        var (supervisor, store, state) = CreateSupervisor(ownership);
         var paths = new DevStackPaths(_checkout.StateDirectory);
         var queue = new BuildQueue(store, supervisor, supervisor.Leases.Default, paths, NullLogger<BuildQueue>.Instance, _fake, state, null,
             new BuildQueueOptions { PollInterval = TimeSpan.FromMilliseconds(50) }, () => Task.FromResult(ExternalSnapshot.Empty));

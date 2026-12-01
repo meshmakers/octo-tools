@@ -23,12 +23,21 @@ public static partial class SlotRules
     public static string NameRule(string? name) =>
         $"Invalid slot name '{name}': lowercase letters, digits and '-' (e.g. 'second'), or 'default'.";
 
-    /// <summary>The slot of a definition in devstack.yaml with its defaults (offset 100 * index, prefix s&lt;index&gt;).</summary>
-    public static SlotInfo Effective(string name, SlotDefinition definition) =>
-        new(name, definition.Index, definition.PortOffset ?? 100 * definition.Index, definition.Prefix ?? $"s{definition.Index}");
+    /// <summary>The prefix letter of the shared daemon's slots (s&lt;index&gt;).</summary>
+    public const string SharedPrefixLetter = "s";
 
-    /// <summary>A slot that is not in devstack.yaml, created with <paramref name="index"/>.</summary>
-    public static SlotInfo Created(string name, int index) => new(name, index, 100 * index, $"s{index}");
+    /// <summary>The prefix letter of a development daemon's slots (d&lt;index&gt;): its data names never equal the shared daemon's.</summary>
+    public const string DevelopmentPrefixLetter = "d";
+
+    /// <summary>
+    ///     The slot of a definition in devstack.yaml with its defaults (offset 100 * index, prefix
+    ///     <paramref name="letter"/>&lt;index&gt;).
+    /// </summary>
+    public static SlotInfo Effective(string name, SlotDefinition definition, string letter = SharedPrefixLetter) =>
+        new(name, definition.Index, definition.PortOffset ?? 100 * definition.Index, definition.Prefix ?? $"{letter}{definition.Index}");
+
+    /// <summary>A slot that is not in devstack.yaml, created with <paramref name="index"/> (prefix <paramref name="letter"/>&lt;index&gt;).</summary>
+    public static SlotInfo Created(string name, int index, string letter = SharedPrefixLetter) => new(name, index, 100 * index, $"{letter}{index}");
 
     /// <summary>Whether a service runs in the default slot only: its own flag, else the built-in service of that name.</summary>
     public static bool IsExclusive(DevStackConfig config, string service)

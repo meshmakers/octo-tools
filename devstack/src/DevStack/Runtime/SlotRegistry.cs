@@ -6,8 +6,11 @@ namespace Meshmakers.Octo.DevStack.Runtime;
 ///     Which slots exist: the default slot, the slots of devstack.yaml, and slots created on first use (their index is kept
 ///     in the state file). A new slot gets the lowest index that is neither in use nor retired.
 /// </summary>
-public sealed class SlotRegistry(ConfigStore store, StateStore state)
+/// <param name="ownership">Machine-wide prefix ownership (prefix letter, claims, the shared daemon's slots); null: none (tests).</param>
+public sealed class SlotRegistry(ConfigStore store, StateStore state, SlotOwnership? ownership = null)
 {
+    private string Letter => ownership?.PrefixLetter ?? SlotRules.SharedPrefixLetter;
+
     private readonly Lock _lock = new();
 
     /// <summary>Every known slot: default, configured, created (by index).</summary>
@@ -15,12 +18,12 @@ public sealed class SlotRegistry(ConfigStore store, StateStore state)
     {
         var config = store.Load();
         var result = new List<(SlotInfo, string)> { (SlotInfo.Default, "default") };
-        result.AddRange(config.Slots.Select(s => (SlotRules.Effective(s.Key, s.Value), "config")));
+        result.AddRange(config.Slots.Select(s => (SlotRules.Effective(s.Key, s.Value, Letter), "config")));
         foreach (var (name, index) in state.SlotIndices())
         {
             if (!config.Slots.ContainsKey(name) && name != SlotInfo.DefaultName)
             {
-                result.Add((SlotRules.Created(name, index), "created"));
+                result.Add((SlotRules.Created(name, index, Letter), "created"));
             }
         }
 
@@ -53,7 +56,9 @@ public sealed class SlotRegistry(ConfigStore store, StateStore state)
                         : $"stack_start(slot=\"{name}\") creates it."));
             }
 
-            var candidate = NextLocked(name, known);
+            // Fail closed: a development daemon that cannot read the shared daemon's slots or the claims creates no slot.
+            var candidate = NextLocked(name, known, ownership?.SharedSlots() ?? [], ownership?.Claims() ?? []);
+            ownership?.Claim(candidate);
             state.SaveSlotIndex(name, candidate.Index);
             return candidate;
         }
@@ -69,30 +74,49 @@ public sealed class SlotRegistry(ConfigStore store, StateStore state)
         {
             var known = Known();
             var found = known.FirstOrDefault(k => k.Slot.Name == name).Slot;
-            return found != null ? (found, true) : (NextLocked(name, known), false);
+            if (found != null)
+            {
+                return (found, true);
+            }
+
+            IReadOnlyList<ForeignSlot> shared = [];
+            IReadOnlyList<SlotPrefixClaim> claims = [];
+            try
+            {
+                shared = ownership?.SharedSlots() ?? [];
+                claims = ownership?.Claims() ?? [];
+            }
+            catch (SlotOwnershipException)
+            {
+                // Only a prediction (lane_list): the creation itself refuses (Resolve).
+            }
+
+            return (NextLocked(name, known, shared, claims), false);
         }
     }
 
     /// <summary>
-    ///     The lowest index that is neither in use nor retired and whose shifted
+    ///     The lowest index that is neither in use nor retired, that no other daemon of the machine holds (SlotOwnership: another
+    ///     daemon's claim; for a development daemon every slot the shared daemon lists), and whose shifted
     ///     ports collide with nothing: ports shift by the index, so reusing low indices keeps them away from kind and other
     ///     ports. A retired index (a removed slot whose data may remain) is never handed out - a new slot would find that data -
     ///     until admin_slot_forget un-retires it. An index whose ports collide (a configured service, a configured slot, the kind
     ///     infrastructure) is skipped (AB#9676: with the default configuration index 7 moves voestApp 4300 onto 5000 and index 8
     ///     meets slot 'second'); only when no index fits below the highest port the call is refused.
     /// </summary>
-    private SlotInfo NextLocked(string name, List<(SlotInfo Slot, string Origin)> known)
+    private SlotInfo NextLocked(string name, List<(SlotInfo Slot, string Origin)> known, IReadOnlyList<ForeignSlot> shared, IReadOnlyList<SlotPrefixClaim> claims)
     {
         var config = store.Load();
         var retired = state.RetiredSlots();
         var highest = config.Services.Values.SelectMany(s => s.Ports).DefaultIfEmpty(0).Max();
         string? lastCollision = null;
-        for (var index = 1; highest + SlotRules.Created(name, index).PortOffset <= 65535; index++)
+        for (var index = 1; highest + SlotRules.Created(name, index, Letter).PortOffset <= 65535; index++)
         {
-            var candidate = SlotRules.Created(name, index);
+            var candidate = SlotRules.Created(name, index, Letter);
             var taken = known.Any(k => k.Slot.Index == index || k.Slot.PortOffset == candidate.PortOffset || k.Slot.Prefix == candidate.Prefix) ||
                         retired.ContainsKey(index) ||
-                        retired.Values.Any(r => r.PortOffset == candidate.PortOffset || r.Prefix == candidate.Prefix);
+                        retired.Values.Any(r => r.PortOffset == candidate.PortOffset || r.Prefix == candidate.Prefix) ||
+                        (ownership != null && !ownership.IsFree(candidate, shared, claims));
             if (taken)
             {
                 continue;

@@ -62,7 +62,7 @@ Azure Pipelines definition `devstack/azure-pipelines.yml` runs these tests on ev
   `SlotDeriver` (port shift and the `slotDerivations` rows of the default yaml), `identity-overlay.template.yaml`
 - `src/DevStack/Runtime` - `StackSupervisor` (router over the slots), `SlotRun` (the processes of one slot; one start/stop
   at a time per slot; a lane stack start without a service list leaves out what cannot run there - `SlotRun.LeaveOut`,
-  `StartResult.LeftOut`), `SlotRegistry` (configured and created slots; a new index skips colliding ports and indices in use or retired), `LaneRemovals` (the lanes `lane_remove` is removing; every start checks it under its slot gate), `SlotValidator` (ports, isolated values, tenants
+  `StartResult.LeftOut`), `SlotRegistry` (configured and created slots; a new index skips colliding ports and indices in use or retired), `SlotOwnership` (which slot prefixes are this daemon's: machine-wide prefix claims, d-prefixes and the shared daemon's slots off-limits for a development daemon, fail closed; README "Which data a development daemon may touch"), `LaneRemovals` (the lanes `lane_remove` is removing; every start checks it under its slot gate), `SlotValidator` (ports, isolated values, tenants
   against the other slots, under one admission lock), `SlotArtifacts` (overlay, installation entry, issuer smoke check),
   `SlotOperations*` (`stack_setup` and the automatic setup of a lane stack, `stack_verify`, `service_env`), `SetupCheck`
   (`setup_check`; machine probes behind `SetupProbes`), `ProcessLauncher`

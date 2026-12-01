@@ -14,7 +14,8 @@ public sealed class DevStackPaths
     public string StateFile => Path.Combine(StateDirectory, "state.json");
     public string BuildLogDirectory => Path.Combine(StateDirectory, "builds");
 
-    private static string DefaultStateDirectory()
+    /// <summary>The state folder of a daemon started without --state: $OCTO_DEVSTACK_STATE, else ~/.local/state/octo-devstack (the shared daemon's).</summary>
+    public static string DefaultStateDirectory()
     {
         var fromEnv = Environment.GetEnvironmentVariable("OCTO_DEVSTACK_STATE");
         if (!string.IsNullOrWhiteSpace(fromEnv))
