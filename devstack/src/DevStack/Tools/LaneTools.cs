@@ -16,7 +16,9 @@ public sealed class LaneTools(EnvironmentManager environments)
                  "may lie outside the folder when a worktree was adopted in place) - edit there -, the lane's stack with health and lease (held " +
                  "by 'lane:<name>', with the session that changed it last, lastActivityAt and idleMinutes), queued/running jobs, inSharedStack " +
                  "(the shared stack's services that run the lane's build now, source 'lane:<name>'), disk (the lane folder's size on disk, measured in the " +
-                 "background: sizeGb, ageMinutes, lastActivity) and volumeFreeGb, and a problem when the manifest cannot be used. " +
+                 "background: sizeGb, ageMinutes, lastActivity) and volumeFreeGb, and a problem when the manifest cannot be used. Without lane it also " +
+                 "lists lane folders whose lane is gone but that still hold git checkouts with uncommitted changes or unpushed commits (orphaned=true, " +
+                 "problem names them) - push or move that work before such a folder is deleted. " +
                  "With lane: that lane only, plus Get-OctoEnvironment's details (per repo exists, dirty, unpushed, role, path, branch). Pass " +
                  "the name as lane to lane_build, lane_test, stack_*, service_* and job_cancel. Read-only.")]
     public Task<List<EnvironmentRow>> List(
@@ -118,6 +120,28 @@ public sealed class LaneTools(EnvironmentManager environments)
             return await environments.SeedCacheAsync(owner, lane, dryRun, cancellationToken);
         });
 
+    [McpServerTool(Name = "lane_remove_repo", Destructive = true)]
+    [Description("Drops a repo from a lane with octo-tools Remove-OctoEnvironmentRepo - the way back from lane_add_repo, e.g. for a worktree " +
+                 "of another lane adopted in place by mistake. An in-place worktree is only dropped from the manifest, its folder is never " +
+                 "touched; the lane's own worktree (feature or consumer) is removed with git worktree remove and refused, with nothing changed, " +
+                 "while it has uncommitted changes or commits no remote has (commits already merged into origin's default branch do not count; " +
+                 "read again right before the removal), while a Claude Code worktree inside it holds such work, or while a process holds files " +
+                 "in it. Its feature branch is deleted when it has no commit beyond its base commit, else kept and listed in 'branches'. The " +
+                 "repo's packages built in the lane are dropped from its feed and cache and the base lane's copies synced back " +
+                 "(data.removed.packagesReset). Refused while a service of that repo runs in the lane's stack (stop it first), a job of the lane " +
+                 "runs or waits, or the lane is being removed. Afterwards lane_add_repo can add the repo again.")]
+    public Task<EnvironmentCommandResult> RemoveRepo(
+        [Description(StackTools.OwnerDescription)] string owner,
+        [Description(LaneName)] string lane,
+        [Description("Repo of the lane to drop (exact name or without 'octo-'), e.g. 'octo-cli'.")] string repo,
+        [Description(StackTools.SessionDescription)] string? session = null,
+        CancellationToken cancellationToken = default) =>
+        ToolGuard.Run(async () =>
+        {
+            using var caller = StackTools.Caller(session, owner, lane);
+            return await environments.RemoveRepoAsync(owner, lane, repo, cancellationToken);
+        });
+
     [McpServerTool(Name = "lane_remove", Destructive = true)]
     [Description("Removes a lane after its work is merged, leaving nothing behind. While it runs the lane is marked as being removed (lane_list: " +
                  "removing): every changing call on it from any session - stack, build, test, lane_* - is refused. First it checks which processes hold files below the lane " +
@@ -131,7 +155,12 @@ public sealed class LaneTools(EnvironmentManager environments)
                  "'leftovers' lists what remains (admin_slot_drop_data tries again). S3 artifacts are not checked, only listed; that blocks nothing. " +
                  "The lane's feature branches (Remove-OctoEnvironment keeps them as local refs in the base lane's checkouts): one without a commit " +
                  "beyond its base commit is deleted, one with commits stays - 'branches' lists each with the reason and the command to delete it " +
-                 "after the merge. Refused while a job of the lane runs or waits, or another session holds the lane stack's lease.")]
+                 "after the merge. Git checkouts in the lane folder that are no repository of the lane (a worktree added by hand, a separate clone) are never " +
+                 "deleted: one with uncommitted changes or commits no remote has refuses the removal before a worktree or data is removed (the lane " +
+                 "stack is stopped by then), naming it and the " +
+                 "ways out (push, move it, adopt it with lane_add_repo(path), or keepForeign=true); clean ones are kept and named in a note - except Claude Code worktrees inside the lane's own worktrees " +
+                 "(.claude/worktrees), which go with that worktree and are named as removed " +
+                 "(data.foreignCheckouts). Refused while a job of the lane runs or waits, or another session holds the lane stack's lease.")]
     public Task<EnvironmentCommandResult> Remove(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneName)] string lane,
@@ -140,10 +169,13 @@ public sealed class LaneTools(EnvironmentManager environments)
         bool keepData = false,
         [Description("true: keep every feature branch of the lane, also the ones without commits (they are listed in 'branches').")]
         bool keepBranches = false,
+        [Description("true: remove the lane although its folder holds foreign checkouts with uncommitted or unpushed work; they stay and " +
+                     ".octo/KEPT-UNPUSHED-WORK in the kept folder names them (lane_list shows such folders).")]
+        bool keepForeign = false,
         CancellationToken cancellationToken = default) =>
         ToolGuard.Run(async () =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
-            return await environments.RemoveAsync(owner, lane, keepData, cancellationToken, keepBranches);
+            return await environments.RemoveAsync(owner, lane, keepData, cancellationToken, keepBranches, keepForeign);
         });
 }

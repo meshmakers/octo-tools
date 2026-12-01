@@ -237,7 +237,8 @@ builder.Services.AddSingleton(sp => new SlotDataCleanup(store, sp.GetRequiredSer
     SlotDataStores.Local(sp.GetRequiredService<IPwshRunner>(), () => sp.GetRequiredService<SlotOperations>().OctoToolsConfigFile,
         () => sp.GetRequiredService<PreStartChecks>().ContextsFile), sp.GetRequiredService<ILogger<SlotDataCleanup>>()));
 builder.Services.AddSingleton(sp => new EnvironmentManager(store, sp.GetRequiredService<StackSupervisor>(), sp.GetRequiredService<BuildQueue>(),
-    sp.GetRequiredService<IPwshRunner>(), sp.GetRequiredService<SlotDataCleanup>(), sp.GetRequiredService<ILogger<EnvironmentManager>>(), disk: diskSpace));
+    sp.GetRequiredService<IPwshRunner>(), sp.GetRequiredService<SlotDataCleanup>(), sp.GetRequiredService<ILogger<EnvironmentManager>>(), disk: diskSpace,
+    orphans: new OrphanedLaneFolders()));
 
 // dashboard_open: the status page of this daemon in the developer's browser (--no-browser: never).
 builder.Services.AddSingleton(new Dashboard(url, new SystemBrowser(disabled: noBrowser)));

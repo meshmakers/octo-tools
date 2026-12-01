@@ -43,6 +43,21 @@ public sealed class SetupCheckTests : IDisposable
     private static SetupItem Item(SetupReport report, string name) => report.Items.Single(i => i.Name == name);
 
     [Fact]
+    public async Task A_missing_powershell_yaml_is_named_with_the_install_command_before_a_lane_stack_starts()
+    {
+        var missing = await new SetupCheck(Store(FromOctoTools()), Probes() with { PwshModule = _ => false }).RunAsync();
+        Item(missing, SetupCheck.YamlModule).State.Should().Be("warn");
+        Item(missing, SetupCheck.YamlModule).Detail.Should().Contain("setup step 'overlay'");
+        Item(missing, SetupCheck.YamlModule).Fix.Should().Contain("Install-Module -Name powershell-yaml -Scope CurrentUser");
+
+        var present = await new SetupCheck(Store(FromOctoTools()), Probes() with { PwshModule = m => m == "powershell-yaml" }).RunAsync();
+        Item(present, SetupCheck.YamlModule).State.Should().Be("ok");
+
+        var unknown = await new SetupCheck(Store(FromOctoTools()), Probes() with { PwshModule = _ => null }).RunAsync();
+        unknown.Items.Should().NotContain(i => i.Name == SetupCheck.YamlModule, "pwsh did not answer: the pwsh item says so");
+    }
+
+    [Fact]
     public async Task A_machine_with_everything_passes()
     {
         var report = await new SetupCheck(Store(FromOctoTools()), Probes()).RunAsync();

@@ -34,7 +34,7 @@ public sealed record BuildCapabilities(
     internal static readonly string[] Commands =
         [
             "Invoke-Build", "Invoke-BuildRange", "Invoke-BuildAll", "Invoke-KillDotnet", "Invoke-BuildEnvironment", "New-OctoEnvironment", "Remove-OctoEnvironment",
-            "Add-OctoEnvironmentRepo", "Sync-OctoEnvironment", "Get-OctoAffectedRepos", "Get-OctoEnvironment", "Invoke-OctoTestRun", "Get-OctoTestLock",
+            "Add-OctoEnvironmentRepo", "Remove-OctoEnvironmentRepo", "Sync-OctoEnvironment", "Get-OctoAffectedRepos", "Get-OctoEnvironment", "Invoke-OctoTestRun", "Get-OctoTestLock",
             "Initialize-OctoEnvironmentPackageCache", "Get-OctoProcessesUnderFolder"
         ];
 
@@ -114,7 +114,9 @@ public sealed record BuildCapabilities(
             Get = Params("Get-OctoEnvironment")?.Contains("env") == true,
             SkipPackageCacheSeed = Params("New-OctoEnvironment")?.Contains("skipPackageCacheSeed") == true,
             SeedPackageCache = Params("Initialize-OctoEnvironmentPackageCache")?.Contains("env") == true,
-            ProcessesUnderFolder = Params("Get-OctoProcessesUnderFolder")?.Contains("path") == true
+            ProcessesUnderFolder = Params("Get-OctoProcessesUnderFolder")?.Contains("path") == true,
+            RemoveRepo = Params("Remove-OctoEnvironmentRepo")?.Contains("repo") == true,
+            RemoveKeepForeign = Params("Remove-OctoEnvironment")?.Contains("keepForeign") == true
         };
         return new BuildCapabilities(true,
             build.Contains("EventsFile"), range.Contains("EventsFile"), all.Contains("EventsFile"),
@@ -245,6 +247,12 @@ public sealed record EnvironmentCapabilities(
     public bool AddRepoInPlace { get; init; }
     public bool AddRepoRole { get; init; }
     public bool AddRepoAddAffected { get; init; }
+
+    /// <summary>Remove-OctoEnvironmentRepo -env -repo: drop a repo from a lane.</summary>
+    public bool RemoveRepo { get; init; }
+
+    /// <summary>Remove-OctoEnvironment -keepForeign: remove a lane whose folder holds foreign checkouts with unpushed work.</summary>
+    public bool RemoveKeepForeign { get; init; }
 
     /// <summary>Sync-OctoEnvironment -env.</summary>
     public bool Sync { get; init; }

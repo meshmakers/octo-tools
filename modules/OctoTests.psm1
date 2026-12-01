@@ -782,9 +782,13 @@ function Test-OctoPesterTestProject {
 }
 
 function Test-OctoPester5 {
-    # Whether pwsh has Pester 5 or newer (the tests use its syntax; Windows PowerShell's built-in Pester 3 cannot run them).
-    return @(Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version.Major -ge 5 }).Count -gt 0
+    # Whether pwsh has Pester 5.5-5.99, the version the tests are written for (docs/testing.md). Windows PowerShell's
+    # built-in Pester 3 cannot run them, and Pester 6 throws where Pester 5 falls through to the real command.
+    return @(Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version -ge [version]'5.5' -and $_.Version.Major -eq 5 }).Count -gt 0
 }
+
+# The install command of docs/testing.md: without -MaximumVersion Install-Module takes Pester 6.
+$script:OctoPester5Install = 'Install-Module Pester -MinimumVersion 5.5 -MaximumVersion 5.99 -Scope CurrentUser -Force'
 
 function Invoke-OctoPesterTest {
     <#
@@ -806,7 +810,7 @@ function Invoke-OctoPesterTest {
         "`$r = & $(& $quote $parallel) -PassThru; `$failedTests = @(`$r.Files | ForEach-Object { `$_.FailedTests } | Where-Object { `$_ } | ForEach-Object { [ordered]@{ name = [string]`$_.Name; message = [string]`$_.Error } }); `$success = [bool]`$r.Success"
     }
     else {
-        "Import-Module Pester -MinimumVersion 5.0; `$r = Invoke-Pester -Path $(& $quote $directory) -PassThru -Output Detailed; `$failedTests = @(`$r.Failed | ForEach-Object { [ordered]@{ name = [string]`$_.ExpandedPath; message = [string]`$_.ErrorRecord } }); `$success = `$r.Result -eq 'Passed'"
+        "Import-Module Pester -MinimumVersion 5.5 -MaximumVersion 5.99; `"Pester `$((Get-Module Pester).Version)`"; `$r = Invoke-Pester -Path $(& $quote $directory) -PassThru -Output Detailed; `$failedTests = @(`$r.Failed | ForEach-Object { [ordered]@{ name = [string]`$_.ExpandedPath; message = [string]`$_.ErrorRecord } }); `$success = `$r.Result -eq 'Passed'"
     }
     $script = "$run; [ordered]@{ total = `$r.TotalCount; passed = `$r.PassedCount; failed = `$r.FailedCount; skipped = `$r.SkippedCount; success = `$success; failedTests = `$failedTests } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $(& $quote $resultFile); exit ([int](-not `$success))"
     & pwsh -NoProfile -NonInteractive -Command $script *>> $logFile
@@ -2107,7 +2111,7 @@ function Invoke-OctoTestRun {
             elseif ($pester) {
                 if (-not (Test-OctoPester5)) {
                     # Refused with the way out: the tests need Pester 5 syntax.
-                    $pesterMissing = 'Pester 5 is not installed for pwsh - install it with: Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser -Force'
+                    $pesterMissing = "Pester 5.5-5.99 is not installed for pwsh (Pester 6 cannot run these tests) - install it with: $script:OctoPester5Install"
                     "Invoke-OctoTestRun: $pesterMissing" | Add-Content -LiteralPath $logFile
                     $exitCode = 1
                 }

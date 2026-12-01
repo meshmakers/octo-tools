@@ -25,6 +25,11 @@
     Files[{ File; Success; TotalCount; PassedCount; FailedCount; SkippedCount; NotRunCount; Seconds; Error;
     FailedTests[{ Name; Error }] }] } and do not exit.
 
+.PARAMETER ShowPester
+    Only return the Pester the children would load ({ Version; Manifest }) and run nothing. The children load Pester
+    5.5-5.99: the one this process has loaded when it is such a version, else the highest installed one, never Pester 6.
+    Without Pester 5.5-5.99 the script stops with the install command. Every run names the Pester it uses in its first line.
+
 .EXAMPLE
     ./tests/Invoke-ParallelPester.ps1
 
@@ -36,7 +41,8 @@ param(
     [string[]]$Path = @($PSScriptRoot),
     [ValidateRange(1, 64)]
     [int]$ThrottleLimit = [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount)),
-    [switch]$PassThru
+    [switch]$PassThru,
+    [switch]$ShowPester
 )
 
 $files = @(foreach ($item in $Path) {
@@ -52,11 +58,19 @@ $files = @(foreach ($item in $Path) {
 $files = @($files | Sort-Object -Property FullName -Unique | Sort-Object -Property Length -Descending)
 if ($files.Count -eq 0) { throw "Invoke-ParallelPester: no *.Tests.ps1 in $($Path -join ', ')." }
 
-# The children load the Pester this process would load.
-$pester = Get-Module -Name Pester | Select-Object -First 1
-if ($null -eq $pester) { $pester = Get-Module -Name Pester -ListAvailable | Sort-Object Version -Descending | Select-Object -First 1 }
-if ($null -eq $pester) { throw 'Invoke-ParallelPester: the Pester module is not installed.' }
+# The children load Pester 5.5-5.99, the version the tests are written for: the one this process has loaded when it is
+# such a version, else the highest installed one. Never Pester 6 (it throws where Pester 5 falls through to the real command).
+$isPester5 = { param($module) $module.Version -ge [version]'5.5' -and $module.Version.Major -eq 5 }
+$pester = Get-Module -Name Pester | Where-Object { & $isPester5 $_ } | Select-Object -First 1
+if ($null -eq $pester) {
+    $pester = Get-Module -Name Pester -ListAvailable | Where-Object { & $isPester5 $_ } | Sort-Object Version -Descending | Select-Object -First 1
+}
+if ($null -eq $pester) {
+    throw 'Invoke-ParallelPester: Pester 5.5-5.99 is not installed (Pester 6 cannot run these tests). Install it with: Install-Module Pester -MinimumVersion 5.5 -MaximumVersion 5.99 -Scope CurrentUser -Force'
+}
 $pesterManifest = Join-Path $pester.ModuleBase 'Pester.psd1'
+if ($ShowPester) { return [pscustomobject]@{ Version = $pester.Version; Manifest = $pesterManifest } }
+Write-Host "Invoke-ParallelPester: Pester $($pester.Version) ($pesterManifest)"
 
 $runFile = {
     param([string]$file, [string]$pesterManifest)

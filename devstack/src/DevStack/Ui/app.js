@@ -231,7 +231,7 @@ const externalSlot = (x) => x.slotHint || "default";
 // One row per stack: the shared stack (slot "default") first, then the lane stacks (a lane's stack is the slot named after
 // it) and named slots.
 function slotRows(o) {
-    const envs = o.lanes || [];
+    const envs = (o.lanes || []).filter((e) => !e.orphaned); // a lane folder without a lane has no stack
     const rows = (o.slots || []).map((s) => ({ name: s.name, slot: s, env: envs.find((e) => e.slot === s.name) || null }));
     if (!rows.some((r) => r.name === "default")) rows.unshift({ name: "default", slot: null, env: null });
     for (const e of envs) if (!rows.some((r) => r.name === e.slot)) rows.push({ name: e.slot, slot: null, env: e });
@@ -853,7 +853,7 @@ function laneSheet(o, l) {
 }
 
 function renderLanes(o, arg) {
-    const lanes = o.lanes || [];
+    const lanes = (o.lanes || []).filter((l) => !l.orphaned); // a lane folder without a lane is an attention item, not a lane
     const running = lanes.filter((l) => l.running).length;
     if (!lanes.length) {
         return [el("h1", { text: "No lane." }),
