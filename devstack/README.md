@@ -1517,6 +1517,10 @@ real ports and build in the real lanes. To use it from Claude Code:
 Restart tests (kill the development daemon while a build runs, start it again) belong there; the shared daemon follows
 the rule in "Restarting the daemon".
 
+Tests assert behaviour, never wall-clock time: no fixed `Elapsed` budget, the injected `TimeProvider`
+(`FakeTimeProvider` in the tests) where the code decides by time, and condition-based waits with a generous bound
+elsewhere. The rules are in the octo-tools README, section "Timing in tests".
+
 ### Which data a development daemon may touch
 
 Every daemon of a machine shares the kind infrastructure (MongoDB, RabbitMQ, CrateDB), and a slot's data names follow
