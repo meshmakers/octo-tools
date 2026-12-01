@@ -306,6 +306,13 @@ public sealed class ApiParityTests : IDisposable
             .Should().NotContain(i => i.Kind == "lane", "the build started the stack again");
         Attention.Of(Overview(builds: [build with { State = "running" }], slots: [stoppedByItsSession]))
             .Should().NotContain(i => i.Kind == "lane", "a running build is not done with the stack yet");
+
+        // An older base build that left the stack stopped is overtaken by a newer one that stopped and restarted it.
+        var newer = build with { Id = "b21", StoppedLaneStacks = [stack with { StoppedAt = stack.StoppedAt!.Value.AddHours(1), Restarted = true }] };
+        Attention.Of(Overview(builds: [build, newer], slots: [stoppedByItsSession]))
+            .Should().NotContain(i => i.Kind == "lane", "the stack ran again after the older build stopped it");
+        Attention.Of(Overview(builds: [build, newer with { State = "running" }], slots: [stoppedByItsSession]))
+            .Should().NotContain(i => i.Kind == "lane", "the newer build that holds the stack down is still running");
     }
 
     private static Overview Overview(IReadOnlyList<BuildStatus>? builds = null, IReadOnlyList<ServiceStatus>? services = null,
