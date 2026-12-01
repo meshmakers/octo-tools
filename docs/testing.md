@@ -17,9 +17,13 @@ the profile or add the folder to `$env:PSModulePath` yourself; also for `powersh
 
 ## Running them
 
-- `./tests/Invoke-ParallelPester.ps1 [-Path <folder|files>] [-ThrottleLimit <n>] [-PassThru]` runs every `*.Tests.ps1`
+- `./tests/Invoke-ParallelPester.ps1 [-Path <folder|files>] [-ThrottleLimit <n>] [-PassThru [-IncludePassed]]` runs every `*.Tests.ps1`
   in its own pwsh process (default: up to 8 at a time, biggest files first) and merges the results; exit code 1 when any
   file has a failed test, a failed block or container, no result or no test at all (`tests/ParallelPester.Tests.ps1`).
+  `-IncludePassed` adds the names of the passed tests to each file of the `-PassThru` result.
+- One or a few files through octo-devstack: `lane_test(repo="octo-tools", project=["Pester"], filter="StartOctoJobHost")`
+  (`Invoke-OctoTestRun -project Pester -filter <files>`; the filter of the Pester project is a file selection, see
+  `docs/running-tests.md`).
   The workflow `.github/workflows/pester.yml` runs it on every pull request and every push to `main`, after loading
   Pester 5.5-5.99. The script itself picks Pester 5.5-5.99 for its child processes - the one already loaded when it is
   such a version, else the highest installed one, never Pester 6 (which throws where Pester 5 falls through to the real

@@ -1494,6 +1494,7 @@ Describe 'Invoke-OctoTestRun' {
                 return 1
             }
         }
+        AfterEach { Remove-Item -LiteralPath (Join-Path $ws.Repo 'tests/Other.Tests.ps1') -ErrorAction SilentlyContinue }
 
         It 'runs tests/*.Tests.ps1 as the project Pester and counts its tests like the other projects' {
             $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -project Pester -lockPath $script:LockPath -Json)
@@ -1551,9 +1552,44 @@ Describe 'Invoke-OctoTestRun' {
             $env:RestoreSources | Should -BeNullOrEmpty
         }
 
+        It 'runs only the test files a filter selects and names them' {
+            Set-Content -Path (Join-Path $ws.Repo 'tests/Other.Tests.ps1') -Value "Describe 'o' { It 'p' { 1 | Should -Be 1 } }"
+            Mock -ModuleName OctoTests Invoke-OctoPesterTest {
+                $script:PesterCalls.Add([pscustomobject]@{ Directory = $directory; Path = @($path); IncludePassed = [bool]$includePassed })
+                [ordered]@{ total = 2; passed = 2; failed = 0; skipped = 0; success = $true; failedTests = @()
+                    files = @([ordered]@{ file = 'Sample.Tests.ps1'; total = 2; passed = 2; failed = 0; skipped = 0 }); passedTests = @('x.y', 'x.z') } |
+                    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultFile
+                return 0
+            }
+
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -project Pester -filter 'Sample' -includePassed -lockPath $script:LockPath -Json)
+
+            $script:PesterCalls.Count | Should -Be 1
+            @($script:PesterCalls[0].Path) | Should -Be @((Join-Path $ws.Repo 'tests/Sample.Tests.ps1'))
+            $script:PesterCalls[0].IncludePassed | Should -BeTrue
+            $project = @($doc.data.projects) | Where-Object project -EQ 'Pester'
+            $project.state | Should -Be 'passed'
+            @($project.filters) | Should -Be @('Sample.Tests.ps1')
+            $project.note | Should -Be 'ran 1 of the selected 1 file(s): Sample.Tests.ps1 (2 tests)'
+            @($project.passedTests) | Should -Be @('x.y', 'x.z')
+            $doc.data.success | Should -BeTrue
+        }
+
+        It 'does not run Pester when a term of the selection matches no file, and names the known files' {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -project Pester -filter 'Sample, Nope' -lockPath $script:LockPath -Json)
+
+            $script:PesterCalls.Count | Should -Be 0
+            $project = @($doc.data.projects) | Where-Object project -EQ 'Pester'
+            $project.state | Should -Be 'noMatch'
+            $project.note | Should -Be "no test file matches 'Nope'; known files: Sample.Tests.ps1"
+            $doc.data.success | Should -BeFalse
+        }
+
         It 'leaves Pester out of a filtered run, and a repository without *.Tests.ps1 has no Pester project' {
             $filtered = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -filter 'FullyQualifiedName~Order' -lockPath $script:LockPath -Json)
-            (@($filtered.data.projects) | Where-Object project -EQ 'Pester').state | Should -Be 'noMatch'
+            $pesterProject = @($filtered.data.projects) | Where-Object project -EQ 'Pester'
+            $pesterProject.state | Should -Be 'noMatch'
+            $pesterProject.note | Should -Match '^Pester takes a file selection .*known files: Sample\.Tests\.ps1$'
             $script:PesterCalls.Count | Should -Be 0
 
             Remove-Item (Join-Path $ws.Repo 'tests/Sample.Tests.ps1')
@@ -1758,5 +1794,75 @@ param([switch]$PassThru)
         @($result.failedTests).Count | Should -Be 2
         ($result.failedTests | Where-Object name -EQ 'Died.Tests.ps1 (file)').message | Should -Be 'no result from the test process (job state Failed): gone'
         ($result.failedTests | Where-Object name -EQ 'Red.one').message | Should -Be 'Expected 1, but got 2.'
+    }
+
+    It 'selects test files by name, path or wildcard and never runs less than a term asks for: <case>' -ForEach @(
+        @{ case = 'name without suffix'; Filter = 'Alpha'; Expected = @('Alpha.Tests.ps1'); Mismatch = $null }
+        @{ case = 'path, two terms, a duplicate'; Filter = 'tests/Alpha.Tests.ps1; Alpha, Beta'; Expected = @('Alpha.Tests.ps1', 'Beta.Tests.ps1'); Mismatch = $null }
+        @{ case = 'wildcard reaches a subfolder'; Filter = 'Ga*'; Expected = @('Gamma.Tests.ps1'); Mismatch = $null }
+        @{ case = 'one unknown term'; Filter = 'Alpha, Delta'; Expected = @(); Mismatch = "no test file matches 'Delta'; known files: Alpha.Tests.ps1, Beta.Tests.ps1, Gamma.Tests.ps1" }
+        @{ case = 'a runner expression'; Filter = 'FullyQualifiedName~Alpha'; Expected = @(); Mismatch = 'runner expression' }
+        @{ case = 'a tree filter'; Filter = '/*/*/Alpha/*'; Expected = @(); Mismatch = 'runner expression' }
+        @{ case = 'only separators'; Filter = ' , '; Expected = @(); Mismatch = "the filter ' , ' names no test file" }
+    ) {
+        $folder = Join-Path $TestDrive 'selection'
+        New-Item -ItemType Directory -Force -Path (Join-Path $folder 'nested') | Out-Null
+        foreach ($file in @('Alpha.Tests.ps1', 'Beta.Tests.ps1', 'nested/Gamma.Tests.ps1', 'helper.ps1')) { Set-Content -Path (Join-Path $folder $file) -Value '' }
+
+        $selection = InModuleScope OctoTests -Parameters @{ Folder = $folder; Filter = $Filter } { param($Folder, $Filter) Resolve-OctoPesterFileSelection -directory $Folder -filter $Filter }
+
+        @($selection.Files | ForEach-Object { Split-Path -Leaf $_ }) | Should -Be $Expected
+        if ($Mismatch) { $selection.Mismatch | Should -BeLike "*$Mismatch*" } else { $selection.Mismatch | Should -BeNullOrEmpty }
+    }
+
+    It 'passes a file selection and -IncludePassed to the repository''s runner and writes which files ran' {
+        # A stand-in for tests/Invoke-ParallelPester.ps1 that records what it was given.
+        $folder = Join-Path $TestDrive 'selected-tests'
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        $seen = Join-Path $TestDrive 'runner-args.json'
+        Set-Content -Path (Join-Path $folder 'Invoke-ParallelPester.ps1') -Value @"
+param([string[]]`$Path, [switch]`$PassThru, [switch]`$IncludePassed)
+@{ path = `$Path; includePassed = [bool]`$IncludePassed } | ConvertTo-Json | Set-Content -LiteralPath '$seen'
+[pscustomobject]@{
+    Success = `$true; TotalCount = 2; PassedCount = 2; FailedCount = 0; SkippedCount = 0
+    Files   = @([pscustomobject]@{ File = 'A.Tests.ps1'; TotalCount = 2; PassedCount = 2; FailedCount = 0; SkippedCount = 0; Error = `$null; FailedTests = @(); PassedTests = @('a.one', 'a.two') })
+}
+"@
+        $resultFile = Join-Path $TestDrive 'selected-result.json'
+        $file = Join-Path $folder "A's.Tests.ps1"
+
+        $exitCode = InModuleScope OctoTests -Parameters @{ Folder = $folder; ResultFile = $resultFile; Drive = $TestDrive; File = $file } {
+            param($Folder, $ResultFile, $Drive, $File)
+            Invoke-OctoPesterTest -directory $Folder -resultFile $ResultFile -logFile (Join-Path $Drive 'selected.log') -path @($File) -includePassed
+        }
+
+        $exitCode | Should -Be 0
+        $given = Get-Content -LiteralPath $seen -Raw | ConvertFrom-Json
+        @($given.path) | Should -Be @($file)
+        $given.includePassed | Should -BeTrue
+        $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
+        @($result.files.file) | Should -Be @('A.Tests.ps1')
+        $result.files[0].total | Should -Be 2
+        @($result.passedTests) | Should -Be @('a.one', 'a.two')
+    }
+
+    It 'does not pass -IncludePassed to a runner that does not take it' {
+        $folder = Join-Path $TestDrive 'older-runner'
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        Set-Content -Path (Join-Path $folder 'Invoke-ParallelPester.ps1') -Value @'
+param([string[]]$Path, [switch]$PassThru)
+[pscustomobject]@{ Success = $true; TotalCount = 1; PassedCount = 1; FailedCount = 0; SkippedCount = 0; Files = @([pscustomobject]@{ File = 'A.Tests.ps1'; TotalCount = 1; PassedCount = 1; FailedCount = 0; SkippedCount = 0; Error = $null; FailedTests = @() }) }
+'@
+        $resultFile = Join-Path $TestDrive 'older-result.json'
+
+        $exitCode = InModuleScope OctoTests -Parameters @{ Folder = $folder; ResultFile = $resultFile; Drive = $TestDrive } {
+            param($Folder, $ResultFile, $Drive)
+            Invoke-OctoPesterTest -directory $Folder -resultFile $ResultFile -logFile (Join-Path $Drive 'older.log') -includePassed
+        }
+
+        $exitCode | Should -Be 0
+        $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
+        $result.success | Should -BeTrue
+        @($result.passedTests).Count | Should -Be 0
     }
 }

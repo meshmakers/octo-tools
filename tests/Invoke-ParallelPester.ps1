@@ -25,6 +25,9 @@
     Files[{ File; Success; TotalCount; PassedCount; FailedCount; SkippedCount; NotRunCount; Seconds; Error;
     FailedTests[{ Name; Error }] }] } and do not exit.
 
+.PARAMETER IncludePassed
+    With -PassThru: every entry of Files also holds PassedTests, the names of its passed tests.
+
 .PARAMETER ShowPester
     Only return the Pester the children would load ({ Version; Manifest }) and run nothing. The children load Pester
     5.5-5.99: the one this process has loaded when it is such a version, else the highest installed one, never Pester 6.
@@ -42,6 +45,7 @@ param(
     [ValidateRange(1, 64)]
     [int]$ThrottleLimit = [Math]::Max(1, [Math]::Min(8, [Environment]::ProcessorCount)),
     [switch]$PassThru,
+    [switch]$IncludePassed,
     [switch]$ShowPester
 )
 
@@ -101,6 +105,7 @@ $runFile = {
         FailedTests           = @($run.Failed | ForEach-Object {
                 [pscustomobject]@{ Name = [string]$_.ExpandedPath; Error = [string](@($_.ErrorRecord | ForEach-Object { $_.Exception.Message }) -join "`n") }
             })
+        PassedTests           = @($run.Passed | ForEach-Object { [string]$_.ExpandedPath })
     }
 }
 
@@ -152,6 +157,7 @@ try {
                 Error        = $problem
                 FailedTests  = if ($summary) { @($summary.FailedTests) } else { @() }
             }
+            if ($IncludePassed) { $result | Add-Member -NotePropertyName PassedTests -NotePropertyValue $(if ($summary) { @($summary.PassedTests) } else { @() }) }
             $results.Add($result)
             if (-not $PassThru) {
                 $color = if ($result.Success) { 'Green' } else { 'Red' }

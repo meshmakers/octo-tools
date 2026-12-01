@@ -226,6 +226,9 @@ Invoke-OctoTestRun -env enum-null -repo construction-kit-engine -project Engine.
 # Only what failed last time (repeat until it is green)
 Invoke-OctoTestRun -env enum-null -repo construction-kit-engine -rerunFailed
 
+# Only some Pester test files (Pester runs whole files: the filter is a file selection)
+Invoke-OctoTestRun -env enum-null -repo octo-tools -project Pester -filter 'StartOctoJobHost, Build*'
+
 # What would run, would it build, does it need the Docker lock?
 Invoke-OctoTestRun -branch branches/main -repo octo-asset-repo-services -WhatIf
 

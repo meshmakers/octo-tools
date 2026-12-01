@@ -781,6 +781,42 @@ function Test-OctoPesterTestProject {
     return ($null -ne $project.PSObject.Properties['Kind'] -and $project.Kind -eq 'pester')
 }
 
+function Resolve-OctoPesterFileSelection {
+    <#
+        The test files a -filter selects in the Pester project: Pester runs whole files, so its filter is a file
+        selection. -filter holds one or more terms separated by ',' or ';'; a term is a file name with or without
+        '.Tests.ps1', or a path ending in one (only the file name counts), with '*' and '?' as wildcards - e.g.
+        'StartOctoJobHost', 'tests/StartOctoJobHost.Tests.ps1', 'Octo*'. The files are searched recursively below
+        -directory, like the runners do.
+        Returns { Files (full paths, sorted); Mismatch } - Mismatch is set (and Files empty) when the filter is written in a
+        runner's expression form ('/...', '=', '~', '!', '&', '|', '(') or a term matches no file: the run must not
+        quietly test less than was asked for. Its text names the known files.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$directory,
+        [Parameter(Mandatory = $true)] [string]$filter
+    )
+    $all = @(Get-ChildItem -LiteralPath $directory -Filter '*.Tests.ps1' -File -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName)
+    $known = (@($all | ForEach-Object Name | Sort-Object -Unique) -join ', ')
+    $terms = @($filter -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($filter.TrimStart().StartsWith('/') -or $filter -match '[=~!&|()]') {
+        return [pscustomobject]@{ Files = @(); Mismatch = "Pester takes a file selection (file names or paths of tests/*.Tests.ps1, ',' between them, '*' as wildcard), not the runner expression '$filter'; known files: $known" }
+    }
+    $files = [System.Collections.Generic.List[string]]::new()
+    $unmatched = [System.Collections.Generic.List[string]]::new()
+    foreach ($term in $terms) {
+        $leaf = Split-Path -Leaf ($term -replace '\\', '/')
+        $matched = @($all | Where-Object { $_.Name -like $leaf -or $_.Name -like "$leaf.Tests.ps1" })
+        if ($matched.Count -eq 0) { $unmatched.Add($term); continue }
+        foreach ($file in $matched) { if (-not $files.Contains($file.FullName)) { $files.Add($file.FullName) } }
+    }
+    if ($unmatched.Count -gt 0 -or $files.Count -eq 0) {
+        $what = if ($unmatched.Count -gt 0) { "no test file matches $(($unmatched | ForEach-Object { "'$_'" }) -join ', ')" } else { "the filter '$filter' names no test file" }
+        return [pscustomobject]@{ Files = @(); Mismatch = "$what; known files: $known" }
+    }
+    return [pscustomobject]@{ Files = @($files | Sort-Object); Mismatch = $null }
+}
+
 function Test-OctoPester5 {
     # Whether pwsh has Pester 5.5-5.99, the version the tests are written for (docs/testing.md). Windows PowerShell's
     # built-in Pester 3 cannot run them, and Pester 6 throws where Pester 5 falls through to the real command.
@@ -799,22 +835,45 @@ function Invoke-OctoPesterTest {
         the run ends: a Pester run longer than octo-devstack's idle limit would be stopped by its watchdog.
         A test file that failed as a whole (it ran no test, its process died, a container or block failed) is reported in
         failedTests as '<file> (file)' with the runner's reason, so a run that is red without a failed test says why.
+        -path runs only these test files (a file selection, Resolve-OctoPesterFileSelection) instead of every file of
+        -directory. The result also holds files[{ file, total, passed, failed, skipped }] (the files that ran) and, with
+        -includePassed, passedTests (the names of the passed tests).
         Returns the exit code: 0 only when the run succeeded.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$directory,
         [Parameter(Mandatory = $true)] [string]$resultFile,
-        [Parameter(Mandatory = $true)] [string]$logFile
+        [Parameter(Mandatory = $true)] [string]$logFile,
+        [string[]]$path = @(),
+        [switch]$includePassed
     )
     $quote = { param([string]$text) "'" + $text.Replace("'", "''") + "'" }
     $parallel = Join-Path $directory 'Invoke-ParallelPester.ps1'
-    $run = if (Test-Path -LiteralPath $parallel -PathType Leaf) {
-        "`$r = & $(& $quote $parallel) -PassThru; `$failedTests = @(`$r.Files | ForEach-Object { `$_.FailedTests; if (`$_.Error) { [pscustomobject]@{ Name = [string]`$_.File + ' (file)'; Error = [string]`$_.Error } } } | Where-Object { `$_ } | ForEach-Object { [ordered]@{ name = [string]`$_.Name; message = [string]`$_.Error } }); `$success = [bool]`$r.Success"
+    $paths = @($path | Where-Object { $_ })
+    $pathList = if ($paths.Count -gt 0) { '@(' + (@($paths | ForEach-Object { & $quote $_ }) -join ', ') + ')' } else { & $quote $directory }
+    $isParallel = Test-Path -LiteralPath $parallel -PathType Leaf
+    # The runner is the tested repository's own: an older one has no -IncludePassed, and its run must not break on it.
+    if ($isParallel -and $includePassed) {
+        $runner = Get-Command -Name $parallel -ErrorAction SilentlyContinue
+        $includePassed = [bool]($null -ne $runner -and $runner.Parameters.ContainsKey('IncludePassed'))
+    }
+    $run = if ($isParallel) {
+        "`$r = & $(& $quote $parallel) -PassThru$(if ($paths.Count -gt 0) { " -Path $pathList" })$(if ($includePassed) { ' -IncludePassed' }); `$failedTests = @(`$r.Files | ForEach-Object { `$_.FailedTests; if (`$_.Error) { [pscustomobject]@{ Name = [string]`$_.File + ' (file)'; Error = [string]`$_.Error } } } | Where-Object { `$_ } | ForEach-Object { [ordered]@{ name = [string]`$_.Name; message = [string]`$_.Error } }); `$success = [bool]`$r.Success"
     }
     else {
-        "Import-Module Pester -MinimumVersion 5.5 -MaximumVersion 5.99; `"Pester `$((Get-Module Pester).Version)`"; `$r = Invoke-Pester -Path $(& $quote $directory) -PassThru -Output Detailed; `$failedTests = @(`$r.Failed | ForEach-Object { [ordered]@{ name = [string]`$_.ExpandedPath; message = [string]`$_.ErrorRecord } }); `$success = `$r.Result -eq 'Passed'"
+        "Import-Module Pester -MinimumVersion 5.5 -MaximumVersion 5.99; `"Pester `$((Get-Module Pester).Version)`"; `$r = Invoke-Pester -Path $pathList -PassThru -Output Detailed; `$failedTests = @(`$r.Failed | ForEach-Object { [ordered]@{ name = [string]`$_.ExpandedPath; message = [string]`$_.ErrorRecord } }); `$success = `$r.Result -eq 'Passed'"
     }
-    $script = "$run; [ordered]@{ total = `$r.TotalCount; passed = `$r.PassedCount; failed = `$r.FailedCount; skipped = `$r.SkippedCount; success = `$success; failedTests = `$failedTests } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $(& $quote $resultFile); exit ([int](-not `$success))"
+    # Which files ran, with their counts: the parallel runner reports them per file, Invoke-Pester per container.
+    $files = if ($isParallel) {
+        "`$files = @(`$r.Files | ForEach-Object { [ordered]@{ file = [string]`$_.File; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount } })"
+    }
+    else {
+        "`$files = @(`$r.Containers | ForEach-Object { [ordered]@{ file = [string]`$_.Item.Name; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount } })"
+    }
+    $passed = if (-not $includePassed) { "`$passedTests = @()" }
+    elseif ($isParallel) { "`$passedTests = @(`$r.Files | ForEach-Object { `$_.PassedTests } | Where-Object { `$_ } | ForEach-Object { [string]`$_ })" }
+    else { "`$passedTests = @(`$r.Passed | ForEach-Object { [string]`$_.ExpandedPath })" }
+    $script = "$run; $files; $passed; [ordered]@{ total = `$r.TotalCount; passed = `$r.PassedCount; failed = `$r.FailedCount; skipped = `$r.SkippedCount; success = `$success; failedTests = `$failedTests; files = `$files; passedTests = `$passedTests } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $(& $quote $resultFile); exit ([int](-not `$success))"
     & pwsh -NoProfile -NonInteractive -Command $script *>> $logFile
     return $LASTEXITCODE
 }
@@ -1538,8 +1597,9 @@ function Format-OctoTestDuration {
 
     Pester (AB#9808): a repository with tests/*.Tests.ps1 has one more test project, 'Pester'. It runs those files in a
     pwsh of its own (tests/Invoke-ParallelPester.ps1 when the repository has it, else Invoke-Pester), needs Pester 5
-    (without it the project fails, naming the install command), builds nothing, and is left out of a run with -filter
-    (noMatch) or -rerunFailed (skipped): it runs whole files. Its log is pester-test.log.
+    (without it the project fails, naming the install command) and builds nothing. It runs whole files, so its -filter
+    is a file selection (see -filter); a filter that names no file (or is a runner expression) leaves it out (noMatch,
+    the note names the known files), and -rerunFailed skips it. Its log is pester-test.log.
 
     No full rebuild: with -build Auto (default) a project whose build is current runs with --no-build; otherwise
     `dotnet test` builds it first (incremental) and the result says why ("source changed after the last build
@@ -1602,6 +1662,12 @@ function Format-OctoTestDuration {
     as wildcard, e.g. '/*/*/RtEntityTests/*'. A project whose runner cannot take the given form is not started
     (state noMatch). Projects in which the filter matches no test are noMatch too; the run fails only when no test
     ran in any project.
+    For the Pester project the filter is a file selection: one or more test files, ',' or ';' between them, each a
+    file name with or without '.Tests.ps1' or a path ending in one, '*' and '?' as wildcards - e.g.
+    -project Pester -filter 'StartOctoJobHost' or 'tests/OctoTests.Tests.ps1, Build*'. Only those files run; the
+    project's filters and note name them. A term that matches no file, or a runner expression, makes the project
+    noMatch with a note naming the known files. Pass -project Pester with it: the .NET projects of the repository
+    would otherwise get the same text as their filter.
 
 .PARAMETER includePassed
     Also list the names of the passed tests per project (passedTests), at most -maxPassed (default 200).
@@ -1751,13 +1817,19 @@ function Invoke-OctoTestRun {
         $skip = $null
         $rerunCount = $null
         $rerunFiles = @()
+        $pesterFiles = @()
         $excluded = @()
         $excludeNote = $null
         $pesterEntry = Test-OctoPesterTestProject $entry
         if ($pesterEntry) {
-            # Pester runs whole test files: neither a filter (in a runner's form) nor the failed tests of a last result reach it.
-            if ($rerunFailed) { $skip = 'Pester runs whole test files; -rerunFailed does not apply' }
-            elseif ($filter) { $noMatch = 'Pester runs whole test files; the filter does not reach it' }
+            # Pester runs whole test files: its filter is a file selection, and the failed tests of a last result do not
+            # reach it (a file reruns with -filter <file>).
+            if ($rerunFailed) { $skip = 'Pester runs whole test files; -rerunFailed does not apply - rerun a file with -filter <file name>' }
+            elseif ($filter) {
+                $selection = Resolve-OctoPesterFileSelection -directory $entry.Directory -filter $filter
+                $noMatch = $selection.Mismatch
+                $pesterFiles = @($selection.Files)
+            }
         }
         elseif ($rerunFailed) {
             $last = Read-OctoTestLastResult -projectResultsPath $projectResults
@@ -1786,7 +1858,8 @@ function Invoke-OctoTestRun {
             if ($callPlan.PSObject.Properties['Excluded']) { $excluded = @($callPlan.Excluded) }
             if ($callPlan.PSObject.Properties['ExcludeNote']) { $excludeNote = $callPlan.ExcludeNote }
         }
-        $filters = if ($frontendEntry) { @($filter) } else { @($calls | ForEach-Object { $_.Display }) }
+        # A Pester selection reads as the files it runs.
+        $filters = if ($frontendEntry) { @($filter) } elseif ($pesterEntry) { @($pesterFiles | ForEach-Object { Split-Path -Leaf $_ }) } else { @($calls | ForEach-Object { $_.Display }) }
         $buildState = if (Test-OctoFrontendTestProject $entry) {
             [pscustomobject]@{ Current = $false; Reason = 'frontend tests: ng test builds the test bundle itself' }
         }
@@ -1809,6 +1882,7 @@ function Invoke-OctoTestRun {
             NoMatch     = $noMatch
             Runner      = if ($frontendEntry) { 'ng' } elseif ($pesterEntry) { 'pester' } elseif ($entry.PSObject.Properties['Runner']) { $entry.Runner } else { 'vstest' }
             RerunFiles  = $rerunFiles
+            PesterFiles = $pesterFiles
             Excluded    = $excluded
             ExcludeNote = $excludeNote
             Skip        = $skip
@@ -2090,6 +2164,7 @@ function Invoke-OctoTestRun {
             $pester = Test-OctoPesterTestProject $item.Project
             $pesterResult = Join-Path $runPath 'pester-result.json'
             $pesterMissing = $null
+            $pesterNote = $null
             $logFile = Join-Path $runPath $(if ($frontend) { 'ng-test.log' } elseif ($pester) { 'pester-test.log' } else { 'dotnet-test.log' })
             $result.resultsPath = $runPath
             $result.logFile = $logFile
@@ -2122,7 +2197,7 @@ function Invoke-OctoTestRun {
                     # The lane's build variables (RestoreSources, NUGET_PACKAGES, ...) are for dotnet only: the Pester
                     # child starts with the session's own values, else tests that read them see the lane's.
                     Restore-OctoBuildEnvironment -saved $savedEnvironment
-                    try { $exitCode = Invoke-OctoPesterTest -directory $item.Project.Directory -resultFile $pesterResult -logFile $logFile }
+                    try { $exitCode = Invoke-OctoPesterTest -directory $item.Project.Directory -resultFile $pesterResult -logFile $logFile -path @($item.PesterFiles) -includePassed:$includePassed }
                     finally { $null = Set-OctoBuildEnvironment -environment $runEnvironment }
                 }
             }
@@ -2182,6 +2257,12 @@ function Invoke-OctoTestRun {
                     foreach ($test in @($counts.failedTests | Where-Object { $_ })) {
                         $failedTests.Add([pscustomobject]@{ Name = [string]$test.name; DisplayName = [string]$test.name; Outcome = 'Failed'; Message = [string]$test.message; StackFrame = $null; DurationSeconds = $null })
                     }
+                    if ($counts.PSObject.Properties['passedTests']) { foreach ($test in @($counts.passedTests | Where-Object { $_ })) { if ($passedTests.Count -lt $passedLimit) { $passedTests.Add([string]$test) } } }
+                    # A file selection says which files ran, with their tests.
+                    if (@($item.PesterFiles).Count -gt 0 -and $counts.PSObject.Properties['files']) {
+                        $ran = @($counts.files | Where-Object { $_ } | ForEach-Object { "$($_.file) ($($_.total) tests)" })
+                        $pesterNote = "ran $($ran.Count) of the selected $(@($item.PesterFiles).Count) file(s): $($ran -join ', ')"
+                    }
                 }
                 catch { $errors.Add("Cannot read $($pesterResult): $($_.Exception.Message)") }
             }
@@ -2220,6 +2301,7 @@ function Invoke-OctoTestRun {
             }
             else { $result.state = 'passed' }
             if ($item.ExcludeNote -and -not $result.note) { $result.note = $item.ExcludeNote }
+            if ($pesterNote -and -not $result.note) { $result.note = $pesterNote }
             $result.success = $result.state -in @('passed', 'noMatch')
             $result.errors = @($errors | Select-Object -First $script:MaxErrorLines)
             if (-not $result.success -and -not $failedProject) {
