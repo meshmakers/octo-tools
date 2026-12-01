@@ -757,16 +757,19 @@ public sealed class SupervisorTests : IDisposable
                                             workingDirectory: .
                                             command: pwsh
                                             args: {{TestProcess.ShellArgs(
-                                                $"Start-Sleep 2; $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, {port}); $l.Start(); Start-Sleep 60")}}
+                                                $"Start-Sleep 2; $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, {port}); $l.Start(); Start-Sleep 900")}}
                                             ports: [{{port}}]
                                           dependent:
                                             repo: tools
                                             workingDirectory: .
                                             command: pwsh
-                                            args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 30"]
+                                            args: ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 900"]
                                             startAfter: [dep]
                                         """);
-        await supervisor.StartStackAsync("a", null, null, false, false, TimeSpan.FromSeconds(10), CancellationToken.None);
+        // A generous first start: on a loaded machine dep may need far more than 10 s to open its port, and a dependent
+        // that was not started is not restarted below (the test would then pass or fail on the wrong thing).
+        var first = await supervisor.StartStackAsync("a", null, null, false, false, TimeSpan.FromMinutes(5), CancellationToken.None);
+        first.Status.Services.Select(s => s.Name).Should().BeEquivalentTo(["dep", "dependent"], "both run before the build stops them");
         var stopped = await supervisor.StopForBuildAsync("a", ["dep", "dependent"], CancellationToken.None);
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
