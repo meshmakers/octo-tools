@@ -913,7 +913,11 @@ Run `Test-OctoAgentDocs` after every step; each finding names its rule.
    their own commit, so the review sees what was dropped. Delete the brief in the migration
    commit.
 4. **`Test-OctoAgentDocs -Fix`** writes the shim (once CLAUDE.md holds no real content),
-   the routing table, the opening sentence and the canonical frontmatter.
+   the routing table, the opening sentence and the canonical frontmatter. While the CI step
+   still pins a checker that does not read the canonical form (see
+   [When the CI step reports a failure](#when-the-ci-step-reports-a-failure)), add
+   `"frontmatter-yaml": "off"` to the rules of `.agent-docs.json`: `-Fix` then leaves the
+   frontmatter as it is.
 5. **`Test-OctoAgentDocs -Explain <rule>`** for any finding that is left: why the rule exists
    and how to fix it. `-Explain -All` lists every rule.
 6. **Overrides** go into `.agent-docs.json` in the repository root, only where the rule is

@@ -395,7 +395,7 @@ function Test-DocsFolder {
         $content = $Repo.ReadText($d.FullName)
         $fm = Get-Frontmatter -Content $content
         $rel = "docs/$($d.Name)"
-        $description = [string]$fm['description']
+        $description = if ($fm['description'] -is [array]) { $fm['description'] -join ', ' } else { [string]$fm['description'] }
         if (-not $description) { $Findings.Add('frontmatter-present', $rel, "No 'description' in frontmatter") }
         elseif ($description.Length -gt $maxDescription) { $Findings.Add('frontmatter-present', $rel, "description is $($description.Length) characters (limit $maxDescription)") }
         $hasRoutes = [bool]$fm['applies_to']
@@ -502,7 +502,7 @@ function Read-FrontmatterBlock {
     $entries = [System.Collections.Generic.List[object]]::new()
     $stray = [System.Collections.Generic.List[int]]::new()
     for ($i = 1; $i -lt $lines.Count -and $lines[$i].Trim() -ne '---'; $i++) {
-        if ($lines[$i] -match '^([A-Za-z_][\w-]*)\s*:\s*(.*)$') { $entries.Add(@{ key = $Matches[1]; raw = $Matches[2].Trim(); line = $i }) }
+        if ($lines[$i] -match '^([A-Za-z_][\w-]*)\s*:(\s*)(.*)$') { $entries.Add(@{ key = $Matches[1]; raw = $Matches[3].Trim(); line = $i; tight = (-not $Matches[2] -and $Matches[3]) }) }
         elseif ($lines[$i].Trim() -and $lines[$i] -notmatch '^\s*#') { $stray.Add($i) }
     }
     if ($i -ge $lines.Count) { return $null }
@@ -577,6 +577,8 @@ function Test-FrontmatterYaml {
         $block = Read-FrontmatterBlock -Content $Repo.ReadText($d.FullName)
         if (-not $block) { continue }
         $rel = "docs/$($d.Name)"
+        # A link is never written through (its target may lie outside the repository).
+        $writable = -not $d.LinkType
         $lines = @($block.lines)
         $rewritten = 0
         $seen = @{}
@@ -585,9 +587,11 @@ function Test-FrontmatterYaml {
             if ($seen.ContainsKey($e.key)) { $Findings.Add('frontmatter-yaml', $at, "'$($e.key)' appears twice: a YAML parser rejects a repeated key, the checker reads the last one") }
             $seen[$e.key] = $true
             $canonical = Format-FrontmatterValue -Key $e.key -Raw $e.raw
-            if ($Fix -and $null -ne $canonical) { $lines[$e.line] = "$($e.key): $canonical"; $rewritten++; continue }
-            $problem = Get-FrontmatterYamlProblem -Key $e.key -Raw $e.raw
-            if ($problem) { $Findings.Add('frontmatter-yaml', $at, "$($e.key): $problem$(if ($null -ne $canonical) { ' (run with -Fix)' })") }
+            if ($null -eq $canonical -and $e.tight) { $canonical = $e.raw }
+            if ($Fix -and $writable -and $null -ne $canonical) { $lines[$e.line] = "$($e.key): $canonical"; $rewritten++; continue }
+            $problem = if ($e.tight) { "no blank after ':', so a YAML parser reads the whole line as one string" } else { Get-FrontmatterYamlProblem -Key $e.key -Raw $e.raw }
+            $hint = if ($null -eq $canonical) { '' } elseif ($writable) { ' (run with -Fix)' } else { ' (a link: -Fix leaves it alone)' }
+            if ($problem) { $Findings.Add('frontmatter-yaml', $at, "$($e.key): $problem$hint") }
         }
         foreach ($i in $block.stray) { $Findings.Add('frontmatter-yaml', "${rel}:$($i + 1)", "Not a one-line 'key: value' entry: the checker skips the line, a YAML parser reads it") }
         if ($rewritten -and -not (Update-Frontmatter -Repo $Repo -Path $d.FullName -Content ($lines -join "`n"))) {
@@ -615,6 +619,7 @@ function Get-FrontmatterYamlProblem {
     }
     else {
         $problem = Get-YamlPlainProblem -Text $Raw
+        if (-not $problem -and $Key -ne 'background' -and (Test-YamlNonString -Text $Raw)) { $problem = 'is a null, boolean or number to a YAML parser, not text' }
         if ($problem) { return $problem }
     }
     if ($Key -eq 'applies_to') {
@@ -626,8 +631,18 @@ function Get-FrontmatterYamlProblem {
 
 function Get-YamlQuotedProblem {
     param([string]$Text)
-    if ($Text -match '^"(?:[^"\\]|\\.)*"$' -or $Text -match "^'(?:[^']|'')*'$") { return $null }
-    return 'is not one closed quoted string, so a YAML parser rejects it'
+    if ($Text -match '^"(?:[^"\\]|\\.)*"$') {
+        if ($Text -notmatch '^"(?:[^"\\]|\\["\\])*"$') { return 'uses a backslash escape other than \\ or \" - a YAML parser expands it, the checker does not' }
+        return $null
+    }
+    if ($Text -match "^'(?:[^']|'')*'$") { return $null }
+    return 'is not one closed quoted string: a YAML parser rejects it or reads only the quoted part'
+}
+
+function Test-YamlNonString {
+    # A plain value YAML 1.1 or 1.2 reads as null, boolean or number.
+    param([string]$Text)
+    return $Text -match '^(?i:~|null|true|false|yes|no|on|off|y|n|[-+]?(\d[\d_]*)?\.?\d+([eE][-+]?\d+)?|0x[0-9a-f]+|0o[0-7]+|[-+]?\.inf|\.nan)$'
 }
 
 function Get-YamlPlainProblem {
@@ -653,7 +668,7 @@ function Format-FrontmatterValue {
         $quoted = @($globs | ForEach-Object { ConvertTo-YamlDoubleQuoted -Text $_ })
         $canonical = if ($quoted.Count -eq 1) { $quoted[0] } else { "[$($quoted -join ', ')]" }
     }
-    elseif ($Raw -notmatch '^["''\[]' -and (Get-YamlPlainProblem -Text $Raw)) { $canonical = ConvertTo-YamlDoubleQuoted -Text $Raw }
+    elseif ($Raw -notmatch '^["''\[]' -and ((Get-YamlPlainProblem -Text $Raw) -or ($Key -ne 'background' -and (Test-YamlNonString -Text $Raw)))) { $canonical = ConvertTo-YamlDoubleQuoted -Text $Raw }
     else { return $null }
     if ($canonical -ceq $Raw) { return $null }
     return $canonical

@@ -296,7 +296,10 @@ Describe 'frontmatter as YAML' {
         @{ case = 'several globs in one quoted string'; fm = "applies_to: 'src/**, tests/**'"; line = 3; expect = 'holds 2 globs in one string' }
         @{ case = 'an unquoted list item with a brace alternation'; fm = 'applies_to: [src/{app,x}.cs]'; line = 3; expect = 'list item src/\{app,x\}\.cs contains \{ \} \[ \] or ,' }
         @{ case = "an unquoted ': ' in the description"; fm = "description: Build: how it works.`napplies_to: ""src/**"""; line = 2; expect = "^description: contains ': ', which YAML reads as a nested mapping \(run with -Fix\)$" }
-        @{ case = 'an unclosed quote, without offering -Fix'; fm = "description: D.`napplies_to: ""src/**"; line = 3; expect = 'is not one closed quoted string, so a YAML parser rejects it$' }
+        @{ case = 'an unclosed quote, without offering -Fix'; fm = "description: D.`napplies_to: ""src/**"; line = 3; expect = 'is not one closed quoted string: a YAML parser rejects it or reads only the quoted part$' }
+        @{ case = 'a key without a blank after the colon'; fm = "description:D.`napplies_to: ""src/**"""; line = 2; expect = "^description: no blank after ':', so a YAML parser reads the whole line as one string \(run with -Fix\)$" }
+        @{ case = 'a backslash escape the checker does not expand'; fm = "description: ""Tab\there.""`napplies_to: ""src/**"""; line = 2; expect = 'uses a backslash escape other than' }
+        @{ case = 'a description YAML reads as a boolean'; fm = "description: yes`napplies_to: ""src/**"""; line = 2; expect = '^description: is a null, boolean or number to a YAML parser, not text \(run with -Fix\)$' }
     ) {
         $f = @(Get-RuleFinding (Get-Result (Get-YamlFixture $(if ($fm -match '^description') { $fm } else { "description: D.`n$fm" }))) 'frontmatter-yaml')
         $f.Count | Should -Be 1
@@ -309,6 +312,28 @@ Describe 'frontmatter as YAML' {
         @($f.file) | Should -Be @('docs/one.md:5', 'docs/one.md:3')
         $f[0].message | Should -Match "^'applies_to' appears twice"
         $f[1].message | Should -Match "^Not a one-line 'key: value' entry"
+    }
+    It 'does not take background: true for a misread boolean' {
+        (Get-RuleFinding (Get-Result (Get-YamlFixture "description: D.`nbackground: true")) 'frontmatter-yaml').Count | Should -Be 0
+    }
+    It 'reads a description written as a list as before, joined with commas' {
+        $r = Get-YamlFixture "description: [A, B]`napplies_to: ""src/**"""
+        (Get-Result $r).data.routes[0].description | Should -BeExactly 'A, B'
+    }
+    It '-Fix writes a key without a blank after the colon with the blank' {
+        $r = Get-YamlFixture "description:D.`napplies_to:src/**"
+        Test-OctoAgentDocs -Path $r -Fix 6>$null | Out-Null
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`ndescription: D.`napplies_to: ""src/**""`n---`n# One`n"
+    }
+    It '-Fix reports a linked doc instead of writing through the link, and still writes the rest' {
+        $r = Get-YamlFixture "description: D.`napplies_to: ""src/**"""
+        $target = Join-Path (New-TempDir) 'linked.md'
+        Write-File $target "---`ndescription: L.`napplies_to: **/app.cs`n---`n# L`n"
+        New-Item -ItemType SymbolicLink -Path (Join-Path $r 'docs/two.md') -Target $target | Out-Null
+        $res = Get-Result $r @{ Fix = $true }
+        (Get-RuleFinding $res 'frontmatter-yaml')[0].message | Should -Match '\(a link: -Fix leaves it alone\)$'
+        [System.IO.File]::ReadAllText($target) | Should -Match 'applies_to: \*\*/app\.cs'
+        @($res.data.filesWritten) | Should -Contain 'AGENTS.md'
     }
     It 'stays a warning in mode enforce, so the old form does not fail a pipeline before the sweep' {
         $r = Get-YamlFixture "description: D.`napplies_to: **/app.cs"
