@@ -123,6 +123,34 @@ Describe 'Remove-OctoEnvironment with foreign checkouts in the folder' {
         Test-Path (Join-Path $nested 'n.txt') | Should -BeTrue
         Test-Path (Join-Path $envPath '.octo/environment.json') | Should -BeTrue
     }
+
+    It 'refuses when a checkout inside a lane worktree gets work after the first scan (read again right before the removal)' {
+        $own = Join-Path $envPath 'octo-construction-kit-engine'
+        $script:lateNested = Join-Path $own '.claude/worktrees/agent-late'
+        $script:scans = 0
+        # The first scan sees nothing; the commit lands right after it, before the removal reads the state again.
+        Mock -ModuleName OctoEnvironment Get-OctoEnvironmentForeignCheckouts {
+            $script:scans++
+            if ($script:scans -eq 1) {
+                Invoke-TestGit (Join-Path $script:ws.Main 'octo-sdk') worktree add -q -b 'other/late' $script:lateNested | Out-Null
+                Set-Content -Path (Join-Path $script:lateNested 'late.txt') -Value 'late work'
+                Invoke-TestGit $script:lateNested add -A | Out-Null
+                Invoke-TestGit $script:lateNested commit -q -m 'late work' | Out-Null
+                return @()
+            }
+            return @([pscustomobject]@{ path = $script:lateNested; kind = 'worktree'; mainCheckout = $null; branch = 'other/late'; dirty = $false
+                    unpushed = 1; unpushedCommits = @('abc1234 late work'); problem = $null; nested = $true })
+        }
+
+        $doc = Get-Doc (Remove-OctoEnvironment -env env-f -Json)
+
+        $doc.data.success | Should -BeFalse
+        $doc.data.error | Should -Match 'inside a lane worktree'
+        $doc.data.error | Should -Match ([regex]::Escape($script:lateNested))
+        $script:scans | Should -BeGreaterThan 1
+        Test-Path (Join-Path $script:lateNested 'late.txt') | Should -BeTrue
+        Test-Path (Join-Path $envPath '.octo/environment.json') | Should -BeTrue
+    }
 }
 
 Describe 'Remove-OctoEnvironmentRepo' {

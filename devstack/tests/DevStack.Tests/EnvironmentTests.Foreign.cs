@@ -73,7 +73,7 @@ public sealed partial class EnvironmentTests
     }
 
     [Fact]
-    public async Task Lane_remove_and_lane_remove_repo_never_run_at_the_same_time()
+    public async Task Lane_remove_never_runs_at_the_same_time_as_lane_remove_repo_or_lane_add_repo()
     {
         _fake.Capabilities = RemoveRepoParams;
         var (queue, supervisor, store) = CreateQueue();
@@ -90,9 +90,19 @@ public sealed partial class EnvironmentTests
         {
             var removeRepo = () => manager.RemoveRepoAsync("agent-1", "ab1-one", "octo-b", Ct);
             await removeRepo.Should().ThrowAsync<InvalidOperationException>();
+
+            // lane_add_repo would write the manifest the removal deletes: it is refused the same way.
+            var addRepo = () => manager.AddRepoAsync("agent-1", "ab1-one", "octo-c", null, null, false, false, Ct);
+            (await addRepo.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("is being removed by 'agent-2'");
         }
 
-        _fake.BuildCalls.Should().BeEmpty("neither cmdlet ran");
+        using (supervisor.Changes.Begin("ab1-one", "lane_add_repo", "agent-2"))
+        {
+            var remove = () => manager.RemoveAsync("agent-1", "ab1-one", false, Ct);
+            (await remove.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("lane_add_repo of 'agent-2' runs");
+        }
+
+        _fake.BuildCalls.Should().BeEmpty("no cmdlet ran");
     }
 
     [Fact]

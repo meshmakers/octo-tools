@@ -2940,11 +2940,15 @@ function Remove-OctoEnvironment {
     foreach ($state in $states) { $checkedHead[[string]$state.path] = $state.head }
     $freshRefusal = {
         $fresh = @($owned | ForEach-Object { Get-OctoEnvironmentRepoState -repo $_ -checkLeftover -basePath $basePath } | Where-Object { $_.dirty -or $_.problem -or $_.head -ne $checkedHead[[string]$_.path] })
-        if ($fresh.Count -eq 0) { return $null }
         $reasons = @($fresh | ForEach-Object {
                 $why = if ($_.problem) { $_.problem } elseif ($_.dirty) { 'uncommitted changes' } else { 'HEAD moved during the check (new commits), run it again' }
                 "$($_.name): $why"
             })
+        # The checkouts inside the lane's own worktrees go with them: work made there meanwhile refuses the removal too.
+        $nestedAtRisk = @(Get-OctoEnvironmentForeignCheckouts -environmentPath $environmentPath -manifest $manifest |
+            Where-Object { $_.nested -and (Test-OctoForeignCheckoutAtRisk -checkout $_) })
+        foreach ($checkout in $nestedAtRisk) { $reasons += "a checkout inside a lane worktree with work no remote has: $(Format-OctoForeignCheckout -checkout $checkout)" }
+        if ($reasons.Count -eq 0) { return $null }
         return "Remove-OctoEnvironment refused, nothing removed: $($reasons -join '; ')."
     }
     $refusal = & $freshRefusal

@@ -1725,5 +1725,7 @@ Describe 'The Pester version of the octo-tools tests' {
         }
 
         $script:ChildScript | Should -Match 'Import-Module Pester -MinimumVersion 5\.5 -MaximumVersion 5\.99;'
+        # the run log names the Pester version the child loaded
+        $script:ChildScript | Should -Match ([regex]::Escape('"Pester $((Get-Module Pester).Version)";'))
     }
 }

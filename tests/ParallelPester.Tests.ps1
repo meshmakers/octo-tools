@@ -89,6 +89,15 @@ Describe 'Invoke-ParallelPester' {
         $LASTEXITCODE | Should -Be 0
     }
 
+    It 'names the Pester version it runs in the first line of a run' {
+        $suite = New-SampleSuite 'names-version' @{ 'A.Tests.ps1' = $script:Passing }
+
+        $lines = @(& pwsh -NoProfile -NonInteractive -Command "& '$script:Runner' -Path '$suite'")
+
+        $LASTEXITCODE | Should -Be 0
+        $lines[0] | Should -Match '^Invoke-ParallelPester: Pester 5\.\d+\.\d+ \(.*Pester\.psd1\)$'
+    }
+
     It 'picks the highest Pester 5.5-5.99 and never Pester 6 when none is loaded: <case>' -ForEach @(
         @{ case = 'Pester 6 next to Pester 5'; Installed = @('6.2.0', '5.6.0', '5.7.1', '5.3.0'); Expected = '5.7.1' }
         @{ case = 'only Pester 6'; Installed = @('6.2.0'); Expected = $null }
