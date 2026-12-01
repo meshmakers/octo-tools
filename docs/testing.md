@@ -22,7 +22,9 @@ the profile or add the folder to `$env:PSModulePath` yourself; also for `powersh
   file has a failed test, a failed block or container, no result or no test at all (`tests/ParallelPester.Tests.ps1`).
   A file whose test waits for input (its job reads `Blocked`: `Read-Host`, a confirmation, a mandatory parameter left
   out) is ended unread and fails with "waited for input", instead of handing the prompt to the runner.
-  `-IncludePassed` adds the names of the passed tests to each file of the `-PassThru` result.
+  `-IncludePassed` adds the names of the passed tests to each file of the `-PassThru` result. The line per finished
+  file with its seconds is printed also with `-PassThru` (host output, not part of the result), so the log of a
+  `lane_test` run shows the time of every file.
 - One or a few files through octo-devstack: `lane_test(repo="octo-tools", project=["Pester"], filter="StartOctoJobHost")`
   (`Invoke-OctoTestRun -project Pester -filter <files>`; the filter of the Pester project is a file selection, see
   `docs/running-tests.md`).
@@ -37,6 +39,9 @@ the profile or add the folder to `$env:PSModulePath` yourself; also for `powersh
 - `Invoke-Pester ./tests` stays the reference run.
 
 ## Keeping the suite fast
+
+A faster test never trades a condition wait for a fixed sleep or a wall-clock assertion: the rules for time in tests
+are in [Timing in tests](../readme.md#timing-in-tests).
 
 - Fixtures go into `$TestDrive`, never `[IO.Path]::GetTempPath()` (PowerShell's file cmdlets cost 30-150 ms per call
   below a temp folder with tens of thousands of entries).
