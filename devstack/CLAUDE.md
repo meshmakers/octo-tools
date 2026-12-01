@@ -108,8 +108,11 @@ Azure Pipelines definition `devstack/azure-pipelines.yml` runs these tests on ev
   the services a call starts record the caller as `StackCaller`, also in a lane stack whose lease is `lane:<name>`);
   expected failures are thrown as `McpException` through `ToolGuard`; argument
   binding errors reach the client through the call-tool filter `ArgumentErrors`
-- `src/DevStack/Common` - `SharedFile` (every file the daemon replaces while others may read it: temp file +
-  ReplaceFile/move with a short retry; reads share delete, so nothing blocks a writer on Windows); `StdHandles` (Windows:
+- `src/DevStack/Common` - `SharedFile` (every file the daemon replaces while others may read it: `WriteAllText` /
+  `Write` write a temporary file of their own, `<file>.<guid>.tmp`, so two writers of one file - two `StateStore`s on one
+  state folder - never move each other's away, then ReplaceFile/move with a short retry, the last replace wins; the
+  daemon's start deletes such files older than 10 minutes a crash left behind (`StateStore.RemoveStaleTemps`); reads
+  share delete, so nothing blocks a writer on Windows); `StdHandles` (Windows:
   the daemon's own stdout/stderr are not inherited by its children - they held `daemon.log` open); `DaemonLock`
   (`<state>/daemon.lock`, taken before the workspace is asked; exit code 75 when another daemon holds it, a daemon with
   `OCTO_DEVSTACK_SERVICE=launchd` waits for it instead; exclusive for the daemon's lifetime: a second daemon on the same state folder exits before it
@@ -208,8 +211,8 @@ Azure Pipelines definition `devstack/azure-pipelines.yml` runs these tests on ev
   rule goes into octo-tools. The one mirror of an octo-tools rule is the build mode of a `kind=repo` step
   (`BuildPlanner.RepoBuildMode`, AB#9417): octo-tools has no public answer for it (`Get-OctoRepoBuildMode` is not exported
   and mirrors `Compile-Repo` itself), so a change of the mode dispatch in octo-tools changes `RepoBuildMode` and its test
-  `The_build_mode_follows_the_files_in_the_repository_root` with it. Write files others may read through `SharedFile`,
-  never `File.Move(..., overwrite: true)`.
+  `The_build_mode_follows_the_files_in_the_repository_root` with it. Write files others may read through `SharedFile`
+  (`WriteAllText`, `WriteAllLines`, `Write`), never a fixed temporary name and never `File.Move(..., overwrite: true)`.
 - Windows: keep Windows-only calls behind `OperatingSystem.IsWindows()` / `[SupportedOSPlatform("windows")]` and their logic
   in pure functions with tests that run on every OS (macOS/Linux behaviour must not change). Test processes are one pwsh
   script for every OS (`TestProcess`: `Start-Sleep`, `ShellArgs`, `StubbornScript` for a process that ignores the graceful

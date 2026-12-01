@@ -188,9 +188,7 @@ public sealed partial class SlotOperations : ISlotSetup
         {
             Directory.CreateDirectory(folder);
             var file = Path.Combine(folder, SetupFileName);
-            var temp = file + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(result with { Shell = null }, SetupJson));
-            Common.SharedFile.Replace(temp, file);
+            Common.SharedFile.WriteAllText(file, JsonSerializer.Serialize(result with { Shell = null }, SetupJson));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

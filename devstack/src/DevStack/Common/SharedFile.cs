@@ -117,6 +117,72 @@ public static class SharedFile
         }
     }
 
+    /// <summary>
+    ///     Writes <paramref name="contents"/> to <paramref name="path"/> whole or not at all: into a temporary file of this
+    ///     write alone (<see cref="TempFor"/>), then <see cref="Replace"/>. Two writers of one file - two daemon objects on
+    ///     one state folder, a test's second queue - never move each other's temporary file away; the last replace wins.
+    /// </summary>
+    public static void WriteAllText(string path, string contents) => Write(path, temp => File.WriteAllText(temp, contents));
+
+    /// <summary>Like <see cref="WriteAllText"/>, line by line.</summary>
+    public static void WriteAllLines(string path, IEnumerable<string> lines) => Write(path, temp => File.WriteAllLines(temp, lines));
+
+    /// <summary>
+    ///     <paramref name="write"/> fills a temporary file of its own, which then replaces <paramref name="path"/>; a failed
+    ///     write or replace leaves no temporary file behind. <paramref name="beforeReplace"/> runs between the two (the tests
+    ///     put another writer there).
+    /// </summary>
+    internal static void Write(string path, Action<string> write, Action<string>? beforeReplace = null)
+    {
+        var temp = TempFor(path);
+        try
+        {
+            write(temp);
+            beforeReplace?.Invoke(temp);
+            Replace(temp, path);
+        }
+        finally
+        {
+            // Gone after a replace that worked; File.Delete of a missing file does nothing.
+            File.Delete(temp);
+        }
+    }
+
+    /// <summary>A temporary name next to <paramref name="path"/> that no other write uses: <c>&lt;file&gt;.&lt;guid&gt;.tmp</c>.</summary>
+    internal static string TempFor(string path) => $"{path}.{Guid.NewGuid():N}.tmp";
+
+    /// <summary>
+    ///     Deletes the temporary files (<see cref="TempFor"/>: <c>&lt;file&gt;.&lt;32 hex digits&gt;.tmp</c>) in
+    ///     <paramref name="folder"/> that a process left behind when it ended between write and replace - only those last
+    ///     written before <paramref name="olderThan"/>: a live writer's temporary file exists for milliseconds and is never
+    ///     touched, and no other name is. Not recursive; best effort; returns how many went.
+    /// </summary>
+    public static int RemoveStaleTemps(string folder, TimeSpan olderThan)
+    {
+        var removed = 0;
+        try
+        {
+            foreach (var temp in Directory.EnumerateFiles(folder, "*.tmp"))
+            {
+                var name = Path.GetFileNameWithoutExtension(temp);
+                var dot = name.LastIndexOf('.');
+                if (dot <= 0 || !Guid.TryParseExact(name[(dot + 1)..], "N", out _) || DateTime.UtcNow - File.GetLastWriteTimeUtc(temp) < olderThan)
+                {
+                    continue;
+                }
+
+                File.Delete(temp);
+                removed++;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The next start cleans up what this one could not.
+        }
+
+        return removed;
+    }
+
     /// <summary>Like <see cref="File.ReadAllText(string)"/>, without blocking a writer that replaces the file.</summary>
     public static string ReadAllText(string path)
     {

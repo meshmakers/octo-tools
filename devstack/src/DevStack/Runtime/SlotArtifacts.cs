@@ -280,8 +280,6 @@ public sealed class SlotArtifacts
 
     private static void WriteAtomically(string file, string text)
     {
-        var temp = file + ".tmp";
-        File.WriteAllText(temp, text);
-        Common.SharedFile.Replace(temp, file);
+        Common.SharedFile.WriteAllText(file, text);
     }
 }
