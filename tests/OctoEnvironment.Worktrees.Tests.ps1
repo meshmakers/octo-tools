@@ -15,8 +15,7 @@ AfterAll { Restore-OctoEnvironmentTestState }
 
 Describe 'Add-OctoEnvironmentRepo' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env 'env-c' -repos octo-construction-kit-engine -branchName 'feature/c' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'add-env-c' { New-OctoEnvironment -env 'env-c' -repos octo-construction-kit-engine -branchName 'feature/c' -Json }
         $script:envPath = Join-Path $ws.Root 'wt-env-c'
     }
 
@@ -60,8 +59,7 @@ Describe 'Add-OctoEnvironmentRepo' {
 
 Describe 'Add-OctoEnvironmentRepo -path (adopting existing worktrees)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env env-a -repos mm-common -branchName 'feature/a' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'adopt-env-a' { New-OctoEnvironment -env env-a -repos mm-common -branchName 'feature/a' -Json }
         $script:envPath = Join-Path $ws.Root 'wt-env-a'
         # octo-claude-pm flat worktree next to the checkouts, with uncommitted work
         $script:flat = Join-Path $ws.Root 'wt-odysseus-kind-octo-sdk'
@@ -475,9 +473,10 @@ Describe 'Environment base: origin instead of the local checkout (AB#8815)' {
 
 Describe 'Developer tools next to the lanes in an environment (AB#8815)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        foreach ($tool in @('octo-tools', 'octo-devstack')) {
-            New-FakeRepo $ws.Root $tool { param($r) New-Item -ItemType Directory -Force -Path (Join-Path $r 'src') | Out-Null; Set-Content -Path (Join-Path $r 'src/readme.txt') -Value 'tool' } | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'tool-repos' {
+            foreach ($tool in @('octo-tools', 'octo-devstack')) {
+                New-FakeRepo $global:rootPath $tool { param($r) New-Item -ItemType Directory -Force -Path (Join-Path $r 'src') | Out-Null; Set-Content -Path (Join-Path $r 'src/readme.txt') -Value 'tool' }
+            }
         }
         Mock -ModuleName Invoke-BuildRange Get-OctoRunningRepoProcesses { @() }
         Mock -ModuleName OctoEnvironment Invoke-KillDotnet { Write-OctoJson -Command 'Invoke-KillDotnet' -Data ([ordered]@{ success = $true; exitCode = 0; killedCount = 0; processes = @() }) }

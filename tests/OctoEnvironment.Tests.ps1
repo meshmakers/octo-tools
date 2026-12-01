@@ -114,8 +114,7 @@ Describe 'Get-OctoEnvironment' {
 
 Describe 'Remove-OctoEnvironment' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env 'env-r' -repos octo-sdk -branchName 'feature/r' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'remove-env-r' { New-OctoEnvironment -env 'env-r' -repos octo-sdk -branchName 'feature/r' -Json }
         $script:wt = Join-Path $ws.Root 'wt-env-r/octo-sdk'
     }
 
@@ -163,8 +162,7 @@ Describe 'Remove-OctoEnvironment' {
 
 Describe 'Sync-OctoEnvironment (PrivateFeed rules)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env 'env-s' -repos octo-sdk -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'sync-env-s' { New-OctoEnvironment -env 'env-s' -repos octo-sdk -Json }
         $script:envPath = Join-Path $ws.Root 'wt-env-s'
         $script:feed = Join-Path $envPath 'nuget'
         $script:cache = Join-Path $envPath '.nuget-packages'
@@ -244,8 +242,7 @@ Describe 'Sync-OctoEnvironment (PrivateFeed rules)' {
 
 Describe 'Get-OctoAffectedRepos (package graph)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env 'env-g' -repos octo-construction-kit-engine -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'graph-env-g' { New-OctoEnvironment -env 'env-g' -repos octo-construction-kit-engine -Json }
     }
 
     It 'returns the transitive consumers of the feature repositories in build order' {
@@ -284,10 +281,11 @@ Describe 'Get-OctoAffectedRepos (package graph)' {
 
 Describe 'Invoke-BuildEnvironment' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env 'env-b' -repos octo-sdk -branchName 'feature/b' -Json | Out-Null
-        Add-OctoEnvironmentRepo -env 'env-b' -repo octo-cli -role consumer -Json | Out-Null
-        New-OctoEnvironment -env 'env-other' -repos octo-construction-kit-engine -branchName 'feature/o' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'build-env-b' {
+            New-OctoEnvironment -env 'env-b' -repos octo-sdk -branchName 'feature/b' -Json
+            Add-OctoEnvironmentRepo -env 'env-b' -repo octo-cli -role consumer -Json
+            New-OctoEnvironment -env 'env-other' -repos octo-construction-kit-engine -branchName 'feature/o' -Json
+        }
         $script:envPath = Join-Path $ws.Root 'wt-env-b'
         Mock -ModuleName Invoke-BuildRange Get-OctoRunningRepoProcesses { @() }
         Mock -ModuleName OctoEnvironment Invoke-KillDotnet { Write-OctoJson -Command 'Invoke-KillDotnet' -Data ([ordered]@{ success = $true; exitCode = 0; killedCount = 0; processes = @() }) }
@@ -438,12 +436,14 @@ Describe 'Environments are octo-claude-pm lanes (wt-<env>)' {
 
 Describe 'Invoke-BuildEnvironment with in-place worktrees' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env env-p -repos octo-construction-kit-engine -branchName 'feature/p' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'inplace-env-p' {
+            New-OctoEnvironment -env env-p -repos octo-construction-kit-engine -branchName 'feature/p' -Json
+            $lane = Join-Path $global:rootPath 'wt-odysseus-kind-octo-sdk'
+            Invoke-TestGit (Join-Path $global:rootPath 'branches/main/octo-sdk') worktree add -q -b 'feature/in-place-p' $lane
+            Add-OctoEnvironmentRepo -env env-p -path $lane -inPlace -Json
+        }
         $script:envPath = Join-Path $ws.Root 'wt-env-p'
         $script:inPlace = Join-Path $ws.Root 'wt-odysseus-kind-octo-sdk'
-        Invoke-TestGit (Join-Path $ws.Main 'octo-sdk') worktree add -q -b 'reimar/AB#6_p' $inPlace | Out-Null
-        Add-OctoEnvironmentRepo -env env-p -path $inPlace -inPlace -Json | Out-Null
         Mock -ModuleName Invoke-BuildRange Get-OctoRunningRepoProcesses { @() }
         $script:killCalls = [System.Collections.Generic.List[object]]::new()
         $script:killSucceeds = $true

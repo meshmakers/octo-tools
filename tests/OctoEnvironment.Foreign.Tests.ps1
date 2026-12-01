@@ -37,8 +37,7 @@ AfterAll { Restore-OctoEnvironmentTestState }
 
 Describe 'Remove-OctoEnvironment with foreign checkouts in the folder' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env env-f -repos octo-construction-kit-engine -branchName 'feature/f' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'foreign-env-f' { New-OctoEnvironment -env env-f -repos octo-construction-kit-engine -branchName 'feature/f' -Json }
         $script:envPath = Join-Path $ws.Root 'wt-env-f'
     }
 
@@ -155,8 +154,7 @@ Describe 'Remove-OctoEnvironment with foreign checkouts in the folder' {
 
 Describe 'Remove-OctoEnvironmentRepo' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env env-r -repos octo-construction-kit-engine -branchName 'feature/r' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'remove-repo-env-r' { New-OctoEnvironment -env env-r -repos octo-construction-kit-engine -branchName 'feature/r' -Json }
         $script:envPath = Join-Path $ws.Root 'wt-env-r'
         Mock -ModuleName OctoEnvironment Get-OctoProcessesUnderFolder { @() }
     }

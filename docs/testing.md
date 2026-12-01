@@ -48,6 +48,13 @@ are in [Timing in tests](../readme.md#timing-in-tests).
 - A fixture that needs many `git` calls is built once per file and copied per test (`New-FakeWorkspace` /
   `Initialize-FakeWorkspaceTemplate` in `tests/OctoEnvironment.TestHelpers.ps1`: a native process started from pwsh
   costs 15-30 ms).
+- Lanes are set up once per block and copied per test, never in every test: a `BeforeEach` whose tests all start from
+  the same lanes calls `New-FakeLaneWorkspace '<name>' { New-OctoEnvironment ...; Add-OctoEnvironmentRepo ... }`. The
+  first call of a name runs the setup and keeps a snapshot of the workspace; every later call copies the snapshot back
+  in place (`tests/OctoEnvironment.TestHelpers.ps1`, about 2 s of git calls saved per test). One name per block
+  (the snapshot lives until its `Describe` ends), and the setup must not depend on a mock of one test. A test whose
+  subject is creating a lane (`New-OctoEnvironment`, `Add-OctoEnvironmentRepo`, a failing or rolled-back setup) calls it
+  in the test itself. `tests/TestBranch.Tests.ps1` does the same for its clones (`Copy-Workspace`).
 - A test file that grows past about a minute is split (the `OctoEnvironment*.Tests.ps1` files share that helper),
   because the parallel run is as slow as its slowest file.
 

@@ -15,10 +15,11 @@ AfterAll { Restore-OctoEnvironmentTestState }
 
 Describe 'Invoke-BuildEnvironment builds only what changed (AB#8814)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
         # engine (feature) -> sdk -> asset-repo, cli; identity depends on mm-common only
-        New-OctoEnvironment -env 'env-n' -repos octo-construction-kit-engine -branchName 'feature/n' -addAffected -Json | Out-Null
-        Add-OctoEnvironmentRepo -env 'env-n' -repo octo-identity-services -role consumer -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'stamps-env-n' {
+            New-OctoEnvironment -env 'env-n' -repos octo-construction-kit-engine -branchName 'feature/n' -addAffected -Json
+            Add-OctoEnvironmentRepo -env 'env-n' -repo octo-identity-services -role consumer -Json
+        }
         $script:envPath = Join-Path $ws.Root 'wt-env-n'
         $script:all = @('octo-construction-kit-engine', 'octo-sdk', 'octo-asset-repo-services', 'octo-cli', 'octo-identity-services')
         Mock -ModuleName Invoke-BuildRange Get-OctoRunningRepoProcesses { @() }
