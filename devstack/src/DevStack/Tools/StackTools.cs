@@ -257,7 +257,8 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
                  "free) and claims the base lane's local stack (<lane>/.octo/claims/local-stack.md, naming owner and session). A lane's stack " +
                  "runs on shifted ports (+100 for the first lane) with its own system database, RabbitMQ/CrateDB/artifact prefixes and folders, " +
                  "from the lane's worktrees, and services of repos the lane does not hold from the base lane; the lane holds its lease. " +
-                 "Frontends stay in the shared stack, and an adapter tenant may run in one stack only. 'profile' starts a saved profile " +
+                 "Frontends stay in the shared stack - except refineryStudio, which a lane stack serves from its build output on its own port " +
+                 "when the start names it (service_start(owner, lane, services=['refineryStudio'])) - and an adapter tenant may run in one stack only. 'profile' starts a saved profile " +
                  "(profile_list); every other argument given here wins over it. Without 'services' it starts every enabled service; optional " +
                  "services that are not built are skipped, and a lane stack leaves out what cannot run there - the frontends and an adapter whose " +
                  "tenant another running stack serves - and lists each in leftOut with the reason and how to include it (a named service list " +
@@ -367,7 +368,9 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
     [McpServerTool(Name = "service_start")]
     [Description("Starts services and adds them to the running shared stack (no lane) or lane stack (lane=<name>), with the same base lane and " +
                  "configuration. Without a running stack it starts one with just these services. Their startAfter dependencies that do not run " +
-                 "in the stack come along ('added' names them). Needs the stack's lease. Use overrides to run a " +
+                 "in the stack come along ('added' names them). Needs the stack's lease. In a lane stack services=['refineryStudio'] serves the " +
+                 "Studio build (the lane's worktree, else the base lane's) on the lane's own port with a config.json naming the lane's services, and " +
+                 "applies the lane identity's overlay for its OIDC client - the URL is in the notes and stack_status. Use overrides to run a " +
                  "service from a lane's worktree (overrides.<service>.source = 'lane:<name>'), a folder, or with other arguments/envVars." + ToolGuard.LongCallNote)]
     public Task<object> ServiceStart(
         [Description(OwnerDescription)] string owner,

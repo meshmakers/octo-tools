@@ -452,6 +452,10 @@ internal static class ServerInstructions
         "(services[].startedBy names who started a service). The first start of a lane stack sets up its admin, octo-cli contexts and login " +
         "(stack_setup repeats a failed step). Without services, stack_start(lane) leaves out what cannot run in a lane stack - the frontends " +
         "and an adapter whose tenant another running stack serves - and leftOut says why and how to include one. " +
+        "A UI check on a lane stack: service_start(owner, lane, services=['refineryStudio']) serves the lane's Studio build (the base lane's " +
+        "when the lane does not hold Studio) on the lane's own port with the lane's backend URLs and its OIDC client in the lane's identity; " +
+        "a lane that changes octo-frontend-libraries adds Studio as a consumer (lane_add_repo(owner, lane, repo='octo-frontend-refinery-studio', " +
+        "role='consumer')), and lane_build builds the libraries before Studio. " +
         "A start that names services (stack_start services=[...], service_start) brings their startAfter dependencies that do not run yet " +
         "(added names them), so services=['platformServices'] is enough. " +
         "UC-A, a lane's service in the shared stack: lane_build, then take the shared stack's lease (lease_status; lease_acquire(owner, session, " +

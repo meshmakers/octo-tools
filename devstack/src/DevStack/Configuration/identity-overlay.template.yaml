@@ -6,15 +6,8 @@
 overlayName: local-dev-{slot.name}
 
 clients:
-  # Refinery Studio SPA (runs in the default slot only; listed for a dev server started by hand on the shifted port).
-  - clientId: octo-data-refinery-studio
-    redirectUris:
-      - http://localhost:{shift:4200}/auth-callback
-      - http://localhost:{shift:4200}/silent-renew
-    postLogoutRedirectUris:
-      - http://localhost:{shift:4200}/
-    allowedCorsOrigins:
-      - http://localhost:{shift:4200}
+  # Refinery Studio SPA: its URIs on the slot's port come with the service (refineryStudio identityClients) when the slot
+  # runs it.
 
   # OctoTool / octo-cli - device-code flow on localhost (octo-cli's own callback, not a slot port).
   - clientId: octo-cli

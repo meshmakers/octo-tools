@@ -82,6 +82,9 @@ public interface ISlotSetup
 {
     /// <summary>The setup of the slot <paramref name="run"/> (of lane <paramref name="lane"/>, if any); never throws for a failed step.</summary>
     Task<SlotSetupResult> AfterHealthyStartAsync(SlotRun run, string? lane, CancellationToken cancellationToken);
+
+    /// <summary>After services with an OIDC client of the system tenant started next to a running identity: login and overlay of that slot only.</summary>
+    Task<SlotSetupResult> AfterClientServiceStartAsync(SlotRun run, string? lane, IReadOnlyList<string> services, CancellationToken cancellationToken);
 }
 
 public sealed partial class SlotOperations : ISlotSetup
@@ -125,6 +128,29 @@ public sealed partial class SlotOperations : ISlotSetup
         {
             var result = new SlotSetupResult(run.Slot.Name, run.Slot.Index, lane, "after the start", DateTimeOffset.Now, false, [],
                 [$"The setup of slot '{run.Slot.Name}' did not run: {e.Message.TrimEnd('.')}. Repair: {RepairCall(lane, run.Slot.Name, null)}."]);
+            SaveSetup(run.Slot, result);
+            return result;
+        }
+    }
+
+    /// <summary>
+    ///     After the start of services with an OIDC client of the system tenant next to the slot's running identity service: log
+    ///     the slot's contexts in and apply its overlay, which now holds their redirect URIs on this slot's ports. Never touches
+    ///     another slot: the overlay goes through local-&lt;slot&gt;_&lt;system tenant&gt; only.
+    /// </summary>
+    public async Task<SlotSetupResult> AfterClientServiceStartAsync(SlotRun run, string? lane, IReadOnlyList<string> services, CancellationToken cancellationToken)
+    {
+        var trigger = $"after the start of {string.Join(", ", services)}";
+        try
+        {
+            var target = Resolve(lane, lane == null ? run.Slot.Name : null);
+            return await RunSetupAsync(target, [SlotSetupSteps.Login, SlotSetupSteps.Overlay], [], false, trigger, cancellationToken);
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            var result = new SlotSetupResult(run.Slot.Name, run.Slot.Index, lane, trigger, DateTimeOffset.Now, false, [],
+                [$"The identity overlay of slot '{run.Slot.Name}' for {string.Join(", ", services)} was not applied: {e.Message.TrimEnd('.')}. " +
+                 $"Repair: {RepairCall(lane, run.Slot.Name, SlotSetupSteps.Overlay)}."]);
             SaveSetup(run.Slot, result);
             return result;
         }

@@ -197,6 +197,51 @@ public sealed class SlotRun
 
     private Task<ExternalSnapshot> ExternalAsync() => _host.ExternalAsync();
 
+    /// <summary>
+    ///     Why a start of every service left an exclusive service out of this (non-default) stack, and how to include it: a
+    ///     frontend with a slot variant runs here when it is named (its build output on this stack's own port, a runtime config
+    ///     naming this stack's services, its OIDC client in this stack's identity only); one without stays in the shared stack.
+    /// </summary>
+    internal LeftOutService LeftOutExclusive(DevStackConfig config, string name)
+    {
+        if (!SlotRules.RunsWhenNamed(config, name))
+        {
+            return new LeftOutService(name, "it runs in the shared stack only (fixed ports, redirect URIs and cookies of the frontends)",
+                "Not in a lane stack: start it in the shared stack (stack_start or service_start without lane).");
+        }
+
+        var where = EnvironmentBinding.OfSlot(_store.Load(), Slot.Name) is { } env ? $"lane=\"{env.Name}\"" : $"slot=\"{Slot.Name}\"";
+        var port = config.Services[name].Slot?.Ports is [var first, ..] ? $" on https://localhost:{first + Slot.PortOffset}/" : "";
+        return new LeftOutService(name, "a frontend starts in a lane stack only when named: it serves its build output (lane_build) instead of a dev server",
+            $"service_start(owner, {where}, services=[\"{name}\"]) serves it{port} with this stack's backend URLs and its own OIDC redirect URIs.");
+    }
+
+    /// <summary>Whether a service has an OIDC client in the system tenant (identityClients without a tenant of its own).</summary>
+    internal static bool HasSystemClient(DevStackConfig config, string service) =>
+        config.Services.TryGetValue(service, out var s) && s.IdentityClients.Any(c => !string.IsNullOrWhiteSpace(c.ClientId) &&
+                                                                                      (string.IsNullOrWhiteSpace(c.Tenant) ||
+                                                                                       string.Equals(c.Tenant, SlotArtifacts.SystemTenant, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>
+    ///     A lane stack that starts a service from the base lane although the lane holds a repository the service's build uses
+    ///     (requiresRepos: Studio's build output from the base lane while the lane changes octo-frontend-libraries): the page
+    ///     shows the base lane's libraries, not the lane's. Null when that is not the case.
+    /// </summary>
+    internal static string? BaseBuildNote(DevStackConfig config, string service, IReadOnlyDictionary<string, string>? environmentRepos)
+    {
+        if (environmentRepos == null || !config.Services.TryGetValue(service, out var s) || s.RequiresRepos.Count == 0 ||
+            environmentRepos.Keys.Contains(s.Repo, StringComparer.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var held = s.RequiresRepos.Where(r => environmentRepos.Keys.Contains(r, StringComparer.OrdinalIgnoreCase)).ToList();
+        return held.Count == 0
+            ? null
+            : $"{service} runs the base lane's build of {s.Repo}: it does not show this lane's {string.Join(", ", held)}. Add {s.Repo} to the lane " +
+              $"(lane_add_repo(owner, lane, repo=\"{s.Repo}\", role=\"consumer\")), run lane_build and start {service} again.";
+    }
+
     /// <summary>How to start this slot: stack_start(lane=...) for a lane's stack, stack_start(owner) for the shared stack.</summary>
     internal string StartHint() =>
         Slot.IsDefault ? "stack_start(owner)"
@@ -449,7 +494,7 @@ public sealed class SlotRun
                 var exclude = resolved.Spec.Exclude ?? [];
                 (added, var notAdded) = MissingDependencies(config, services, new HashSet<string>(), d =>
                     exclude.Contains(d) ? "the start excludes it"
-                    : !Slot.IsDefault && SlotRules.IsExclusive(config, d) ? "it runs in the shared stack only"
+                    : !Slot.IsDefault && SlotRules.IsSharedStackOnly(config, d) ? "it runs in the shared stack only"
                     : null);
                 services.AddRange(added.Select(a => a.Service));
                 if (DependencyNote(added, notAdded) is { } note)
@@ -552,10 +597,7 @@ public sealed class SlotRun
     private (List<string> Services, List<LeftOutService> LeftOut) LeaveOut(DevStackConfig config, StackContext context, ResolvedStart resolved)
     {
         var services = resolved.Services.ToList();
-        var leftOut = resolved.Dropped
-            .Select(n => new LeftOutService(n, "it runs in the shared stack only (fixed ports, redirect URIs and cookies of the frontends)",
-                "Not in a lane stack: start it in the shared stack (stack_start or service_start without lane)."))
-            .ToList();
+        var leftOut = resolved.Dropped.Select(n => LeftOutExclusive(config, n)).ToList();
         if (Slot.IsDefault || resolved.Spec.Services is { Count: > 0 })
         {
             return (services, leftOut);
@@ -699,7 +741,7 @@ public sealed class SlotRun
             var config = ConfigFor(stack);
             var (added, notAdded) = MissingDependencies(config, names, alive, d =>
                 stopped.Contains(d) ? "a build or test run stopped it and starts it again when it ends"
-                : !Slot.IsDefault && SlotRules.IsExclusive(config, d) ? "it runs in the shared stack only"
+                : !Slot.IsDefault && SlotRules.IsSharedStackOnly(config, d) ? "it runs in the shared stack only"
                 : null);
             names = [..names, ..added.Select(a => a.Service)];
 
@@ -1222,7 +1264,7 @@ public sealed class SlotRun
 
         if (!Slot.IsDefault)
         {
-            var exclusive = names.Where(n => SlotRules.IsExclusive(config, n)).ToList();
+            var exclusive = names.Where(n => SlotRules.IsSharedStackOnly(config, n)).ToList();
             if (exclusive.Count > 0)
             {
                 throw new InvalidOperationException($"{string.Join(", ", exclusive)} run(s) in the shared stack only; leave them out of the stack of slot '{Slot.Name}'.");
@@ -1413,6 +1455,11 @@ public sealed class SlotRun
                         {
                             notes.Add($"{name}: wrote {file}");
                         }
+
+                        if (BaseBuildNote(config, name, stack.Context.EnvironmentRepos) is { } baseBuild)
+                        {
+                            warnings.Add(baseBuild);
+                        }
                     }
 
                     var process = ProcessLauncher.Start(plan);
@@ -1481,9 +1528,34 @@ public sealed class SlotRun
         List<string> notes, CancellationToken cancellationToken)
     {
         var identity = started.FirstOrDefault(i => i.Plan.Name == SlotArtifacts.IdentityService);
-        if (identity == null || _host.Setup is not { } setup)
+        if (_host.Setup is not { } setup)
         {
             return null;
+        }
+
+        if (identity == null)
+        {
+            // A service with an OIDC client of the system tenant started next to a running identity (service_start(lane,
+            // ["refineryStudio"])): its redirect URIs on this slot's port go into this slot's identity now - the overlay of the
+            // last setup did not have them. Through this slot's own octo-cli context only, never the shared stack's.
+            var clients = started.Where(i => HasSystemClient(config, i.Plan.Name)).ToList();
+            if (clients.Count == 0)
+            {
+                return null;
+            }
+
+            var notApplied = !config.SlotOptions.AutoSetup ? "slotOptions.autoSetup is off"
+                : health == null ? "the start did not wait for health"
+                : clients.Any(c => health.Exited.Contains(c) || health.TimedOut.Contains(c)) ? "it is not healthy"
+                : null;
+            if (notApplied != null)
+            {
+                notes.Add($"The OIDC redirect URIs of {string.Join(", ", clients.Select(c => c.Plan.Name))} were not applied to {StackLabel()}'s identity " +
+                          $"({notApplied}); {SlotOperations.RepairCall(stack.Context.Environment, Slot.Name, SlotSetupSteps.Overlay)} applies them.");
+                return null;
+            }
+
+            return await setup.AfterClientServiceStartAsync(this, stack.Context.Environment, clients.Select(c => c.Plan.Name).ToList(), cancellationToken);
         }
 
         var why = !config.SlotOptions.AutoSetup ? "slotOptions.autoSetup is off"

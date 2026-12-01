@@ -60,7 +60,7 @@ public static partial class SlotDeriver
 
         var table = materialized.EffectiveSlotDerivations;
         var config = table.PortShift == false ? CloneServices(materialized) : ShiftPorts(materialized, slot.PortOffset);
-        ApplySlotVariants(config, slot, slotDir);
+        ApplySlotVariants(config, slot, slotDir, table.PortShift == false ? 0 : slot.PortOffset);
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
         var rows = new List<SlotDerivedRow>();
         var skipped = new List<string>();
@@ -121,8 +121,17 @@ public static partial class SlotDeriver
     ///     Replaces the start of every service that has a slot variant (<see cref="ServiceConfig.Slot"/>) with it, rendered
     ///     for the slot. A variant naming a service that is not configured leaves the service as it is.
     /// </summary>
-    private static void ApplySlotVariants(DevStackConfig shifted, SlotInfo slot, string slotDir)
+    private static void ApplySlotVariants(DevStackConfig shifted, SlotInfo slot, string slotDir, int portOffset)
     {
+        // The variants' ports first: a variant (or a derivation row) may name another service's slot port.
+        foreach (var service in shifted.Services.Values)
+        {
+            if (service.Slot?.Ports is { Count: > 0 } ports)
+            {
+                service.Ports = ports.Select(p => p + portOffset).ToList();
+            }
+        }
+
         foreach (var (name, service) in shifted.Services)
         {
             if (service.Slot is not { } variant)
@@ -149,7 +158,13 @@ public static partial class SlotDeriver
             }
             catch (NotApplicableException)
             {
-                // The variant points to a service the developer removed: the service starts as in the default slot.
+                // The variant points to a service the developer removed: the service starts as in the default slot - unless it
+                // is exclusive, which runs in another slot only through its variant (a frontend's dev server would start on the
+                // shared stack's port with the shared stack's config): without the variant it stays in the shared stack.
+                if (service.Exclusive == true || ConfigStore.BuiltIn.Services.TryGetValue(name, out var builtIn) && builtIn.Exclusive == true)
+                {
+                    service.Slot = null;
+                }
             }
         }
     }

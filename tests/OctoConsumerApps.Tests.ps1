@@ -250,6 +250,41 @@ Describe 'A consumer app and the frontend libraries it builds against' {
         @((& $run).data.repositories.status) | Should -Be @('skipped', 'skipped')
         @($script:built) | Should -Be @('octo-frontend-libraries', 'my-app', 'octo-frontend-libraries', 'my-app')
     }
+    It 'builds Studio again in the run that rebuilds the changed libraries it builds as a sibling (an octo-* repository, not an app)' {
+        $lane = New-TestLane
+        $environment = New-TestEnvironment $lane.Root 'ab7-studio' @('octo-frontend-libraries', 'octo-frontend-refinery-studio')
+        # The libraries: an npm workspace (no build.ps1, no solution). Studio: a build.ps1 that builds ../octo-frontend-libraries.
+        $workspace = Join-Path $environment 'octo-frontend-libraries/src/frontend-libraries'
+        New-Item -ItemType Directory -Force -Path $workspace | Out-Null
+        Set-Content -Path (Join-Path $workspace 'angular.json') -Value '{}'
+        Set-Content -Path (Join-Path $workspace 'package.json') -Value '{ "scripts": { "build": "ng build" } }'
+        Set-Content -Path (Join-Path $workspace 'index.ts') -Value 'export const a = 1;'
+        Set-Content -Path (Join-Path $environment 'octo-frontend-refinery-studio/build.ps1') -Value 'Push-Location (Join-Path $PSScriptRoot "../octo-frontend-libraries/src/frontend-libraries")'
+        Initialize-TestGitRepo (Join-Path $environment 'octo-frontend-libraries')
+        Initialize-TestGitRepo (Join-Path $environment 'octo-frontend-refinery-studio')
+        $script:built = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName Invoke-BuildRange Get-OctoRunningRepoProcesses { @() }
+        Mock -ModuleName Invoke-BuildRange Invoke-OctoBuildRangeRepo {
+            $script:built.Add($entry.Name)
+            if ($entry.Mode -eq 'npm') { New-Item -ItemType Directory -Force -Path (Join-Path $entry.NpmWorkspace 'dist') | Out-Null }
+            [pscustomobject]@{ Success = $true; LogFile = $null }
+        }
+        $run = { Get-Doc (Invoke-BuildRange -branch 'wt-ab7-studio' -from octo-frontend-libraries -to octo-frontend-refinery-studio -excludeFrontend $false -skipUnchanged -Json) }
+
+        @((& $run).data.repositories.status) | Should -Be @('built', 'built')
+        @((& $run).data.repositories.status) | Should -Be @('skipped', 'skipped')
+
+        # A library changes: the same run rebuilds the libraries and then Studio, whose own sources and packages did not change.
+        Set-Content -Path (Join-Path $workspace 'index.ts') -Value 'export const a = 2;'
+        $after = & $run
+        ($after.data.repositories | Where-Object repo -eq 'octo-frontend-libraries').status | Should -Be 'built'
+        $studio = $after.data.repositories | Where-Object repo -eq 'octo-frontend-refinery-studio'
+        $studio.status | Should -Be 'built'
+        $studio.reason | Should -Be 'librariesBuilt'
+        @((& $run).data.repositories.status) | Should -Be @('skipped', 'skipped')
+        @($script:built) | Should -Be @('octo-frontend-libraries', 'octo-frontend-refinery-studio', 'octo-frontend-libraries', 'octo-frontend-refinery-studio')
+    }
+
     It 'a parallel run (-maxParallel) treats apps like the sequential run: alone, in this process, after the libraries, librariesBuilt included' {
         $lane = New-TestLane
         $environment = New-TestEnvironment $lane.Root 'ab7-apps' @('octo-frontend-libraries', 'my-app', 'other-app')

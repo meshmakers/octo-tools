@@ -3369,6 +3369,14 @@ function Invoke-BuildEnvironment {
         }
     }
     catch { Write-Warning "Package graph of $basePath is not available ($($_.Exception.Message)) - every package of the environment feed counts as consumed by every repository." }
+    # A build.ps1 that builds a sibling folder of the lane (octo-frontend-refinery-studio builds ../octo-frontend-libraries)
+    # depends on it although no package says so: it never builds next to it (-maxParallel) and comes after it.
+    foreach ($name in $orderNames) {
+        $siblings = @(Get-OctoSiblingBuildDependencies -repositoryPath (@($order | Where-Object Name -eq $name)[0].Path) -candidates $orderNames)
+        if ($siblings.Count -eq 0) { continue }
+        $upstream[$name] = @(@($upstream[$name]) + $siblings | Sort-Object -Unique)
+        if ($repoInputs.ContainsKey($name)) { $repoInputs[$name]['dependsOn'] = $upstream[$name] }
+    }
 
     # Stale packages through left-out repositories. Evaluated after the sync: its packages are in the feed by now.
     $staleWarnings = @()

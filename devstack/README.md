@@ -108,6 +108,20 @@ lane_remove(owner, session, lane="ab8625-enum-null")                  # after th
   lane stack runs without it. `leftOut` names each one with the reason and how to include it: name the services and
   give the adapter another tenant, `overrides={"meshAdapter": {"variables": {"tenantId": "<tenant>"}}}`. A start that
   names its services is refused instead.
+- **A UI check on a lane stack** (Refinery Studio, MeshBoards): `service_start(owner, lane, services=["refineryStudio"])`.
+  A plain `stack_start(lane)` leaves Studio out (`leftOut` names this call); named, the lane stack serves Studio's build
+  output (`lane_build`; the lane's worktree, or the base lane's when the lane does not hold Studio) with the daemon's
+  app host on `https://localhost:<4250 + offset>/` - not 4200 + offset, which is the asset repository's http port of the
+  slot eight indices lower. Its `assets/config.json` is generated into the daemon's state folder with the lane's
+  platform services URL and redirect URIs (never the shared stack's), the lane's identity seeds the
+  `octo-data-refinery-studio` client for that URL (`OCTO_IDENTITY__REFINERYSTUDIOURL`), and the start applies the lane's
+  identity overlay for it through `local-<lane>_octosystem` (with `autoSetup` off the start names
+  `stack_setup(steps=["overlay"])`); nothing reaches the shared stack's identity. Log in as the lane's admin in a separate browser profile (cookies are not port-scoped). For a lane that changes octo-frontend-libraries
+  add Studio as a consumer (`lane_add_repo(owner, lane, repo="octo-frontend-refinery-studio", role="consumer")`): `lane_build` builds the libraries (npm) and then Studio's `build.ps1` against
+  exactly that `dist`; a lane holding only Studio gets the libraries as a consumer at the base lane's commit
+  (`requiresRepos`). When the lane holds the libraries but not Studio, the start warns that Studio shows the base lane's
+  build. A later `lane_build` that rebuilds changed libraries rebuilds Studio too (reason `librariesBuilt`). The Studio
+  dev server (`ng serve`, live reload) stays in the shared stack.
 - A start that names its services (`stack_start(lane, services=[...])`, `service_start`) brings their `startAfter`
   dependencies that do not run yet: `services=["platformServices"]` is enough, `added` names `identityServices` and why.
 - The lane holds its stack's lease (`lane:<lane>`): every session of the lane may start, stop and restart it, and
@@ -600,11 +614,13 @@ and log paths. `include=["raw"]` adds the cmdlets' `-Json` documents and the out
 - **Build mode of `kind=repo`** (and of the repos `kind=profile` builds) follows the files in the repository root, as
   `Invoke-BuildAll` decides it (octo-tools `Get-RepoBuilder` / `Get-OctoRepoBuildMode`): a `build.ps1` runs that script
   (mode `script`, e.g. `octo-frontend-refinery-studio`, whose script also builds `../octo-frontend-libraries`); without a
-  `.sln`/`.slnx` (or a project file, which `Invoke-Build` takes too) there is nothing to build (mode `none`, e.g.
-  `octo-frontend-libraries` - the job succeeds with "nothing to build", `Invoke-BuildAll` skips it as well); a solution of
+  `.sln`/`.slnx` (or a project file, which `Invoke-Build` takes too) an npm workspace - the one `src/<name>` with an
+  `angular.json` and a `build` script, e.g. `octo-frontend-libraries` - builds with octo-tools' `Invoke-OctoNpmWorkspaceBuild`
+  (mode `npm`: `npm ci` when `node_modules` is missing or older than `package-lock.json`, then `npm run build`, Release
+  `build:prod`); otherwise there is nothing to build (mode `none` - the job succeeds with "nothing to build"); a solution of
   a repo named `*frontend*` is published with `Invoke-Publish` (mode `frontend`); everything else is `dotnet`
   (`Invoke-Build`). `build_plan` shows the mode per repo. A `script` or `none` step prints its own `-Json` result (command
-  `octo-devstack-repo-build`); the exit code of `build.ps1` decides. Such steps write no build events and say nothing
+  `octo-devstack-repo-build`); the exit code of `build.ps1` (or npm) decides. Such steps write no build events and say nothing
   about test projects; `packages=private` and `refreshCatalogs` do not apply to them (a plan warning says so).
   `octo-plug-zenon` repos stay `dotnet` (AB#9417). When such a step fails, `job_status` reports the error lines of its
   own output (the first one also in the summary, e.g. `ERROR: TELERIK_LICENSE environment variable is not set!`); a
@@ -736,7 +752,8 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   with `--logger console;verbosity=normal`: a line per test in the project's log, which the idle watchdog counts as
   progress (suites that write their TRX only at the end are not taken for a hang).
 - **Frontend preconditions**: `lane_test` of an octo-frontend-* repository is refused before it builds when the lane does
-  not hold octo-frontend-libraries or `TELERIK_LICENSE` (devstack.yaml `buildVariables`) is not set for the daemon's
+  not hold octo-frontend-libraries, when the lane's libraries have no `dist` yet (the specs import `@meshmakers/*` from
+  it; `lane_build` builds it) or `TELERIK_LICENSE` (devstack.yaml `buildVariables`) is not set for the daemon's
   builds - checked by name, never by value.
 - **Queue class**: the lane (`lane_test`), or the base lane folder for `base_test`. A test run waits for a build or test run
   of the same environment or lane and for an exclusive lane build; it does not count against the limit of two parallel
@@ -1133,9 +1150,12 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   `skipped` with its `reason` (it has no seconds and adds nothing to the phase totals; it counts as passed in
   `repoIndex`), a built one carries why it was built; the summary reads "1 repo(s) built, 2 skipped (1 unchanged, 1
   excluded)". A repo the cmdlet reports as done although nothing could be built in it (no solution, project file or
-  build.ps1 in its root - octo-tools' "No solution file found", e.g. octo-frontend-libraries in `Invoke-BuildAll`) is never
+  build.ps1 in its root - octo-tools' "No solution file found", and octo-frontend-libraries in `Invoke-BuildAll`, which
+  leaves its npm workspace to the app's build.ps1) is never
   `done`: it is `skipped` with reason `nothingToBuild`, and its detail names the repo whose build.ps1 builds it ("built by
-  octo-frontend-refinery-studio") where one of the job does (AB#9384); the cmdlet's stale warnings (a skipped repo whose packages are now older than what it consumes) are notes
+  octo-frontend-refinery-studio") where one of the job does. A lane build builds that workspace itself (mode
+  `npm`) and lists it as built, before an app whose build.ps1 builds it as a sibling (`../octo-frontend-libraries`: that
+  app waits for it and never builds next to it); the cmdlet's stale warnings (a skipped repo whose packages are now older than what it consumes) are notes
   starting with `stale:`; `lane_build` warnings name stale base-lane packages as `lane_create` does (`feedSnapshot`; package
   ids follow MSBuild: `PackageId`, else `AssemblyName`, else the project name). The status page shows skipped repos as "skipped: unchanged since its last build". A repo that
   is definitely not built (`notSelected`, `excluded`) is no conflict with services running out of it. With an octo-tools
@@ -1370,7 +1390,14 @@ the daemon's configuration only - nothing is added to the app repositories:
   A failed overlay names the failed clients and their octo-cli exit code (`Invoke-IdentityOverlay` without `-Json` prints octo-cli's message).
 - **Environment builds**: an app's `build.ps1` builds `../octo-frontend-libraries` and installs its `dist`, so
   `requiresRepos: [octo-frontend-libraries]` makes `build_plan` / `lane_build` refuse an environment that
-  holds the app without it (add it as a consumer with `lane_add_repo`, or `skip` the app).
+  holds the app without it (add it as a consumer with `lane_add_repo`, or `skip` the app). `refineryStudio` has the same
+  rule.
+- **Built-in variants**: a service of devstack.yaml without `slot:` takes the built-in service's variant of the same name
+  and repository, with its `files`, `identityClients` and `requiresRepos` where the file has none - an existing
+  devstack.yaml gets the lane Studio without an edit (as it gets the built-in `startAfter`). An exclusive service with a
+  variant (`refineryStudio`) is left out of a start of every service in a lane and runs there when named; one without
+  (`frontendLibraries`, the dev servers of the demo apps) is refused there. A variant's `ports:` replace the service's
+  ports in the slot (shifted), so the port checks, the health probe and `{port.<service>.<n>}` see them.
 - **Adapters of an app**: an app that needs its own adapter gets it as a service (or a profile instance of one) that its
   profile switches on - `edaAdapter` (octo-adapter-eda, 5022/5023, variables `tenantId` and `adapterId`, disabled by
   default) with the profile `voest-app-eda`; for another tenant pass

@@ -246,13 +246,51 @@ services:
     startAfter: [identityServices]
 
   refineryStudio:
-    description: Data Refinery Studio dev server (ng serve, http://localhost:4200); runs in the shared stack only
+    description: >-
+      Data Refinery Studio dev server (ng serve, https://localhost:4200). In a lane stack only when named
+      (service_start(owner, lane, services=[refineryStudio])): its build output on https://localhost:<4250 + offset>/
     repo: octo-frontend-refinery-studio
     exclusive: true
     workingDirectory: .
     command: pwsh
     args: [-NoLogo, -NoProfile, -File, octo-start.ps1, -configuration, "${configuration}"]
     logName: octo-frontend-refinery-studio
+    # Its build.ps1 builds ../octo-frontend-libraries and installs that dist (file: references): a lane holding Studio holds
+    # the libraries too (a consumer worktree at the base lane's commit when the lane does not change them).
+    requiresRepos: [octo-frontend-libraries]
+    # In a lane stack: the build output of the lane's worktree (or of the base lane when the lane does not hold Studio),
+    # served by the daemon on the lane's own port. 4250, not 4200: 4200 + offset meets 5000 + offset (the asset
+    # repository) of the slot eight indices lower; x50 meets no service port of any slot.
+    slot:
+      ports: [4250]
+      command: dotnet
+      args:
+        - "${daemon}"
+        - --serve-app
+        - --root
+        - "${repoPath}/src/octo-mesh-refinery-studio/dist"
+        - --overlay
+        - "{filesDir}"
+        - --url
+        - "https://localhost:{port.refineryStudio.0}"
+      healthUrl: "https://localhost:{port.refineryStudio.0}/"
+    files:
+      # Studio reads its backend from platformUri (platform services' _configuration) and its OIDC client from clientId:
+      # in a lane stack both name that stack's services, never the shared stack's.
+      - path: assets/config.json
+        from: src/octo-mesh-refinery-studio/src/assets/config.json
+        set:
+          platformUri: "https://localhost:{port.platformServices.https}"
+          adminUri: "https://localhost:{port.platformServices.https}"
+          redirectUri: "https://localhost:{port.refineryStudio.0}/"
+          postLogoutRedirectUri: "https://localhost:{port.refineryStudio.0}/"
+    identityClients:
+      # Seeded by the stack's identity with OCTO_IDENTITY__REFINERYSTUDIOURL (slotDerivations refineryStudioUrl); the overlay
+      # adds the same URIs to a system database created before that URL pointed here.
+      - clientId: octo-data-refinery-studio
+        redirectUris: ["https://localhost:{port.refineryStudio.0}/"]
+        postLogoutRedirectUris: ["https://localhost:{port.refineryStudio.0}/"]
+        allowedCorsOrigins: ["https://localhost:{port.refineryStudio.0}"]
 
   frontendLibraries:
     description: Frontend libraries dev servers (ng serve on 4201/4202); runs in the shared stack only
@@ -496,8 +534,9 @@ profiles:
 # ports above with the data names above. Every other slot (stack_start(slot="second")) shifts every port by its
 # portOffset (default 100 * index) and isolates its data with its prefix (default s<index>): system database
 # OctoSystem_<prefix>, RabbitMQ instance prefix, CrateDB schema prefix, artifact prefix, the bot's and AI service's
-# folders. Frontends (exclusive: true) and the HTTP activator stay in the default slot. A slot not listed here gets
-# the next free index on first use.
+# folders. Frontends (exclusive: true) and the HTTP activator stay in the default slot - except a frontend with a slot
+# variant (refineryStudio), which a start that names it serves from its build output on the slot's own port. A slot not
+# listed here gets the next free index on first use.
 slots:
   second:
     index: 1
@@ -576,9 +615,14 @@ slotDerivations:
     - id: identityServiceUrl
       keys: [OCTO_COMMUNICATIONCONTROLLER__SERVICEURLS__AUTHORITY, OCTO_OCTOSERVICEURLS__IDENTITYSERVICEURL]
       value: "https://localhost:{port.identityServices.https}"
-    - id: refineryStudioUrl
+    # Without a Studio slot variant (a refineryStudio of another repository) the next row does not apply; this one keeps
+    # the slot's Studio URL on the slot's own port instead of the services' default (the shared stack's 4200).
+    - id: refineryStudioUrlFallback
       keys: [OCTO_IDENTITY__REFINERYSTUDIOURL, OCTO_BOT__PUBLICREFINERYSTUDIOURL, OCTO_COMMUNICATIONCONTROLLER__SERVICEURLS__STUDIO]
-      value: "https://localhost:{shift:4200}"
+      value: "https://localhost:{shift:4250}"
+    - id: refineryStudioUrl       # where refineryStudio serves in the slot (its slot variant's port)
+      keys: [OCTO_IDENTITY__REFINERYSTUDIOURL, OCTO_BOT__PUBLICREFINERYSTUDIOURL, OCTO_COMMUNICATIONCONTROLLER__SERVICEURLS__STUDIO]
+      value: "https://localhost:{port.refineryStudio.0}"
     - id: assetRepositoryUrl
       keys: [OCTO_ASSETREPOSITORY__PUBLICURL, OCTO_COMMUNICATIONCONTROLLER__SERVICEURLS__ASSETREPOSITORY, OCTO_PLATFORMSERVICES__ASSETSERVICEURL,
              OCTO_OCTOSERVICEURLS__ASSETSERVICEURL, OCTO_AI__ASSETSERVICESURL]

@@ -217,6 +217,94 @@ public sealed class ConfigStore
     /// <summary>The embedded default, parsed once without validation (built-in slot table, built-in service flags).</summary>
     public static DevStackConfig BuiltIn => BuiltInConfig.Value;
 
+    /// <summary>
+    ///     A service the file gives no slot variant takes the one of the built-in service of the same name and repository, with
+    ///     its generated files, identity clients and required repositories where the file has none: a devstack.yaml written
+    ///     before a frontend could run in a lane stack (refineryStudio) gets it without an edit, as it gets the built-in startAfter.
+    /// </summary>
+    internal static void ApplyBuiltInSlotVariant(string name, ServiceConfig service)
+    {
+        if (service.Slot != null || !BuiltIn.Services.TryGetValue(name, out var builtIn) || builtIn.Slot == null ||
+            !string.Equals(builtIn.Repo, service.Repo, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        service.Slot = builtIn.Slot.Clone();
+        service.FromBuiltIn.Add(nameof(ServiceConfig.Slot));
+        if (service.Files.Count == 0 && builtIn.Files.Count > 0)
+        {
+            service.Files = builtIn.Files.Select(f => f.Clone()).ToList();
+            service.FromBuiltIn.Add(nameof(ServiceConfig.Files));
+        }
+
+        if (service.IdentityClients.Count == 0 && builtIn.IdentityClients.Count > 0)
+        {
+            service.IdentityClients = builtIn.IdentityClients.Select(c => c.Clone()).ToList();
+            service.FromBuiltIn.Add(nameof(ServiceConfig.IdentityClients));
+        }
+
+        if (service.RequiresRepos.Count == 0 && builtIn.RequiresRepos.Count > 0)
+        {
+            service.RequiresRepos = [..builtIn.RequiresRepos];
+            service.FromBuiltIn.Add(nameof(ServiceConfig.RequiresRepos));
+        }
+    }
+
+    /// <summary>
+    ///     Leaves the fields a service took from the built-in service (<see cref="ApplyBuiltInSlotVariant"/>) out of the
+    ///     written file while they still equal the built-in values; runs <paramref name="write"/> and restores them.
+    /// </summary>
+    private static string WithoutBuiltInFields(DevStackConfig config, Func<string> write)
+    {
+        var restore = new List<Action>();
+        foreach (var (name, service) in config.Services)
+        {
+            if (service.FromBuiltIn.Count == 0 || !BuiltIn.Services.TryGetValue(name, out var builtIn))
+            {
+                continue;
+            }
+
+            bool Same(object? own, object? theirs) => SerializeObject(own ?? "") == SerializeObject(theirs ?? "");
+            if (service.FromBuiltIn.Contains(nameof(ServiceConfig.Slot)) && Same(service.Slot, builtIn.Slot))
+            {
+                var value = service.Slot;
+                service.Slot = null;
+                restore.Add(() => service.Slot = value);
+            }
+
+            if (service.FromBuiltIn.Contains(nameof(ServiceConfig.Files)) && Same(service.Files, builtIn.Files))
+            {
+                var value = service.Files;
+                service.Files = [];
+                restore.Add(() => service.Files = value);
+            }
+
+            if (service.FromBuiltIn.Contains(nameof(ServiceConfig.IdentityClients)) && Same(service.IdentityClients, builtIn.IdentityClients))
+            {
+                var value = service.IdentityClients;
+                service.IdentityClients = [];
+                restore.Add(() => service.IdentityClients = value);
+            }
+
+            if (service.FromBuiltIn.Contains(nameof(ServiceConfig.RequiresRepos)) && Same(service.RequiresRepos, builtIn.RequiresRepos))
+            {
+                var value = service.RequiresRepos;
+                service.RequiresRepos = [];
+                restore.Add(() => service.RequiresRepos = value);
+            }
+        }
+
+        try
+        {
+            return write();
+        }
+        finally
+        {
+            restore.ForEach(r => r());
+        }
+    }
+
     /// <summary>The startAfter of the built-in service of that name (empty for a service the default does not have).</summary>
     internal static IReadOnlyList<string> BuiltInStartAfter(string service) =>
         BuiltIn.Services.TryGetValue(service, out var builtIn) ? builtIn.StartAfter : [];
@@ -283,7 +371,7 @@ public sealed class ConfigStore
     public static string Serialize(DevStackConfig config)
     {
         return "# octo-devstack configuration (written by the daemon; see the repo's default for comments)\n" +
-               Serializer.Serialize(config);
+               WithoutBuiltInFields(config, () => Serializer.Serialize(config));
     }
 
     private static void Validate(DevStackConfig config, string source)
@@ -313,6 +401,8 @@ public sealed class ConfigStore
             {
                 service.StartAfter = [.. service.StartAfter, .. missing];
             }
+
+            ApplyBuiltInSlotVariant(name, service);
 
             foreach (var dependency in service.StartAfter)
             {

@@ -223,6 +223,28 @@ function Get-OctoBuildOrder {
     return $result.ToArray()
 }
 
+function Get-OctoSiblingBuildDependencies {
+    <#
+    .SYNOPSIS
+        The repositories among -candidates whose folder the repository's build.ps1 builds as a sibling ("../<name>",
+        e.g. octo-frontend-refinery-studio builds ../octo-frontend-libraries). Such a dependency has no package, so the
+        package graph does not see it. Empty without a build.ps1.
+    .EXAMPLE
+        Get-OctoSiblingBuildDependencies -repositoryPath ./octo-frontend-refinery-studio -candidates @('octo-frontend-libraries')
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [AllowEmptyString()] [string]$repositoryPath,
+        [string[]]$candidates = @()
+    )
+    if ([string]::IsNullOrWhiteSpace($repositoryPath)) { return @() }
+    $script = Join-Path -Path $repositoryPath -ChildPath 'build.ps1'
+    if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return @() }
+    $text = Get-Content -LiteralPath $script -Raw
+    $own = Split-Path -Leaf $repositoryPath
+    # The sibling folder itself, not a longer name that contains it (the same rule as octo-devstack's BuildsSibling).
+    return @($candidates | Where-Object { $_ -and $_ -ine $own -and $text -match ('\.\.[\\/]' + [regex]::Escape($_) + '(?![A-Za-z0-9_.-])') })
+}
+
 function Hide-OctoUrlCredentials {
     <#
     .SYNOPSIS
@@ -341,4 +363,5 @@ function Get-OctoCkPublishDisabledWarning {
 }
 
 Export-ModuleMember -Function @('Hide-OctoUrlCredentials', 'Get-OctoBuildOrder', 'Get-OctoPinnedBuildOrder', 'Get-OctoAdditionalOrderedBuildOrder', 'Resolve-OctoBranchRootPath', 'ConvertTo-OctoMsBuildPropertyArgs',
-    'Merge-OctoRepoMsBuildProperties', 'Test-OctoCkPublishDisabled', 'Assert-OctoMsBuildPropertiesPerRepo', 'Get-OctoCkPublishDisabledWarning')
+    'Merge-OctoRepoMsBuildProperties', 'Test-OctoCkPublishDisabled', 'Assert-OctoMsBuildPropertiesPerRepo', 'Get-OctoCkPublishDisabledWarning',
+    'Get-OctoSiblingBuildDependencies')
