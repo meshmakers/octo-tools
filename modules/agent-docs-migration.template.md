@@ -33,16 +33,20 @@ uses `###` and below. The routing markers go under `## {{ROUTING}}`:
 {{END_MARKER}}
 ```
 
-Every `docs/*.md` starts with a frontmatter block of single-line `key: value` entries. `applies_to`
-is a comma-separated list of path globs; a change under one of those paths is what makes an agent
-open the file.
+Every `docs/*.md` starts with a frontmatter block of single-line `key: value` entries that any
+YAML parser reads the way the checker does. `applies_to` holds the path globs, each in double
+quotes: one glob as a string, several as a list. A change under one of those paths is what makes
+an agent open the file. Quote the description too when it contains `: `.
 
 ```yaml
 ---
 description: One line that lets an agent decide whether to open this file.
-applies_to: src/Area/**, tests/Area/**
+applies_to: ["src/Area/**", "tests/Area/**"]
 ---
 ```
+
+An unquoted glob that starts with `*` or `{` is an alias or a mapping to YAML; `-Fix` writes the
+quotes for you.
 
 Reference material that no path change should trigger uses `background: true` instead of
 `applies_to`. A doc has one or the other, never both and never neither.
@@ -87,8 +91,8 @@ Rules for the agent during the migration:
 - Move, do not rewrite. A sentence that was correct in `CLAUDE.md` is correct in its new home.
 - The checker never writes prose. A missing section or description is yours to write, and you
   write it from what the repository does, not from what a template suggests.
-- `-Fix` is yours to run. It regenerates the two derived regions and the opening sentence, nothing
-  else, and it refuses to overwrite content it does not own.
+- `-Fix` is yours to run. It regenerates the two derived regions and the opening sentence and
+  quotes the frontmatter values, nothing else, and it refuses to overwrite content it does not own.
 - When a budget is exceeded, split by topic before you trim, and trim before you ask for a higher
   limit. A higher limit in `.agent-docs.json` needs a reason in the pull request.
 

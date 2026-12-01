@@ -191,7 +191,7 @@ function Get-InitNextStep {
     if (-not $Facts.HasChecker) { & $add 'Import Test-OctoAgentDocs.psm1 and check the repository' $CheckCommand }
     if ($Facts.State -eq 'created') {
         & $add 'Write the AGENTS.md sections; the checker reports a missing one but never writes it'
-        & $add "Add docs/<topic>.md with 'description' and 'applies_to' frontmatter, then regenerate the table" "$CheckCommand -Fix"
+        & $add "Add docs/<topic>.md with 'description' and quoted 'applies_to' frontmatter, then regenerate the table" "$CheckCommand -Fix"
     }
     return , $steps
 }

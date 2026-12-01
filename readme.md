@@ -856,15 +856,47 @@ reported as `file:line` with the target repository:
 Mentions inside fenced code and of the repository's own name are skipped.
 
 `-Fix` regenerates the routing table between the `<!-- >>> generated: routing -->` markers
-from each doc's `applies_to` frontmatter, writes the `CLAUDE.md` shim, and writes the opening
-sentence below the title of `AGENTS.md` (inserted, or replacing a different first paragraph).
-It never writes headings or other prose, and leaves a `CLAUDE.md` with real content alone
-unless you pass `-Force`.
+from each doc's `applies_to` frontmatter, writes the `CLAUDE.md` shim, writes the opening
+sentence below the title of `AGENTS.md` (inserted, or replacing a different first paragraph),
+and writes the frontmatter values of `docs/*.md` in the canonical form (below). It never
+writes headings or other prose, and leaves a `CLAUDE.md` with real content alone unless you
+pass `-Force`. Never edit the routing table or the shim by hand: the next `-Fix` overwrites
+them. Change the frontmatter instead.
 
 Rules are `[severity, options]` with `off | warn | error` and cascade: the org defaults in
 `modules/agent-docs.rules.json`, a repository's `.agent-docs.json`, `-ConfigPath`, `-Mode`.
 A repository may raise a rule listed in `nonRelaxable` but not lower it, because its file
 lives in the branch under review. `Get-Help Test-OctoAgentDocs -Full` has the rest.
+
+## Frontmatter
+
+Every `docs/*.md` starts with a frontmatter block of one-line `key: value` entries. Editors,
+doc generators and other agents read it with a standard YAML parser, so the canonical form is
+one that such a parser reads exactly as the checker does:
+
+```yaml
+---
+description: How the build commands pick a builder and in which order they run.
+applies_to: ["modules/Invoke-Build*.psm1", "tests/BuildRange.Tests.ps1"]
+---
+```
+
+- `applies_to` holds the globs in double quotes: one glob as a string (`applies_to: "src/**"`),
+  several as a list. Unquoted, a glob that starts with `*` or `{` (`**/Identity/**`,
+  `{Runner,Program}.cs`) is an alias or a mapping to YAML, and `src/**, tests/**` is one
+  string to YAML but two globs to the checker.
+- `description` is one line, under the limit of `frontmatter-present`. Quote it when it
+  contains `: ` or ` #`, or starts with a YAML indicator such as `*`, `&`, `[` or `{`.
+- A doc has `applies_to` or `background: true` (reference material no path change should
+  trigger), never both and never neither.
+
+Rule `frontmatter-yaml` (warning for now) reports a value a YAML parser rejects or reads
+differently, a line that is not a one-line `key: value` entry, and a repeated key, each with
+`file:line`. `-Fix` rewrites the values: `applies_to` always into the canonical form,
+`description` and other keys only when their plain form is misread. A value spread over
+several lines and a repeated key stay yours to fix. The checker still reads the earlier,
+unquoted comma-separated form with the same routing, so older repositories keep working until
+they are converted.
 
 ## In a pipeline
 

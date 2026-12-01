@@ -1,6 +1,6 @@
 ---
 description: octo-cli contexts, tenant sweep, identity overlays and Rancher or break-glass kubeconfig cmdlets
-applies_to: modules/*OctoCliContext.psm1, modules/*TenantSweep.psm1, modules/*IdentityOverlay.psm1, modules/*KubeConfig.psm1, overlays/**
+applies_to: ["modules/*OctoCliContext.psm1", "modules/*TenantSweep.psm1", "modules/*IdentityOverlay.psm1", "modules/*KubeConfig.psm1", "overlays/**"]
 ---
 
 ### Authentication

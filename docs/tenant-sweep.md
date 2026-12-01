@@ -1,6 +1,6 @@
 ---
 description: "Invoke-OctoTenantSweep: running one octo-cli command over many tenants without handling tokens"
-applies_to: modules/Invoke-OctoTenantSweep.psm1, tests/OctoTenantSweep.Tests.ps1
+applies_to: ["modules/Invoke-OctoTenantSweep.psm1", "tests/OctoTenantSweep.Tests.ps1"]
 ---
 # Working on many tenants: `Invoke-OctoTenantSweep`
 

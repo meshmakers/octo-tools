@@ -1,6 +1,6 @@
 ---
 description: "The octo-devstack daemon cmdlets: start, stop, service install, workspace layout"
-applies_to: modules/OctoDevStack.psm1, tests/OctoDevStack.Tests.ps1
+applies_to: ["modules/OctoDevStack.psm1", "tests/OctoDevStack.Tests.ps1"]
 ---
 
 ### octo-devstack (local stack daemon)
