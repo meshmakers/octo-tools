@@ -79,6 +79,17 @@ public sealed class ToolSurfaceTests
     }
 
     [Fact]
+    public void The_coordinator_list_of_the_instructions_names_exactly_the_read_only_tools_of_the_agent_view()
+    {
+        var sentence = Regex.Match(ServerInstructions.Text, @"Coordinators only read \([^)]*\): (?<list>[^.]*)\.");
+        sentence.Success.Should().BeTrue("the instructions name the tools a coordinator may call");
+        var listed = Regex.Matches(sentence.Groups["list"].Value, @"\b[a-z]+(?:_[a-z]+)+\b").Select(m => m.Value);
+        var readOnly = Tools.Where(t => t.ReadOnly && !t.Name.StartsWith("admin_", StringComparison.Ordinal) && !AgentView.DeveloperTools.Contains(t.Name))
+            .Select(t => t.Name);
+        listed.Should().BeEquivalentTo(readOnly, "a read-only tool the daemon marks as such is one a coordinator may call, and the list names no changing tool");
+    }
+
+    [Fact]
     public void Descriptions_and_instructions_name_no_old_tool_and_say_first_what_a_tool_is_for()
     {
         var texts = new List<(string Where, string Text)> { ("server instructions", ServerInstructions.Text) };

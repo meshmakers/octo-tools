@@ -478,7 +478,7 @@ internal static class ServerInstructions
         "job_status(id, waitSeconds=50) gives its result; asking again while it runs starts nothing. " +
         "Coordinators only read (/mcp?view=agent lists no admin_* tool): stack_status, stack_attention (what needs attention), stack_list, lane_list, lane_affected, " +
         "workspace_list, job_status, job_list, job_output, job_refusals, job_stats, build_plan, profile_list, profile_get, config_get, service_logs, " +
-        "service_env, lease_status, test_lock, infra_status, daemon_status, setup_check. " +
+        "service_env, lease_status, test_lock, infra_status, daemon_status, setup_check, stack_verify. " +
         "Only with the developer's go: base_build kind=range (publish=true: it changes the base lane's 999.0.0 packages for every session; a " +
         "lane builds its library changes into its own feed instead) and kind=all (confirm=true, 30-90 min), lease_release(force=true), and " +
         "stopLaneStacks=true - a base lane build that would stop lane stacks is refused with each lane, its services, owner and session " +

@@ -84,6 +84,29 @@ public class StateStoreTests
     }
 
     [Fact]
+    public void A_temporary_file_that_cannot_be_deleted_does_not_hide_the_error_of_the_write()
+    {
+        using var checkout = new TestCheckout();
+        var file = Path.Combine(checkout.Root, "job.json");
+        SharedFile.WriteAllText(file, "good");
+        string? left = null;
+
+        // A directory in place of the temporary file: File.Delete refuses it on every platform, as Windows refuses a
+        // temporary file the failed write still holds open.
+        var failing = () => SharedFile.Write(file, temp =>
+        {
+            left = temp;
+            Directory.CreateDirectory(temp);
+            throw new InvalidOperationException("the write failed");
+        });
+
+        failing.Should().Throw<InvalidOperationException>().WithMessage("the write failed");
+        SharedFile.ReadAllText(file).Should().Be("good");
+        Directory.Exists(left).Should().BeTrue("what cannot be deleted stays for the start's clean-up");
+        Directory.Delete(left!);
+    }
+
+    [Fact]
     public void The_start_removes_only_old_temporary_files_of_a_crashed_writer()
     {
         using var checkout = new TestCheckout();

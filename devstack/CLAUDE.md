@@ -110,8 +110,11 @@ Azure Pipelines definition `devstack/azure-pipelines.yml` runs these tests on ev
   binding errors reach the client through the call-tool filter `ArgumentErrors`
 - `src/DevStack/Common` - `SharedFile` (every file the daemon replaces while others may read it: `WriteAllText` /
   `Write` write a temporary file of their own, `<file>.<guid>.tmp`, so two writers of one file - two `StateStore`s on one
-  state folder - never move each other's away, then ReplaceFile/move with a short retry, the last replace wins; the
-  daemon's start deletes such files older than 10 minutes a crash left behind (`StateStore.RemoveStaleTemps`); reads
+  state folder - never move each other's away, then ReplaceFile/move with a short retry, the last replace wins; a
+  temporary file that cannot be deleted after a failed write stays and never hides that write's error; the daemon's start
+  deletes such files older than 10 minutes a crash left behind, only in the state folder and its `builds` folder (not
+  recursive; temporary files next to other shared files, such as configuration or lane claims, stay -
+  `StateStore.RemoveStaleTemps`); reads
   share delete, so nothing blocks a writer on Windows); `StdHandles` (Windows:
   the daemon's own stdout/stderr are not inherited by its children - they held `daemon.log` open); `DaemonLock`
   (`<state>/daemon.lock`, taken before the workspace is asked; exit code 75 when another daemon holds it, a daemon with

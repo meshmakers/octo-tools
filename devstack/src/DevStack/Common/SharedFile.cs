@@ -143,8 +143,16 @@ public static class SharedFile
         }
         finally
         {
-            // Gone after a replace that worked; File.Delete of a missing file does nothing.
-            File.Delete(temp);
+            // Gone after a replace that worked; File.Delete of a missing file does nothing. A temporary file that cannot be
+            // deleted (Windows: still open after a failed write) must not replace the exception of the write or replace:
+            // it stays (in the state and builds folders the next daemon start removes it, StateStore.RemoveStaleTemps).
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
