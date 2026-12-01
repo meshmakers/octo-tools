@@ -587,11 +587,14 @@ function Test-FrontmatterYaml {
             if ($seen.ContainsKey($e.key)) { $Findings.Add('frontmatter-yaml', $at, "'$($e.key)' appears twice: a YAML parser rejects a repeated key, the checker reads the last one") }
             $seen[$e.key] = $true
             $canonical = Format-FrontmatterValue -Key $e.key -Raw $e.raw
-            if ($null -eq $canonical -and $e.tight) { $canonical = $e.raw }
+            $valueProblem = Get-FrontmatterYamlProblem -Key $e.key -Raw $e.raw
+            # A value over several lines (a block scalar header, continuation lines) is the author's to join.
+            if ($e.raw -match '^[|>]' -or $block.stray -contains ($e.line + 1)) { $canonical = $null }
+            elseif ($null -eq $canonical -and $e.tight -and -not $valueProblem) { $canonical = $e.raw }
             if ($Fix -and $writable -and $null -ne $canonical) { $lines[$e.line] = "$($e.key): $canonical"; $rewritten++; continue }
-            $problem = if ($e.tight) { "no blank after ':', so a YAML parser reads the whole line as one string" } else { Get-FrontmatterYamlProblem -Key $e.key -Raw $e.raw }
+            $problems = @(if ($e.tight) { "no blank after ':', so a YAML parser reads the whole line as one string" }; if ($valueProblem) { $valueProblem })
             $hint = if ($null -eq $canonical) { '' } elseif ($writable) { ' (run with -Fix)' } else { ' (a link: -Fix leaves it alone)' }
-            if ($problem) { $Findings.Add('frontmatter-yaml', $at, "$($e.key): $problem$hint") }
+            if ($problems) { $Findings.Add('frontmatter-yaml', $at, "$($e.key): $($problems -join '; ')$hint") }
         }
         foreach ($i in $block.stray) { $Findings.Add('frontmatter-yaml', "${rel}:$($i + 1)", "Not a one-line 'key: value' entry: the checker skips the line, a YAML parser reads it") }
         if ($rewritten -and -not (Update-Frontmatter -Repo $Repo -Path $d.FullName -Content ($lines -join "`n"))) {
@@ -608,6 +611,7 @@ function Get-FrontmatterYamlProblem {
         foreach ($item in (Split-FlowSequence -Inner $Matches[1])) {
             $problem = if ($item -match '^["'']') { Get-YamlQuotedProblem -Text $item }
             elseif ($item -match '[\[\]{},]') { 'contains { } [ ] or , which YAML reads as structure inside a list' }
+            elseif (Test-YamlNonString -Text $item) { 'is a null, boolean or number to a YAML parser, not text' }
             else { Get-YamlPlainProblem -Text $item }
             if ($problem) { return "list item $item $problem" }
         }

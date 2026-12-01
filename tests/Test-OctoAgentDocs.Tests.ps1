@@ -329,7 +329,9 @@ Describe 'frontmatter as YAML' {
         $r = Get-YamlFixture "description: D.`napplies_to: ""src/**"""
         $target = Join-Path (New-TempDir) 'linked.md'
         Write-File $target "---`ndescription: L.`napplies_to: **/app.cs`n---`n# L`n"
-        New-Item -ItemType SymbolicLink -Path (Join-Path $r 'docs/two.md') -Target $target | Out-Null
+        # Windows without the symlink privilege: a hard link is a link to the checker as well.
+        $link = New-Item -ItemType SymbolicLink -Path (Join-Path $r 'docs/two.md') -Target $target -ErrorAction SilentlyContinue
+        if (-not $link) { New-Item -ItemType HardLink -Path (Join-Path $r 'docs/two.md') -Target $target | Out-Null }
         $res = Get-Result $r @{ Fix = $true }
         (Get-RuleFinding $res 'frontmatter-yaml')[0].message | Should -Match '\(a link: -Fix leaves it alone\)$'
         [System.IO.File]::ReadAllText($target) | Should -Match 'applies_to: \*\*/app\.cs'
@@ -371,6 +373,32 @@ Describe 'frontmatter as YAML' {
         @($res.data.filesWritten) | Should -Not -Contain 'one.md'
         [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`n$text`n---`n# One`n"
         (Get-RuleFinding $res 'frontmatter-yaml').Count | Should -Be 2
+    }
+    It '-Fix leaves a block scalar and a value with continuation lines alone: <case>' -ForEach @(
+        @{ case = 'a folded block scalar'; text = "description: >-`n  Long text.`napplies_to: ""src/**""" }
+        @{ case = 'a literal block scalar without continuation'; text = "description: |`napplies_to: ""src/**""" }
+        @{ case = 'an anchor with a continuation line'; text = "description: &d Text`n  more.`napplies_to: ""src/**""" }
+    ) {
+        $r = Get-YamlFixture $text
+        $res = Get-Result $r @{ Fix = $true }
+        @($res.data.filesWritten) | Should -Not -Contain 'one.md'
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`n$text`n---`n# One`n"
+        (Get-RuleFinding $res 'frontmatter-yaml' | Where-Object { $_.file -eq 'docs/one.md:2' }).message | Should -Not -Match 'run with -Fix'
+    }
+    It 'reports both problems of a key without a blank and an unclosed quote, and -Fix leaves the line alone' {
+        $text = "description:""abc`napplies_to: ""src/**"""
+        $r = Get-YamlFixture $text
+        $res = Get-Result $r @{ Fix = $true }
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -BeExactly "---`n$text`n---`n# One`n"
+        $f = @(Get-RuleFinding $res 'frontmatter-yaml')
+        $f.Count | Should -Be 1
+        $f[0].message | Should -BeExactly "description: no blank after ':', so a YAML parser reads the whole line as one string; is not one closed quoted string: a YAML parser rejects it or reads only the quoted part"
+    }
+    It 'flags an unquoted list item YAML reads as a boolean or number, and -Fix quotes it' {
+        $r = Get-YamlFixture "description: D.`napplies_to: [src/**, 2024]"
+        (Get-RuleFinding (Get-Result $r) 'frontmatter-yaml')[0].message | Should -Match '^applies_to: list item 2024 is a null, boolean or number to a YAML parser, not text \(run with -Fix\)$'
+        Test-OctoAgentDocs -Path $r -Fix 6>$null 3>$null | Out-Null
+        [System.IO.File]::ReadAllText((Join-Path $r 'docs/one.md')) | Should -Match 'applies_to: \["src/\*\*", "2024"\]'
     }
     It 'is silent and -Fix writes nothing when the rule is off' {
         $r = Get-YamlFixture "description: D.`napplies_to: **/app.cs"

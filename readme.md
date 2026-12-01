@@ -900,18 +900,19 @@ applies_to: ["modules/Invoke-Build*.psm1", "tests/BuildRange.Tests.ps1"]
 - A doc has `applies_to` or `background: true` (reference material no path change should
   trigger), never both and never neither.
 
-Rule `frontmatter-yaml` (warning for now) reports a value a YAML parser rejects or reads
+Rule `frontmatter-yaml` (warning) reports a value a YAML parser rejects or reads
 differently, a line that is not a one-line `key: value` entry, and a repeated key, each with
 `file:line`. `-Fix` rewrites the values: `applies_to` always into the canonical form,
 `description` and other keys only when their plain form is misread. A value spread over
 several lines and a repeated key stay yours to fix. The checker still reads the earlier,
 unquoted comma-separated form with the same routing, so older repositories keep working until
-they are converted.
+they are converted. With `"frontmatter-yaml": "off"` in `.agent-docs.json` the rule is silent
+and `-Fix` leaves the frontmatter as it is.
 
 ## Migrating a repository
 
 The workflow from a hand-written CLAUDE.md to `AGENTS.md` with routed docs, in this order.
-Run `Test-OctoAgentDocs` after every step; each finding names its rule.
+Run `Test-OctoAgentDocs -Path <repo>` after every step; each finding names its rule.
 
 1. **`Initialize-OctoAgentDocs -Path <repo>`** writes `AGENTS-MIGRATION.md`, the brief with
    the start of `AGENTS.md`, the budgets and every rule ([Starting a repository](#starting-a-repository)).
@@ -922,13 +923,9 @@ Run `Test-OctoAgentDocs` after every step; each finding names its rule.
 3. **Trim in a separate commit.** Shortening, merging and deleting come after the move, as
    their own commit, so the review sees what was dropped. Delete the brief in the migration
    commit.
-4. **`Test-OctoAgentDocs -Fix`** writes the shim (once CLAUDE.md holds no real content),
-   the routing table, the opening sentence and the canonical frontmatter. While the CI step
-   still pins a checker that does not read the canonical form (see
-   [When the CI step reports a failure](#when-the-ci-step-reports-a-failure)), add
-   `"frontmatter-yaml": "off"` to the rules of `.agent-docs.json`: `-Fix` then leaves the
-   frontmatter as it is.
-5. **`Test-OctoAgentDocs -Explain <rule>`** for any finding that is left: why the rule exists
+4. **`Test-OctoAgentDocs -Path <repo> -Fix`** writes the shim (once CLAUDE.md holds no real
+   content), the routing table, the opening sentence and the canonical frontmatter.
+5. **`Test-OctoAgentDocs -Path <repo> -Explain <rule>`** for any finding that is left: why the rule exists
    and how to fix it. `-Explain -All` lists every rule.
 6. **Overrides** go into `.agent-docs.json` in the repository root, only where the rule is
    right in general and wrong for this repository. Give the reason in the pull request that adds
