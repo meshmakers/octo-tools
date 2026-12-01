@@ -54,7 +54,9 @@ public sealed class LeaseTools(LeaseRegistry leases, ConfigStore store)
         [Description("What you need the stack for, shown to waiting sessions, e.g. 'AB#8625 verify enum null handling'.")] string? purpose = null,
         [Description("Idle timeout in minutes, 5-720 (default 30): the lease expires that long after your last changing call; every changing call " +
                      "renews it.")] int ttlMinutes = 30,
-        [Description("Seconds to wait in the queue if someone else holds it (0 = do not wait, max 900).")] int waitSeconds = 0,
+        [Description("Seconds to wait in the queue if someone else holds it (0 = do not wait, max 900). From Claude Code wait at most 50 s per " +
+                     "call: the client ends a call after about 60 s, which takes the caller out of the queue (nothing else changes) - call again.")]
+        int waitSeconds = 0,
         [Description(SlotDescription)] string? slot = null,
         CancellationToken cancellationToken = default) =>
         ToolGuard.Run(async () =>

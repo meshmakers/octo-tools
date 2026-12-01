@@ -228,12 +228,12 @@ public sealed partial class EnvironmentTests
         var (supervisor, store, _) = CreateSupervisor();
         var env = Env("ab1-ok", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
-        var started = await tools.Start("agent-1", lane: "ab1-ok", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("agent-1", lane: "ab1-ok", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         started.Status.Services.Single(s => s.Name == "alpha").RepoPath.Should().Be(Path.Combine(env, "octo-a"));
 
         // lane_add_repo octo-b while the lane stack runs: the manifest lists it now
         Env("ab1-ok", ["octo-a", "octo-b"]);
-        var beta = await tools.ServiceStart("agent-1", ["beta"], waitForHealthy: false, timeoutSeconds: 1, lane: "ab1-ok", cancellationToken: Ct);
+        var beta = (StartResult)await tools.ServiceStart("agent-1", ["beta"], waitForHealthy: false, timeoutSeconds: 1, lane: "ab1-ok", cancellationToken: Ct);
 
         beta.Status.Services.Single(s => s.Name == "beta").RepoPath.Should().Be(Path.Combine(env, "octo-b"), "octo-b is in the lane now");
         await tools.Stop("agent-1", lane: "ab1-ok", cancellationToken: Ct);

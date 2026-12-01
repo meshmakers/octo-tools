@@ -207,7 +207,7 @@ public sealed partial class EnvironmentTests
         _data.Rabbit.Unreachable = false;
         _data.Rabbit.Queues.Add(new BrokerObject("/", "s1-bot-jobs"));
         var tools = new SlotTools(supervisor, store, new SlotDataCleanup(store, supervisor, _data.Stores));
-        var again = await tools.DropData("agent-3", 1, "meshmakers-07", Ct);
+        var again = (SlotDataDrop)await tools.DropData("agent-3", 1, "meshmakers-07", Ct);
 
         again.Complete.Should().BeTrue();
         again.IndexFreed.Should().BeTrue();
@@ -225,7 +225,7 @@ public sealed partial class EnvironmentTests
         var (queue, supervisor, store) = CreateQueue();
         var folder = Env("ab1-one", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
-        var started = await tools.Start("agent-1", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("agent-1", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         var own = started.Status.Services.Single().Pid;
         var foreign = Environment.ProcessId; // the test host: no service of the daemon, e.g. an MSBuild node of a plain dotnet build
         _fake.FolderProcesses = _ => $"[{Row(folder, own, "pwsh", "commandLine")},{Row(folder, foreign, "dotnet", "module")}]";
@@ -253,7 +253,7 @@ public sealed partial class EnvironmentTests
         var inPlace = Path.Combine(_checkout.Root, "octo-b", ".claude", "worktrees", "x");
         var folder = Env("ab1-one", ["octo-a", "octo-b"], adopted: new Dictionary<string, string> { ["octo-b"] = inPlace });
         var tools = new StackTools(supervisor, store);
-        var started = await tools.Start("agent-1", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("agent-1", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         var own = started.Status.Services.Single().Pid;
         var foreign = Environment.ProcessId;
         var scans = new List<string>();
@@ -288,7 +288,7 @@ public sealed partial class EnvironmentTests
         var (queue, supervisor, store) = CreateQueue();
         var folder = Env("ab1-one", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
-        var shared = await tools.Start("agent-1", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var shared = (StartResult)await tools.Start("agent-1", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         var sharedPid = shared.Status.Services.Single().Pid;
         _fake.FolderProcesses = _ => $"[{Row(folder, sharedPid, "dotnet", "module")}]";
         RemoveLikeOctoTools(folder);
@@ -301,7 +301,7 @@ public sealed partial class EnvironmentTests
         await tools.Stop("agent-1", cancellationToken: Ct);
 
         // A process that is still there after the lane stack stopped (a child that outlived its service) refuses too.
-        var started = await tools.Start("agent-1", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("agent-1", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         var own = started.Status.Services.Single().Pid;
         var calls = 0;
         _fake.FolderProcesses = _ => ++calls == 1 ? $"[{Row(folder, own, "pwsh", "cwd")}]" : $"[{Row(folder, Environment.ProcessId, "node", "cwd")}]";
@@ -369,7 +369,7 @@ public sealed partial class EnvironmentTests
         (await manager.ListAsync()).Single(l => l.Name == "ab1-one").Removing.Should().BeNull();
         var again = await queue.Enqueue(new BuildRequest { Owner = "agent-b", Kind = BuildKind.Env, Environment = "ab1-one" });
         (await WaitAsync(queue, again.Id)).State.Should().Be("succeeded");
-        var started = await tools.Start("agent-b", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, session: "meshmakers-02", cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("agent-b", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, session: "meshmakers-02", cancellationToken: Ct);
         started.Status.Services.Should().ContainSingle(s => s.Name == "alpha");
         await supervisor.StopServicesAsync("lane:ab1-one", null, Ct, "ab1-one");
     }

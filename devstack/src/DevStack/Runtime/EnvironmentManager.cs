@@ -131,6 +131,12 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
 
     public static TimeSpan CommandTimeout { get; set; } = TimeSpan.FromMinutes(15);
 
+    /// <summary>
+    ///     How long lane_list(lane) waits for Get-OctoEnvironment's details: below the MCP client's limit of about 60 s, so a
+    ///     busy machine costs the details, never the whole answer.
+    /// </summary>
+    public TimeSpan DetailsBudget { get; init; } = TimeSpan.FromSeconds(35);
+
     public async Task<List<EnvironmentRow>> ListAsync() => await ListAsync(null, CancellationToken.None);
 
     /// <summary>Every environment; with <paramref name="env"/> only that one, plus Get-OctoEnvironment's details (per repo exists, dirty, unpushed).</summary>
@@ -162,7 +168,14 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
             return [row with { DetailsProblem = $"no details: {EnvironmentCapabilities.Unavailable(probed, "Get-OctoEnvironment -env")}" }];
         }
 
-        var (success, exitCode, _, data, tail) = await RunAsync(config, $"Get-OctoEnvironment -env {PwshRunner.Quote(env)} -Json", "Get-OctoEnvironment", cancellationToken);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(DetailsBudget);
+        var (success, exitCode, _, data, tail) = await RunAsync(config, $"Get-OctoEnvironment -env {PwshRunner.Quote(env)} -Json", "Get-OctoEnvironment", budget.Token);
+        if (!success && budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return [row with { DetailsProblem = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no details: Get-OctoEnvironment took longer than {DetailsBudget.TotalSeconds:0.#} s (a busy machine); the rest of this row is current - call lane_list(lane) again for the details.") }];
+        }
+
         return [success ? row with { Details = data } : row with { DetailsProblem = $"Get-OctoEnvironment failed (exit code {exitCode}): {tail}" }];
     }
 

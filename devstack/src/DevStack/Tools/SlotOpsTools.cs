@@ -6,7 +6,7 @@ namespace Meshmakers.Octo.DevStack.Tools;
 
 /// <summary>Setup and verification of a lane stack (or of a named slot's stack), and the environment of its services.</summary>
 [McpServerToolType]
-public sealed class SlotOpsTools(SlotOperations operations)
+public sealed class SlotOpsTools(SlotOperations operations, LongOperations? longOperations = null)
 {
     internal const string LaneDescription = "Lane (octo-tools: feature environment; lane_list) whose stack is meant. Pass lane or slot.";
     internal const string SlotDescription = "A named stack slot that is no lane (stack_list), when no lane is given.";
@@ -23,8 +23,9 @@ public sealed class SlotOpsTools(SlotOperations operations)
                  "'overlay' - the identity overlay (redirect URIs of the clients on the shifted ports). steps (default all) picks some, e.g. ['login']. " +
                  "The answer has every step's outcome (done, unchanged, failed with the reason, skipped when a step it needs failed), warnings with the " +
                  "call that repeats a failed step, and 'shell' - the lines that let octo-cli re-acquire the token by itself; stack_list and stack_status " +
-                 "show the last setup. Needs the stack's identity service running and the stack's lease (a lane's stack holds its own). Not for the shared stack.")]
-    public Task<SlotSetupResult> Setup(
+                 "show the last setup (state running while one runs). Needs the stack's identity service running and the stack's lease (a lane's " +
+                 "stack holds its own). Not for the shared stack." + ToolGuard.LongCallNote)]
+    public Task<object> Setup(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneDescription)] string? lane = null,
         [Description(SlotDescription)] string? slot = null,
@@ -34,11 +35,11 @@ public sealed class SlotOpsTools(SlotOperations operations)
         [Description("Delete and recreate the client with a new secret (a new system database, a lost secret); needs the admin credentials file.")] bool renew = false,
         [Description(StackTools.SessionDescription)] string? session = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(longOperations, "stack_setup", ToolGuard.StackTarget(lane, slot), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
-            return await operations.SetupAsync(owner, lane, slot, steps, tenants ?? [], renew, cancellationToken);
-        });
+            return await operations.SetupAsync(owner, lane, slot, steps, tenants ?? [], renew, token);
+        }, cancellationToken);
 
     [McpServerTool(Name = "service_env", ReadOnly = true)]
     [Description("Shows the environment variables a running service was started with by octo-devstack (on top of the daemon's own), secret-looking " +

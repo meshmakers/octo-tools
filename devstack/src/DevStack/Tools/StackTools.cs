@@ -10,7 +10,7 @@ namespace Meshmakers.Octo.DevStack.Tools;
 
 /// <summary>Start, stop and inspect the shared stack and the lane stacks.</summary>
 [McpServerToolType]
-public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, ILogger<StackTools>? logger = null)
+public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, ILogger<StackTools>? logger = null, LongOperations? operations = null)
 {
     internal const int DefaultLogChars = 20_000;
     internal const int MaxLogLineChars = 2_000;
@@ -267,8 +267,8 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
                  "daemon's stack first (processes started outside the daemon still refuse it). Warns when the kind infrastructure does not " +
                  "answer. Services start in startAfter order (the backend services after identityServices); waitForHealthy=true (default) " +
                  "waits until they answer, up to timeoutSeconds for each - one whose dependency exits or is not healthy in time is not " +
-                 "started, and the warnings say why. The result names the stack's octo-cli installation and identity overlay.")]
-    public Task<StartResult> Start(
+                 "started, and the warnings say why. The result names the stack's octo-cli installation and identity overlay." + ToolGuard.LongCallNote)]
+    public Task<object> Start(
         [Description(OwnerDescription)] string owner,
         [Description(LaneDescription)] string? lane = null,
         [Description("Profile to start, e.g. 'core-data' or 'second-adapter' (names from profile_list).")]
@@ -298,7 +298,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
                      "else the shared stack. Use lane for a lane's stack.")]
         string? slot = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "stack_start", ToolGuard.StackTarget(lane, slot), owner, async token =>
         {
             using var caller = Caller(session, owner, lane);
             CheckLaneSources(overrides);
@@ -317,7 +317,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
                         Checkout = bound.Checkout, Configuration = configuration, Services = services, Exclude = exclude, Overrides = overrides, Environment = envVars,
                         Slot = bound.Slot
                     },
-                    profile, replace, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), cancellationToken, new StackCaller(owner, session));
+                    profile, replace, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), token, new StackCaller(owner, session));
             }
             catch
             {
@@ -334,19 +334,19 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
             }
 
             return result.Masked();
-        });
+        }, cancellationToken);
 
     [McpServerTool(Name = "stack_stop", Destructive = true)]
     [Description("Stops every service of the shared stack (no lane) or of a lane's stack (lane=<name>): SIGTERM, SIGKILL after " +
                  "stopTimeoutSeconds. Needs the stack's lease (a lane's: any session of the lane). The lease stays with you; call lease_release " +
-                 "when you are done with the shared stack. A lane whose stack does not run is a no-op.")]
-    public Task<StopResult> Stop(
+                 "when you are done with the shared stack. A lane whose stack does not run is a no-op." + ToolGuard.LongCallNote)]
+    public Task<object> Stop(
         [Description(OwnerDescription)] string owner,
         [Description(LaneDescription)] string? lane = null,
         [Description(SessionDescription)] string? session = null,
         [Description(SlotDescription)] string? slot = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "stack_stop", ToolGuard.StackTarget(lane, slot), owner, async token =>
         {
             using var caller = Caller(session, owner, lane);
             var scope = EnvironmentBinding.Resolve(store.Load(), lane, slot);
@@ -361,15 +361,15 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
             }
 
             var bound = Bind(owner, lane, slot);
-            return (await supervisor.StopServicesAsync(bound.LeaseOwner, null, cancellationToken, bound.Slot)).Masked();
-        });
+            return (await supervisor.StopServicesAsync(bound.LeaseOwner, null, token, bound.Slot)).Masked();
+        }, cancellationToken);
 
     [McpServerTool(Name = "service_start")]
     [Description("Starts services and adds them to the running shared stack (no lane) or lane stack (lane=<name>), with the same base lane and " +
                  "configuration. Without a running stack it starts one with just these services. Their startAfter dependencies that do not run " +
                  "in the stack come along ('added' names them). Needs the stack's lease. Use overrides to run a " +
-                 "service from a lane's worktree (overrides.<service>.source = 'lane:<name>'), a folder, or with other arguments/envVars.")]
-    public Task<StartResult> ServiceStart(
+                 "service from a lane's worktree (overrides.<service>.source = 'lane:<name>'), a folder, or with other arguments/envVars." + ToolGuard.LongCallNote)]
+    public Task<object> ServiceStart(
         [Description(OwnerDescription)] string owner,
         [Description("Service names (config_get).")] List<string> services,
         [Description(LaneDescription)] string? lane = null,
@@ -380,38 +380,38 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
         [Description(SessionDescription)] string? session = null,
         [Description(SlotDescription)] string? slot = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "service_start", ToolGuard.StackTarget(lane, slot, services), owner, async token =>
         {
             using var caller = Caller(session, owner, lane);
             CheckLaneSources(overrides);
             var bound = Bind(owner, lane, slot);
-            return (await supervisor.StartServicesAsync(bound.LeaseOwner, services, overrides, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), cancellationToken,
+            return (await supervisor.StartServicesAsync(bound.LeaseOwner, services, overrides, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), token,
                 bound.Slot, new StackCaller(owner, session))).Masked();
-        });
+        }, cancellationToken);
 
     [McpServerTool(Name = "service_stop", Destructive = true)]
-    [Description("Stops single services of the shared stack (no lane) or of a lane's stack (lane=<name>); the others keep running. Needs the stack's lease.")]
-    public Task<StopResult> ServiceStop(
+    [Description("Stops single services of the shared stack (no lane) or of a lane's stack (lane=<name>); the others keep running. Needs the stack's lease." + ToolGuard.LongCallNote)]
+    public Task<object> ServiceStop(
         [Description(OwnerDescription)] string owner,
         [Description("Service names.")] List<string> services,
         [Description(LaneDescription)] string? lane = null,
         [Description(SessionDescription)] string? session = null,
         [Description(SlotDescription)] string? slot = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "service_stop", ToolGuard.StackTarget(lane, slot, services), owner, async token =>
         {
             using var caller = Caller(session, owner, lane);
             var bound = Bind(owner, lane, slot);
-            return (await supervisor.StopServicesAsync(bound.LeaseOwner, services, cancellationToken, bound.Slot)).Masked();
-        });
+            return (await supervisor.StopServicesAsync(bound.LeaseOwner, services, token, bound.Slot)).Masked();
+        }, cancellationToken);
 
     [McpServerTool(Name = "service_restart")]
     [Description("Stops and starts services of the shared stack (no lane) or of a lane's stack (lane=<name>) again: after a rebuild, or to switch " +
                  "a service to or from a lane's build. UC-A, a lane's service in the shared stack: hold the shared stack's lease, then " +
                  "service_restart(owner, services=[<service>], overrides={<service>: {source: 'lane:<name>'}}) runs the lane's worktree of the " +
                  "service's repo (built with lane_build) in place of the base lane's; overrides={<service>: {}} switches it back. Without new " +
-                 "overrides the ones of the previous start are kept. A changed devstack config (args, envVars) applies. Needs the stack's lease.")]
-    public Task<StartResult> ServiceRestart(
+                 "overrides the ones of the previous start are kept. A changed devstack config (args, envVars) applies. Needs the stack's lease." + ToolGuard.LongCallNote)]
+    public Task<object> ServiceRestart(
         [Description(OwnerDescription)] string owner,
         [Description("Service names.")] List<string> services,
         [Description(LaneDescription)] string? lane = null,
@@ -423,14 +423,14 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
         [Description(SessionDescription)] string? session = null,
         [Description(SlotDescription)] string? slot = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "service_restart", ToolGuard.StackTarget(lane, slot, services), owner, async token =>
         {
             using var caller = Caller(session, owner, lane);
             CheckLaneSources(overrides);
             var bound = Bind(owner, lane, slot);
-            return (await supervisor.RestartServicesAsync(bound.LeaseOwner, services, overrides, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), cancellationToken,
+            return (await supervisor.RestartServicesAsync(bound.LeaseOwner, services, overrides, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), token,
                 bound.Slot, new StackCaller(owner, session))).Masked();
-        });
+        }, cancellationToken);
 
     [McpServerTool(Name = "service_logs", ReadOnly = true)]
     [Description("Shows the last lines of a service's log, optionally filtered by a case-insensitive regex: <base lane>/logFiles/<logName>.log for " +

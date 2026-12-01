@@ -274,7 +274,7 @@ public sealed partial class EnvironmentTests : IDisposable
         var tools = new StackTools(supervisor, store);
         await tools.Start("agent-1", services: ["alpha", "beta"], waitForHealthy: false, timeoutSeconds: 1, session: "meshmakers-07", cancellationToken: Ct);
 
-        var restarted = await tools.ServiceRestart("agent-1", ["alpha"], overrides: new Dictionary<string, ServiceOverride>
+        var restarted = (StartResult)await tools.ServiceRestart("agent-1", ["alpha"], overrides: new Dictionary<string, ServiceOverride>
         {
             ["alpha"] = new() { Source = "lane:ab1-one" }
         }, waitForHealthy: false, timeoutSeconds: 1, session: "meshmakers-07", cancellationToken: Ct);
@@ -292,7 +292,7 @@ public sealed partial class EnvironmentTests : IDisposable
         (await tools.Status(includeLogTail: false)).Services.Single(s => s.Name == "beta").Pid.Should().Be(betaPid, "a refused source stops nothing");
         ProcessTree.IsAlive(betaPid).Should().BeTrue("the refusal came before anything was stopped - a stopped beta could keep its recorded pid");
 
-        var back = await tools.ServiceRestart("agent-1", ["alpha"], overrides: new Dictionary<string, ServiceOverride> { ["alpha"] = new() },
+        var back = (StartResult)await tools.ServiceRestart("agent-1", ["alpha"], overrides: new Dictionary<string, ServiceOverride> { ["alpha"] = new() },
             waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         back.Status.Services.Single(s => s.Name == "alpha").RepoPath.Should().Be(Path.Combine(_checkout.Lane, "octo-a"));
 
@@ -306,7 +306,7 @@ public sealed partial class EnvironmentTests : IDisposable
         var env = Env("ab1-ok", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
 
-        var started = await tools.Start("agent-1", lane: "ab1-ok", waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("agent-1", lane: "ab1-ok", waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
 
         started.Status.Slot.Should().Be("ab1-ok");
         started.Status.Folder.Should().Be(env);
@@ -332,19 +332,19 @@ public sealed partial class EnvironmentTests : IDisposable
         Env("ab1-ok", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
 
-        var started = await tools.Start("reimar/AB#1_a", lane: "ab1-ok", waitForHealthy: false, timeoutSeconds: 1, session: "meshmakers-07", cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("reimar/AB#1_a", lane: "ab1-ok", waitForHealthy: false, timeoutSeconds: 1, session: "meshmakers-07", cancellationToken: Ct);
 
         started.Status.StartedBy.Should().Be("reimar/AB#1_a", "the stack was started by the caller");
         started.Status.Services.Should().OnlyContain(s => s.StartedBy == "reimar/AB#1_a" && s.StartedBySession == "meshmakers-07" && s.StartedVia == "stack_start");
         supervisor.Leases.Get("ab1-ok").Current()!.Owner.Should().Be("lane:ab1-ok", "the lease stays the lane's");
 
-        var restarted = await tools.ServiceRestart("reimar/AB#2_b", ["alpha"], lane: "ab1-ok", overrides: new Dictionary<string, ServiceOverride> { ["alpha"] = new() },
+        var restarted = (StartResult)await tools.ServiceRestart("reimar/AB#2_b", ["alpha"], lane: "ab1-ok", overrides: new Dictionary<string, ServiceOverride> { ["alpha"] = new() },
             waitForHealthy: false, timeoutSeconds: 1, session: "meshmakers-08", cancellationToken: Ct);
         restarted.Status.Services.Single(s => s.Name == "alpha").Should().Match<ServiceStatus>(s =>
             s.StartedBy == "reimar/AB#2_b" && s.StartedBySession == "meshmakers-08" && s.StartedVia == "service_restart");
         restarted.Status.Services.Single(s => s.Name == "beta").StartedBy.Should().Be("reimar/AB#1_a");
 
-        var bounced = await tools.ServiceRestart("reimar/AB#3_c", ["alpha"], lane: "ab1-ok", waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var bounced = (StartResult)await tools.ServiceRestart("reimar/AB#3_c", ["alpha"], lane: "ab1-ok", waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         bounced.Status.Services.Single(s => s.Name == "alpha").StartedBy.Should().Be("reimar/AB#2_b", "a restart that keeps the overrides keeps who chose them");
 
         await tools.Stop("reimar/AB#1_a", lane: "ab1-ok", cancellationToken: Ct);
@@ -368,7 +368,7 @@ public sealed partial class EnvironmentTests : IDisposable
         state.SlotIndices()["ab1-ok"].Should().Be(2, "created on the first start with the next free index");
 
         // A second session of the feature works on the same slot through the environment's lease.
-        var restarted = await tools.ServiceRestart("agent-2", ["alpha"], waitForHealthy: false, timeoutSeconds: 1, lane: "ab1-ok", cancellationToken: Ct);
+        var restarted = (StartResult)await tools.ServiceRestart("agent-2", ["alpha"], waitForHealthy: false, timeoutSeconds: 1, lane: "ab1-ok", cancellationToken: Ct);
         restarted.Status.Services.Should().ContainSingle(s => s.Name == "alpha" && s.State != "exited");
         supervisor.Leases.Get("ab1-ok").Current()!.Purpose.Should().Contain("agent-2");
 
@@ -390,7 +390,7 @@ public sealed partial class EnvironmentTests : IDisposable
         var env = Env("ab1-ok", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
 
-        var started = await tools.ServiceStart("agent-1", ["alpha"], waitForHealthy: false, timeoutSeconds: 1, lane: "ab1-ok", cancellationToken: Ct);
+        var started = (StartResult)await tools.ServiceStart("agent-1", ["alpha"], waitForHealthy: false, timeoutSeconds: 1, lane: "ab1-ok", cancellationToken: Ct);
 
         started.Status.Folder.Should().Be(env, "the slot of an environment defaults to the environment's folder");
         started.Status.Services.Single().RepoPath.Should().Be(Path.Combine(env, "octo-a"));
@@ -1072,7 +1072,7 @@ public sealed partial class EnvironmentTests : IDisposable
         var (queue, supervisor, store) = CreateQueue();
         Env("ab1-one", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
-        var started = await tools.Start("agent-1", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("agent-1", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         var pid = started.Status.Services.Single().Pid;
         var order = new List<string>();
         _fake.Build = (body, _, _) =>
@@ -1119,7 +1119,7 @@ public sealed partial class EnvironmentTests : IDisposable
 
         // A later environment with the same name gets a fresh slot on a never-used index, so it finds no old data.
         Env("ab1-one", ["octo-a"]);
-        var again = await tools.Start("agent-3", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var again = (StartResult)await tools.Start("agent-3", lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         again.Status.Services.Should().ContainSingle(s => s.State != "exited");
         (await supervisor.SummariesAsync()).Should().ContainSingle(s => s.Name == "ab1-one" && s.Index == 2 && s.Running);
         await tools.Stop("agent-3", lane: "ab1-one", cancellationToken: Ct);
@@ -1224,7 +1224,7 @@ public sealed partial class EnvironmentTests : IDisposable
         Env("ab1-one", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
 
-        var started = await tools.Start("agent-1", profile: "both", lane: "ab1-one", waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
+        var started = (StartResult)await tools.Start("agent-1", profile: "both", lane: "ab1-one", waitForHealthy: false, timeoutSeconds: 1, cancellationToken: Ct);
         var status = await tools.Status(includeLogTail: false, lane: "ab1-one");
 
         started.Status.Services.Single(s => s.Name == "alpha").RepoPath.Should().Be(Path.Combine(_checkout.Root, "wt-ab1-one", "octo-a"));
@@ -1435,7 +1435,7 @@ public sealed partial class EnvironmentTests : IDisposable
 
         var status = await tools.Status(includeLogTail: false, lane: "ab1-one");
         status.Services.Should().Contain(s => s.Name == "alpha" && s.State == "stopped-for-build");
-        var restarted = await tools.ServiceRestart("agent-1", ["alpha"], waitForHealthy: false, timeoutSeconds: 1, lane: "ab1-one", cancellationToken: Ct);
+        var restarted = (StartResult)await tools.ServiceRestart("agent-1", ["alpha"], waitForHealthy: false, timeoutSeconds: 1, lane: "ab1-one", cancellationToken: Ct);
         restarted.Status.Services.Should().ContainSingle(s => s.Name == "alpha" && s.State != "exited" && s.State != "stopped-for-build");
         restarted.Status.Services.Single(s => s.Name == "alpha").RepoPath.Should().Be(Path.Combine(env, "octo-a"));
         await tools.Stop("agent-1", lane: "ab1-one", cancellationToken: Ct);
@@ -1476,7 +1476,7 @@ public sealed partial class EnvironmentTests : IDisposable
         Env("ab1-one", ["octo-a"]);
         var tools = new StackTools(supervisor, store);
 
-        var stopped = await tools.Stop("agent-1", lane: "ab1-one", cancellationToken: Ct);
+        var stopped = (StopResult)await tools.Stop("agent-1", lane: "ab1-one", cancellationToken: Ct);
         stopped.Stopped.Should().BeEmpty();
         stopped.Note.Should().Contain("not running");
 

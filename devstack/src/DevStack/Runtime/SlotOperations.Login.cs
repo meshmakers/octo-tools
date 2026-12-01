@@ -183,8 +183,11 @@ public sealed partial class SlotOperations
         }
         else if (marker == null)
         {
-            notes.Add($"The login script gave no result (exit {result.ExitCode}{(result.TimedOut ? ", timed out" : "")}): " +
-                      $"{Scrub(PwshErrors.Summary(result.Output), secretFile, adminFile)}");
+            notes.Add(result.Canceled
+                ? $"The login script was cancelled before it gave a result (the daemon stopped, or the call that ran it was cancelled); repeat it with " +
+                  $"{RepairCall(target.Environment, target.Slot.Name, SlotSetupSteps.Login)}."
+                : $"The login script gave no result (exit {result.ExitCode}{(result.TimedOut ? ", timed out" : "")}): " +
+                  $"{Scrub(PwshErrors.Summary(result.Output), secretFile, adminFile)}");
         }
 
         if (marker?["adminLoginKept"]?.GetValue<string>() is { } kept)

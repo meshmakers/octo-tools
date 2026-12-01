@@ -6,7 +6,7 @@ namespace Meshmakers.Octo.DevStack.Tools;
 
 /// <summary>Lanes (octo-tools: feature environments): listed by the daemon, created, changed and removed by the octo-tools cmdlets.</summary>
 [McpServerToolType]
-public sealed class LaneTools(EnvironmentManager environments)
+public sealed class LaneTools(EnvironmentManager environments, LongOperations? operations = null)
 {
     private const string LaneName = "Lane name (lane_list).";
 
@@ -34,8 +34,8 @@ public sealed class LaneTools(EnvironmentManager environments)
                  "verify, lane_remove(lane) after the merge. The name also names the lane's stack (lowercase letters, digits, '-'). A note names " +
                  "libraries outside the lane whose base-lane packages were built from a commit behind their upstream (CS0246/CS1061 in the lane's " +
                  "consumers), with the fix lane_add_repo(role=consumer), and says when that check could not be made. Refused while " +
-                 "the daemon's octo-tools lacks the cmdlet.")]
-    public Task<EnvironmentCommandResult> Create(
+                 "the daemon's octo-tools lacks the cmdlet." + ToolGuard.LongCallNote)]
+    public Task<object> Create(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description("Lane name (slug), e.g. 'ab8625-enum-null'.")] string lane,
         [Description("Repos to change (feature worktrees), e.g. ['octo-sdk'].")] List<string>? repos = null,
@@ -47,11 +47,11 @@ public sealed class LaneTools(EnvironmentManager environments)
                      "admin_lane_seed_cache does it later).")]
         bool skipPackageCacheSeed = false,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "lane_create", $"lane {lane}", owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
-            return await environments.CreateAsync(owner, lane, repos ?? [], workItem, branch, addAffected, cancellationToken, skipPackageCacheSeed);
-        });
+            return await environments.CreateAsync(owner, lane, repos ?? [], workItem, branch, addAffected, token, skipPackageCacheSeed);
+        }, cancellationToken);
 
     [McpServerTool(Name = "lane_add_repo")]
     [Description("Adds a repo to a lane with octo-tools Add-OctoEnvironmentRepo: 'repo' creates a feature worktree (or a consumer one, detached at " +
@@ -61,8 +61,8 @@ public sealed class LaneTools(EnvironmentManager environments)
                  "retryAfterJob - nothing was added, call again after job_status(<id>, waitSeconds) ended. Refused while a service of that " +
                  "repo runs in the lane's stack (stop it first). The added repo's obj/project.nuget.cache files are deleted, so the next " +
                  "lane_build restores it against the lane feed. Notes name stale base-lane packages as lane_create does. Build afterwards " +
-                 "with lane_build.")]
-    public Task<EnvironmentCommandResult> AddRepo(
+                 "with lane_build." + ToolGuard.LongCallNote)]
+    public Task<object> AddRepo(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneName)] string lane,
         [Description("Repo to add as a new worktree, e.g. 'octo-sdk'.")] string? repo = null,
@@ -72,26 +72,26 @@ public sealed class LaneTools(EnvironmentManager environments)
         [Description("With path: adopt the worktree where it is instead of moving it.")] bool inPlace = false,
         [Description(StackTools.SessionDescription)] string? session = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "lane_add_repo", $"lane {lane} {repo ?? path}", owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
-            return await environments.AddRepoAsync(owner, lane, repo, path, role, addAffected, inPlace, cancellationToken);
-        });
+            return await environments.AddRepoAsync(owner, lane, repo, path, role, addAffected, inPlace, token);
+        }, cancellationToken);
 
     [McpServerTool(Name = "lane_sync")]
     [Description("Refreshes a lane's snapshot of the base lane's packages and catalogs with octo-tools Sync-OctoEnvironment (packages the lane " +
                  "built win) - after a library change was merged and built into the base lane. Refused while a range/all build of the base lane " +
-                 "runs or waits (it would copy a half-built feed) and while the lane builds. lane_build(syncMain=true) does the same first.")]
-    public Task<EnvironmentCommandResult> Sync(
+                 "runs or waits (it would copy a half-built feed) and while the lane builds. lane_build(syncMain=true) does the same first." + ToolGuard.LongCallNote)]
+    public Task<object> Sync(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneName)] string lane,
         [Description(StackTools.SessionDescription)] string? session = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "lane_sync", $"lane {lane}", owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
-            return await environments.SyncAsync(owner, lane, cancellationToken);
-        });
+            return await environments.SyncAsync(owner, lane, token);
+        }, cancellationToken);
 
     [McpServerTool(Name = "lane_affected", ReadOnly = true)]
     [Description("Lists the repos a lane's changes reach (octo-tools Get-OctoAffectedRepos: package graph from the csproj files, transitive " +
@@ -107,18 +107,18 @@ public sealed class LaneTools(EnvironmentManager environments)
                  "Initialize-OctoEnvironmentPackageCache (clone where the file system can, else copy; local 999.0.0 builds and incomplete packages " +
                  "are left out), so its next build restores without downloading. For lanes created before octo-tools AB#8831, which start with " +
                  "an empty cache; safe to repeat (packages already there are kept). The answer says how many package versions, the size, the " +
-                 "method and the time. dryRun=true only reports. Refused while the lane builds or tests.")]
-    public Task<EnvironmentCommandResult> SeedCache(
+                 "method and the time. dryRun=true only reports. Refused while the lane builds or tests." + ToolGuard.LongCallNote)]
+    public Task<object> SeedCache(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneName)] string lane,
         [Description("Only report what would be taken (-WhatIf).")] bool dryRun = false,
         [Description(StackTools.SessionDescription)] string? session = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "admin_lane_seed_cache", $"lane {lane}", owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
-            return await environments.SeedCacheAsync(owner, lane, dryRun, cancellationToken);
-        });
+            return await environments.SeedCacheAsync(owner, lane, dryRun, token);
+        }, cancellationToken);
 
     [McpServerTool(Name = "lane_remove_repo", Destructive = true)]
     [Description("Drops a repo from a lane with octo-tools Remove-OctoEnvironmentRepo - the way back from lane_add_repo, e.g. for a worktree " +
@@ -129,18 +129,18 @@ public sealed class LaneTools(EnvironmentManager environments)
                  "in it. Its feature branch is deleted when it has no commit beyond its base commit, else kept and listed in 'branches'. The " +
                  "repo's packages built in the lane are dropped from its feed and cache and the base lane's copies synced back " +
                  "(data.removed.packagesReset). Refused while a service of that repo runs in the lane's stack (stop it first), a job of the lane " +
-                 "runs or waits, or the lane is being removed. Afterwards lane_add_repo can add the repo again.")]
-    public Task<EnvironmentCommandResult> RemoveRepo(
+                 "runs or waits, or the lane is being removed. Afterwards lane_add_repo can add the repo again." + ToolGuard.LongCallNote)]
+    public Task<object> RemoveRepo(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneName)] string lane,
         [Description("Repo of the lane to drop (exact name or without 'octo-'), e.g. 'octo-cli'.")] string repo,
         [Description(StackTools.SessionDescription)] string? session = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "lane_remove_repo", $"lane {lane} {repo}", owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
-            return await environments.RemoveRepoAsync(owner, lane, repo, cancellationToken);
-        });
+            return await environments.RemoveRepoAsync(owner, lane, repo, token);
+        }, cancellationToken);
 
     [McpServerTool(Name = "lane_remove", Destructive = true)]
     [Description("Removes a lane after its work is merged, leaving nothing behind. While it runs the lane is marked as being removed (lane_list: " +
@@ -160,8 +160,8 @@ public sealed class LaneTools(EnvironmentManager environments)
                  "stack is stopped by then), naming it and the " +
                  "ways out (push, move it, adopt it with lane_add_repo(path), or keepForeign=true); clean ones are kept and named in a note - except Claude Code worktrees inside the lane's own worktrees " +
                  "(.claude/worktrees), which go with that worktree and are named as removed " +
-                 "(data.foreignCheckouts). Refused while a job of the lane runs or waits, or another session holds the lane stack's lease.")]
-    public Task<EnvironmentCommandResult> Remove(
+                 "(data.foreignCheckouts). Refused while a job of the lane runs or waits, or another session holds the lane stack's lease." + ToolGuard.LongCallNote)]
+    public Task<object> Remove(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneName)] string lane,
         [Description(StackTools.SessionDescription)] string? session = null,
@@ -173,9 +173,9 @@ public sealed class LaneTools(EnvironmentManager environments)
                      ".octo/KEPT-UNPUSHED-WORK in the kept folder names them (lane_list shows such folders).")]
         bool keepForeign = false,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Run(async () =>
+        ToolGuard.Long(operations, "lane_remove", $"lane {lane}", owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
-            return await environments.RemoveAsync(owner, lane, keepData, cancellationToken, keepBranches, keepForeign);
-        });
+            return await environments.RemoveAsync(owner, lane, keepData, token, keepBranches, keepForeign);
+        }, cancellationToken);
 }
