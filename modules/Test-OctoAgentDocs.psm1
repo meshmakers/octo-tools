@@ -536,7 +536,8 @@ function ConvertFrom-YamlScalar {
 
 function Split-FlowSequence {
     # The items of a flow sequence's inside, split at commas outside quotes and outside a
-    # {a,b} alternation, still quoted as written.
+    # {a,b} alternation, still quoted as written. As in YAML, a quote opens a quoted item
+    # only at the start of the item: in it's/** it is part of the text.
     param([string]$Inner)
     $items = [System.Collections.Generic.List[string]]::new()
     $sb = [System.Text.StringBuilder]::new()
@@ -548,7 +549,7 @@ function Split-FlowSequence {
             if ($c -eq '\' -and $quote -eq '"' -and $i + 1 -lt $Inner.Length) { [void]$sb.Append($c); $i++; $c = $Inner[$i] }
             elseif ($c -eq $quote) { $quote = '' }
         }
-        elseif ($c -eq '"' -or $c -eq "'") { $quote = [string]$c }
+        elseif (($c -eq '"' -or $c -eq "'") -and -not $sb.ToString().Trim()) { $quote = [string]$c }
         elseif ($c -eq '{') { $depth++ }
         elseif ($c -eq '}' -and $depth -gt 0) { $depth-- }
         elseif ($c -eq ',' -and $depth -eq 0) { $items.Add($sb.ToString().Trim()); [void]$sb.Clear(); continue }
@@ -589,7 +590,7 @@ function Test-FrontmatterYaml {
             $canonical = Format-FrontmatterValue -Key $e.key -Raw $e.raw
             $valueProblem = Get-FrontmatterYamlProblem -Key $e.key -Raw $e.raw
             # A value over several lines (a block scalar header, continuation lines) is the author's to join.
-            if ($e.raw -match '^[|>]' -or $block.stray -contains ($e.line + 1)) { $canonical = $null }
+            if ($e.raw -match '^[|>]' -or (Test-FrontmatterContinuation -Block $block -Line $e.line)) { $canonical = $null }
             elseif ($null -eq $canonical -and $e.tight -and -not $valueProblem) { $canonical = $e.raw }
             if ($Fix -and $writable -and $null -ne $canonical) { $lines[$e.line] = "$($e.key): $canonical"; $rewritten++; continue }
             $problems = @(if ($e.tight) { "no blank after ':', so a YAML parser reads the whole line as one string" }; if ($valueProblem) { $valueProblem })
@@ -601,6 +602,17 @@ function Test-FrontmatterYaml {
             $Findings.Add('frontmatter-yaml', $rel, "$rewritten frontmatter value(s) would be written in the canonical form (run without -WhatIf)")
         }
     }
+}
+
+function Test-FrontmatterContinuation {
+    # True when the next non-blank, non-comment line after the entry is not a 'key: value'
+    # line: YAML reads it as part of the entry's value, also after a blank line.
+    param([hashtable]$Block, [int]$Line)
+    for ($i = $Line + 1; $i -lt $Block.lines.Count -and $Block.lines[$i].Trim() -ne '---'; $i++) {
+        if (-not $Block.lines[$i].Trim() -or $Block.lines[$i] -match '^\s*#') { continue }
+        return $Block.stray -contains $i
+    }
+    return $false
 }
 
 function Get-FrontmatterYamlProblem {

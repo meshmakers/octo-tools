@@ -1040,15 +1040,16 @@ lowers it. A repository without `AGENTS.md` gets one warning and nothing else.
 
 - **Findings** appear as build issues: rule id, `file:line` and the message, then why and how to
   fix once per rule. Reproduce them locally with `Test-OctoAgentDocs -Path <repo> -Explain`, fix
-  them (most often `Test-OctoAgentDocs -Fix` for a stale routing table, the shim or the
+  them (most often `Test-OctoAgentDocs -Path <repo> -Fix` for a stale routing table, the shim or the
   frontmatter, or a glob that no longer matches after a rename), and push again.
 - **`[agent docs] tool failure:`** means the check could not run at all (download, import or a
   crash of the checker). It is a warning and the step stays green unless the variable
   `OctoAgentDocsOnToolFailure` is `fail`. It is not about your files: run the build again, and
   report it to the template owners if it persists.
 - The step pins this repository at a commit. A new checker rule or a new frontmatter form reaches
-  CI only when the template moves its pin, so convert a repository to a form only after the
-  pinned checker reads it.
+  CI only when the template moves its pin. Until it reads the canonical frontmatter, keep the
+  repository's frontmatter as it is with `"frontmatter-yaml": "off"` in `.agent-docs.json`
+  (see [Frontmatter](#frontmatter)) and convert it once the pin has moved.
 
 ## Starting a repository
 
