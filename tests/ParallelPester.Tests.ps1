@@ -38,6 +38,17 @@ Describe 'Invoke-ParallelPester' {
         @($result.Files.Success | Sort-Object -Unique) | Should -Be @($true)
     }
 
+    It 'names the passed tests of each file only with -IncludePassed' {
+        $suite = New-SampleSuite 'passed-names' @{ 'A.Tests.ps1' = $script:Passing; 'B.Tests.ps1' = $script:Failing }
+
+        $result = & $script:Runner -Path (Join-Path $suite 'B.Tests.ps1') -PassThru -IncludePassed
+        @($result.Files.File) | Should -Be @('B.Tests.ps1')
+        @($result.Files[0].PassedTests) | Should -Be @('mixed.passes')
+
+        $plain = & $script:Runner -Path (Join-Path $suite 'A.Tests.ps1') -PassThru
+        $plain.Files[0].PSObject.Properties['PassedTests'] | Should -BeNullOrEmpty
+    }
+
     It 'fails the merged result when one file has a failed test, and names the test' {
         # the failing file sits in a subfolder: found like Invoke-Pester finds it
         $suite = New-SampleSuite 'red' @{ 'A.Tests.ps1' = $script:Passing }

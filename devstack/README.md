@@ -732,7 +732,14 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   project whose build is current runs with `--no-build`, otherwise `dotnet test` builds it incrementally (`buildReason`).
   A repository with `tests/*.Tests.ps1` has the test project `Pester` (runner `pester`; Pester 5.5-5.99 in a pwsh of its own, also when Pester 6 is
   installed next to it; the log names the version; with only Pester 6 the project fails with the install command, see
-  octo-tools `docs/testing.md`).
+  octo-tools `docs/testing.md`). Pester runs whole files, so its `filter` is a **file selection**:
+  `lane_test(owner, lane, repo="octo-tools", project=["Pester"], filter="StartOctoJobHost")` runs only
+  `tests/StartOctoJobHost.Tests.ps1` (minutes instead of the full run). Terms are separated by `,` or `;`, each a file
+  name with or without `.Tests.ps1` or a path ending in one, `*` and `?` as wildcards (`"tests/OctoTests.Tests.ps1, Build*"`).
+  The project's `filters` list the selected files and its note says which ran, with their test counts; failed tests are
+  named as always, passed ones with `includePassed=true`. A term that matches no file, or a runner expression (`FullyQualifiedName~X`, `/*/*/X/*`),
+  makes the project `noMatch` with a note naming the known files - the run never tests less than asked for. Name
+  `project=["Pester"]` with it: otherwise the .NET projects of the repository get the same text as their filter.
 - **Slow tests are left out by default** (octo-tools AB#9829): a run without `filter` and `rerunFailed` leaves out the tests
   with trait `Category=Performance` or `Category=Stress` - the wall-clock budget and memory-pressure tests that CI leaves
   out as well (`--filter "Category!=Performance&Category!=Stress"`) and runs in its performance pipelines. VSTest projects
@@ -747,6 +754,7 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   (the refusal names an earlier run that had), when octo-devstack knows no such run, or while a run of the repository
   waits or runs. A run in which no test ran is failed, never succeeded. Pester runs whole test files: its failed tests are
   not run again (the note says so); when only Pester failed, rerunFailed is refused and names `project="Pester"` without it.
+  Rerun a failed Pester file with `project=["Pester"], filter="<file>"`.
 - **Stopped projects**: a project ended by `job_cancel` is `canceled`, one the idle watchdog or the timeout ended
   `terminated` (never `error`); the summary names it and what the finished projects passed before. VSTest projects run
   with `--logger console;verbosity=normal`: a line per test in the project's log, which the idle watchdog counts as

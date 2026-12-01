@@ -16,7 +16,9 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "Category=Performance or Category=Stress, as CI does (they run in the performance pipelines) - includeSlow=true runs them too; a " +
         "filter or rerunFailed runs what it names. Frontend tests too: an Angular workspace of the repository with a 'test' script is a test project named after " +
         "its folder; it runs ng test headless, 'filter' is then a regular expression over suite and test names, and a failed test is named " +
-        "'<spec file> :: <test name>'. Returns a job at once - wait with job_status(id, waitSeconds); job_status lists the failed tests by " +
+        "'<spec file> :: <test name>'. Pester too: tests/*.Tests.ps1 is the test project 'Pester', which runs whole files - its 'filter' " +
+        "is a file selection (project=['Pester'], filter='StartOctoJobHost' or 'tests/A.Tests.ps1, B*'), the note names the files that ran, " +
+        "and a selection that matches no file is noMatch with a note naming the known files. Returns a job at once - wait with job_status(id, waitSeconds); job_status lists the failed tests by " +
         "name. No full rebuild: a project whose build is current runs with --no-build, otherwise dotnet test builds it incrementally " +
         "(buildReason says which and why). The run is a job of the build queue. Services of its target stack that run from the tested " +
         "repository are stopped before the run and started again afterwards with their source, also after a failed or canceled run - " +
@@ -42,7 +44,8 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
 
     private const string FilterDescription =
         "Test filter in the language of the project's runner: VSTest (and MSTest/NUnit) an expression such as 'FullyQualifiedName~RtEntityTests' " +
-        "or 'Category!=Slow'; TUnit and xunit.v3 on Microsoft.Testing.Platform a tree filter such as '/*/*/RtEntityTests/*' (starts with '/').";
+        "or 'Category!=Slow'; TUnit and xunit.v3 on Microsoft.Testing.Platform a tree filter such as '/*/*/RtEntityTests/*' (starts with '/'); " +
+        "Pester (project 'Pester') a file selection: test file names or paths, ',' between them, '*' as wildcard, e.g. 'StartOctoJobHost'.";
 
     private const string IncludeSlowDescription =
         "Also run the slow tests (trait Category=Performance or Category=Stress: wall-clock budget and memory-pressure tests, e.g. " +
