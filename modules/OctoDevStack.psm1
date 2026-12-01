@@ -633,6 +633,7 @@ function Start-OctoDevStackDaemon {
                 return
             }
             foreach ($warning in $data.warnings) { Write-Warning $warning }
+            Write-OctoDevStackRestartNote -StatePath $statePath -ProcessId $ours.pid -By ("Start-OctoDevStackDaemon -Restart$(if ($Rebuild) { ' -Rebuild' }) through the $($service.kind)")
             try {
                 if ($Rebuild) {
                     # The build replaces the binaries the daemon runs from: stop it through the service manager first.
@@ -657,6 +658,7 @@ function Start-OctoDevStackDaemon {
                 }
             }
             catch {
+                if (Test-OctoDevStackProcessAlive -ProcessId $ours.pid) { Remove-Item -LiteralPath (Join-Path $statePath 'restart-requested.json') -Force -ErrorAction SilentlyContinue }
                 Write-OctoDevStackResult $command $Json $false $data "Not restarted through the $($service.kind): $($_.Exception.Message)"
                 return
             }
@@ -675,11 +677,14 @@ function Start-OctoDevStackDaemon {
             return
         }
         # The stop asks the daemon first and refuses while builds run or wait (unless -Force).
+        Write-OctoDevStackRestartNote -StatePath $statePath -ProcessId $ours.pid -By "Start-OctoDevStackDaemon -Restart$(if ($Rebuild) { ' -Rebuild' })"
         $stop = Stop-OctoDevStackDaemon -Port $Port -Force:$Force -Json -ErrorAction SilentlyContinue | ConvertFrom-Json
         $data.restartSafe = $stop.data.restartSafe
         $data.blockers = @($stop.data.blockers)
         $data.warnings = @($stop.data.warnings)
         if (-not $stop.data.success) {
+            # Not stopped: the announcement must not explain a later crash of this run.
+            Remove-Item -LiteralPath (Join-Path $statePath 'restart-requested.json') -Force -ErrorAction SilentlyContinue
             $data.alreadyRunning = $true
             $data.pid = $ours.pid
             $data.version = $stop.data.version
@@ -1275,6 +1280,19 @@ function Get-OctoDevStackServiceState([int]$Port = 5090) {
         $state.pid = $null
     }
     return $state
+}
+
+function Write-OctoDevStackRestartNote([string]$StatePath, [int]$ProcessId, [string]$By) {
+    # Announces a restart to the daemon's history (restart-requested.json, read once by the next start): a run its service
+    # manager ends before it wrote its own stop record (launchd's exit timeout, kickstart -k) is then recorded as a stop with
+    # trigger restart, not as lost. Never fails the restart.
+    if (-not $ProcessId) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $StatePath)) { New-Item -ItemType Directory -Force -Path $StatePath -ErrorAction Stop | Out-Null }
+        $note = [ordered]@{ pid = [int]$ProcessId; at = (Get-Date).ToString('o'); by = $By }
+        Set-Content -LiteralPath (Join-Path $StatePath 'restart-requested.json') -Value ($note | ConvertTo-Json -Compress) -NoNewline -ErrorAction Stop
+    }
+    catch { Write-Warning "The restart was not announced to the daemon's history ($($_.Exception.Message)); it may read as lost." }
 }
 
 function Restart-OctoDevStackService($Service) {

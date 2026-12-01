@@ -372,11 +372,10 @@ foreach (var signal in (PosixSignal[])[PosixSignal.SIGTERM, PosixSignal.SIGINT, 
         signals.Add(PosixSignalRegistration.Create(signal, context =>
         {
             journal.NoteSignal(context.Signal.ToString());
-            if (context.Signal == PosixSignal.SIGHUP)
-            {
-                // The host does not shut down gracefully on SIGHUP; the record is written here.
-                journal.RecordStop();
-            }
+            // Written when the signal arrives, not only when the host has stopped: a service manager that ends the process
+            // before the graceful shutdown is through (launchd's exit timeout) must not leave the run without a record.
+            // The host does not shut down gracefully on SIGHUP at all.
+            journal.RecordStop(ActiveBuilds());
         }));
     }
     catch (Exception e) when (e is PlatformNotSupportedException or IOException)
@@ -385,12 +384,11 @@ foreach (var signal in (PosixSignal[])[PosixSignal.SIGTERM, PosixSignal.SIGINT, 
     }
 }
 
-// Written when the host has stopped, not when it starts to: the host's own signal handler may run before the one above,
-// and the record should name the signal.
+// A signal wrote the record already when it arrived (above); this covers a stop without one (the host's own shutdown).
 app.Lifetime.ApplicationStopped.Register(() =>
 {
     var active = buildQueue.Active();
-    var stop = journal.RecordStop(active.Count > 0 ? $"{active.Count} build(s) queued or running: {string.Join(", ", active.Select(b => $"{b.Id} {b.State} ({b.Owner})"))}" : null);
+    var stop = journal.RecordStop(ActiveBuilds()) ?? journal.LastStop;
     app.Logger.LogInformation(
         "octo-devstack {Date}: STOP pid {Pid}, version {Version}, commit {Commit}, trigger: {Trigger} (the sender of a signal is not available to the process). " +
         "Running services keep running and are adopted by the next start; {Builds}",
@@ -404,6 +402,13 @@ app.Logger.LogInformation("octo-devstack on {Url}/mcp, status page {Url}/, confi
 await app.RunAsync();
 GC.KeepAlive(signals);
 return 0;
+
+// The builds that go on or wait across the stop, for the stop record.
+string? ActiveBuilds()
+{
+    var active = buildQueue.Active();
+    return active.Count > 0 ? $"{active.Count} build(s) queued or running: {string.Join(", ", active.Select(b => $"{b.Id} {b.State} ({b.Owner})"))}" : null;
+}
 
 static bool IsLoopback(string host) =>
     host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
@@ -475,6 +480,8 @@ internal static class ServerInstructions
         "service_env, lease_status, test_lock, infra_status, daemon_status, setup_check. " +
         "Only with the developer's go: base_build kind=range (publish=true: it changes the base lane's 999.0.0 packages for every session; a " +
         "lane builds its library changes into its own feed instead) and kind=all (confirm=true, 30-90 min), lease_release(force=true), and " +
+        "stopLaneStacks=true - a base lane build that would stop lane stacks is refused with each lane, its services, owner and session " +
+        "until it is given; it starts them again after a successful build, and stack_attention shows a lane stack it left stopped - and " +
         "every admin_* tool (devstack.yaml, profiles, slots). Never restart the shared daemon while daemon_status restart.safe is false " +
         "unless the developer says so. octo-devstack never stops processes it did not start (except non-interactive Start-Octo stacks for " +
         "kind=all with stopExternal=true); the kind infrastructure (MongoDB, CrateDB, RabbitMQ) is not managed here. " +
