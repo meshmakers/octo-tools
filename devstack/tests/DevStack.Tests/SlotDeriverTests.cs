@@ -138,7 +138,7 @@ public sealed class SlotDeriverTests
                                        services:
                                          identityServices:
                                            repo: octo-identity-services
-                                           start: dotnet run
+                                           args: [x]
                                        environment:
                                          OCTO_OTHER: "x"
                                        """);
@@ -159,7 +159,7 @@ public sealed class SlotDeriverTests
         var serviceEnv = layer == "service" ? "    env: { " + key + ": \"false\" }\n" : "";
         var environment = layer == "environment" ? key + ": \"false\"" : "OCTO_OTHER: \"x\"";
         var config = ConfigStore.Parse(
-            "services:\n  identityServices:\n    repo: octo-identity-services\n    start: dotnet run\n" + serviceEnv +
+            "services:\n  identityServices:\n    repo: octo-identity-services\n    args: [x]\n" + serviceEnv +
             "environment:\n  " + environment + "\n");
         var request = layer == "request"
             ? new Dictionary<string, string?> { [key] = "false" }
