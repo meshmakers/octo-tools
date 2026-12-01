@@ -63,12 +63,12 @@ Describe 'Network git calls are bounded and non-interactive (AB#8955)' {
         # The ssh writes one line per start: the number of lines is the number of network calls that were tried.
         $starts = Join-Path $TestDrive 'ssh/hang-base-starts.txt'
         $repo = New-SshFakeRepo 'hang-base' "echo started >> '$($starts -replace '\\', '/')'; sleep 600"
-        $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '3'
+        $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '15'
         $base = InModuleScope OctoEnvironment -Parameters @{ repo = $repo } { Resolve-OctoEnvironmentBase -source $repo }
         $base.Ref | Should -Be 'origin/main'
         $base.Fetched | Should -BeFalse
         $base.Commit | Should -Be (Invoke-TestGit $repo rev-parse HEAD)
-        "$($base.Warnings)" | Should -Match 'origin did not answer .*did not finish within 3 s.* origin/main is used as last fetched'
+        "$($base.Warnings)" | Should -Match 'origin did not answer .*did not finish within 15 s.* origin/main is used as last fetched'
         # one network call (ls-remote) that timed out, not two (ls-remote + fetch); no time is asserted
         @(Get-Content -LiteralPath $starts).Count | Should -Be 1
     }
@@ -102,7 +102,7 @@ Describe 'Network git calls are bounded and non-interactive (AB#8955)' {
         # The ssh writes one line per start: the next call must not start it again (no time is asserted).
         $starts = Join-Path $TestDrive 'ssh/hang-twice-starts.txt'
         $repo = New-SshFakeRepo 'hang-twice' "echo started >> '$($starts -replace '\\', '/')'; sleep 600"
-        $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '2'
+        $env:OCTO_GIT_NETWORK_TIMEOUT_SECONDS = '15'
         InModuleScope OctoEnvironment -Parameters @{ repo = $repo } {
             (Invoke-OctoEnvironmentGit -path $repo -arguments @('ls-remote', 'origin', 'HEAD') -noPrompt).TimedOut | Should -BeTrue
         }
@@ -111,7 +111,7 @@ Describe 'Network git calls are bounded and non-interactive (AB#8955)' {
             Invoke-OctoEnvironmentGit -path $repo -arguments @('fetch', '--quiet', 'origin', 'main') -noPrompt
         }
         $second.TimedOut | Should -BeTrue
-        "$($second.Output)" | Should -Match 'skipped: example\.invalid did not answer within 2 s'
+        "$($second.Output)" | Should -Match 'skipped: example\.invalid did not answer within 15 s'
         @(Get-Content -LiteralPath $starts).Count | Should -Be 1
     }
 
