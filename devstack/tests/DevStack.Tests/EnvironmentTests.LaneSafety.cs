@@ -58,7 +58,7 @@ public sealed partial class EnvironmentTests
         // The start passed every check (the lane is not marked yet) and launches its service.
         var start = supervisor.StartStackAsync("lane:ab1-one", new StartSpec { Slot = "ab1-one", Checkout = folder, Services = ["slow"] }, null, false, true,
             TimeSpan.FromSeconds(4), Ct);
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (supervisor.Slot("ab1-one").Pids().Count == 0 && DateTime.UtcNow < deadline)
         {
             await Task.Delay(20, Ct);

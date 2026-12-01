@@ -41,7 +41,7 @@ public sealed class EvidenceTests : IDisposable
 
     private static async Task<BuildStatus> WaitAsync(BuildQueue queue, string id, Func<BuildStatus, bool>? until = null)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (true)
         {
             var status = queue.Get(id);

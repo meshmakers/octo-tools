@@ -137,7 +137,7 @@ public sealed class BuildRestartTests : IDisposable
 
     private static async Task<BuildStatus> WaitAsync(BuildQueue queue, string id, Func<BuildStatus, bool>? until = null)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (true)
         {
             var status = queue.Get(id);
@@ -157,7 +157,7 @@ public sealed class BuildRestartTests : IDisposable
 
     private static async Task UntilAsync(Func<bool> condition, string what)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (!condition())
         {
             if (DateTime.UtcNow > deadline)

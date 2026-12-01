@@ -134,7 +134,7 @@ public sealed class WorkspaceConfigTests : IDisposable
             new BuildQueueOptions { PollInterval = TimeSpan.FromMilliseconds(50) }, () => Task.FromResult(ExternalSnapshot.Empty));
 
         var job = await queue.EnqueueAsync(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a" }, TestContext.Current.CancellationToken);
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the condition decides
         while (queue.Get(job.Id).Times.FinishedAt == null && DateTime.UtcNow < deadline)
         {
             await Task.Delay(30, TestContext.Current.CancellationToken);

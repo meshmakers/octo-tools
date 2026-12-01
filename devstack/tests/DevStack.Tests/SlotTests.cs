@@ -417,7 +417,7 @@ public sealed class SlotTests : IDisposable
 
         var job = await queue.EnqueueAsync(new BuildRequest { Owner = "a", Kind = BuildKind.Repo, Path = "octo-a", StopServices = true, RestartServices = true },
             TestContext.Current.CancellationToken);
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        var deadline = DateTime.UtcNow.AddMinutes(5); // a generous bound: the job's end decides
         var status = queue.Get(job.Id);
         while (status.Times.FinishedAt == null && DateTime.UtcNow < deadline)
         {

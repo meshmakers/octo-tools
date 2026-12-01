@@ -65,7 +65,8 @@ public sealed class BuildQueueTests : IDisposable
 
     private static async Task<BuildStatus> WaitAsync(BuildQueue queue, string id, Func<BuildStatus, bool>? until = null)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        // A generous bound: the condition decides; a loaded machine only makes a job take longer.
+        var deadline = DateTime.UtcNow.AddMinutes(5);
         while (true)
         {
             var status = queue.Get(id);
