@@ -131,6 +131,9 @@ public sealed class SlotDataCleanup(ConfigStore store, StackSupervisor superviso
             throw new InvalidOperationException($"Index {index} has no slot prefix; the data of the shared stack is never dropped.");
         }
 
+        // Only a prefix that provably is this daemon's (its claim; a development daemon: not listed by the shared daemon).
+        supervisor.Ownership?.CheckDestructive(slot, $"Dropping the data of slot '{slot.Name}' (index {index}, prefix {slot.Prefix})");
+
         // A stack or lane of the same name exists again (a new index): the names that follow the slot's name (state folder,
         // octo-cli installation and contexts, lane folder) are its own now. Asked again right before each step that removes
         // such a name, so one created while the stores were dropped is seen.
@@ -167,6 +170,7 @@ public sealed class SlotDataCleanup(ConfigStore store, StackSupervisor superviso
         if (complete)
         {
             supervisor.FreeRetiredIndex(index);
+            supervisor.Ownership?.Release(slot.Prefix);
         }
         else
         {

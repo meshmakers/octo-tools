@@ -258,8 +258,9 @@ public sealed class StackSupervisor
     /// <param name="claims">Lane claims of the local stack; null keeps no claims (tests).</param>
     /// <param name="checks">Infrastructure and octo-cli checks; null skips them (tests).</param>
     /// <param name="leases">The leases of all slots; null: a registry around <paramref name="lease"/>.</param>
+    /// <param name="ownership">Which slot prefixes are this daemon's (claims, development daemon guards); null: none (tests).</param>
     public StackSupervisor(ConfigStore store, LeaseManager lease, StateStore state, ILogger<StackSupervisor> logger, ExternalDetector? external = null,
-        LaneClaims? claims = null, PreStartChecks? checks = null, LeaseRegistry? leases = null)
+        LaneClaims? claims = null, PreStartChecks? checks = null, LeaseRegistry? leases = null, SlotOwnership? ownership = null)
     {
         _store = store;
         _logger = logger;
@@ -267,7 +268,8 @@ public sealed class StackSupervisor
         _checks = checks;
         State = state;
         Leases = leases ?? new LeaseRegistry(lease);
-        Registry = new SlotRegistry(store, state);
+        Ownership = ownership;
+        Registry = new SlotRegistry(store, state, ownership);
         Validator = new SlotValidator(() => Runs);
         Artifacts = new SlotArtifacts();
         _external = external ?? new ExternalDetector(store);
@@ -289,6 +291,9 @@ public sealed class StackSupervisor
     public LaneChanges Changes { get; } = new();
 
     public SlotRegistry Registry { get; }
+
+    /// <summary>Which slot prefixes are this daemon's: every data drop, lane removal and lane stack start asks it first; null in tests.</summary>
+    public SlotOwnership? Ownership { get; }
 
     internal SlotValidator Validator { get; }
 

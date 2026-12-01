@@ -676,6 +676,18 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
             throw new InvalidOperationException($"lane_remove keepForeign needs Remove-OctoEnvironment -keepForeign: {EnvironmentCapabilities.TooOld}.");
         }
 
+        // Before anything is touched: a development daemon never removes a lane the shared daemon lists, and no daemon removes a
+        // lane whose data it would drop unless the slot's prefix provably is its own (SlotOwnership).
+        if (supervisor.Ownership is { } ownership)
+        {
+            ownership.CheckLaneRemove(name, env.Slot);
+            var own = supervisor.Registry.Known().FirstOrDefault(k => k.Slot.Name == env.Slot);
+            if (own.Slot != null && own.Origin == "created" && !keepData)
+            {
+                ownership.CheckDestructive(own.Slot, $"lane_remove of '{name}' with the data of its stack");
+            }
+        }
+
         // AB#9673: marked first - every session of the lane acts as the lane, so its lease does not keep them out. From here
         // on nothing new starts on it; the mark ends in the finally, whatever the removal did.
         using var removing = supervisor.Removals.Begin(env.Name, owner, LeaseSession.Of(owner), env.Slot, [env.Path, ..env.RepoPaths().Values]);

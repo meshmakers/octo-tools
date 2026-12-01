@@ -1464,6 +1464,39 @@ real ports and build in the real lanes. To use it from Claude Code:
 Restart tests (kill the development daemon while a build runs, start it again) belong there; the shared daemon follows
 the rule in "Restarting the daemon".
 
+### Which data a development daemon may touch
+
+Every daemon of a machine shares the kind infrastructure (MongoDB, RabbitMQ, CrateDB), and a slot's data names follow
+its prefix (system database `OctoSystem_<prefix>`, tenant databases `<prefix>_<tenant>`, queues `<prefix>-...`, schemas
+`<prefix>_<tenant>`). A development daemon's slot table is its own, so without a guard it could hand out a prefix a lane
+stack of the shared daemon holds and drop that lane stack's data on `lane_remove` - this happened once. The rule
+(`SlotOwnership`): **a daemon drops, starts or hands out a slot prefix only when it provably is its own.**
+
+- **Prefixes.** A development daemon's slots use `d<index>` (the shared daemon's `s<index>`) and skip every index, port
+  offset and prefix the shared daemon lists - created, retired, with a stack or lease (its `state.json`) or configured
+  (its `devstack.yaml`). A configured slot of `devstack.dev.yaml` without a prefix gets `d<index>` too.
+- **Claims.** Each slot prefix is claimed machine-wide in `~/.local/state/octo-devstack-slots/<prefix>.json` by the state
+  folder of the daemon that created the slot (at creation, at a stack start, and at daemon start for the slots it has).
+  No daemon - the shared one included - drops, starts or hands out a prefix another daemon claims; the claim goes when
+  the data was dropped completely.
+- **Refused on a development daemon:** a data drop (`lane_remove`, `admin_slot_drop_data`) of a slot the shared daemon
+  lists or that it holds no claim for (data it cannot show it created); `lane_remove` of a lane the shared daemon lists
+  (a lane folder in the same rootPath), before anything is touched; a stack start of a slot that overlaps one of the
+  shared daemon's. The answer names the holder.
+- **Fail closed.** When the shared daemon's `state.json` (or `devstack.yaml`) is missing, corrupt or unreadable, a
+  development daemon refuses every data drop, slot creation and lane stack start; it only reads that file, never moves
+  or repairs it. An unreadable claims folder refuses the same on every daemon.
+- **Who counts as a development daemon.** One started with `--dev` (or a Debug build), and any second daemon that is
+  neither run by the service manager (octo-tools' LaunchAgent or unit) nor on the shared state folder
+  `~/.local/state/octo-devstack` (e.g. a Release build started by hand with `OCTO_DEVSTACK_STATE` set to another folder):
+  it says so at its start and keeps these rules. The shared state folder is that fixed path - `OCTO_DEVSTACK_STATE` names
+  the folder of whichever daemon reads it. A development daemon claims only its own `d` prefixes; a slot from before
+  these rules (an `s` prefix in its state) stays unclaimed, so it is neither dropped nor started.
+- **No silent sharing.** A development daemon refuses to start on the shared daemon's state folder (e.g. `--dev` with
+  `--state ~/.local/state/octo-devstack`). On the shared daemon's `rootPath` it starts with a warning (console, daemon log,
+  `GET /health` `sharesRootPath`): its lanes are folders the shared daemon lists too. Use a rootPath of its own for
+  anything beyond read-only checks.
+
 The tests start only harmless processes in temp folders - `pwsh -NoProfile` on every OS (`Start-Sleep`, small scripts;
 one script for all systems, pwsh is required anyway) - and never start an OctoMesh service, load octo-tools or touch a
 real lane. The Windows logic (command-line quoting, TCP table parsing, adoption checks, process scan, stop) is

@@ -1366,6 +1366,8 @@ public sealed class SlotRun
         if (!Slot.IsDefault)
         {
             SlotValidator.CheckAgainstDefault(Slot, config, claim);
+            // Never a prefix another daemon of the machine claims or (development daemon) the shared daemon lists.
+            _host.Ownership?.CheckStart(Slot);
         }
 
         await _host.Validator.AdmitAsync(this, claim, cancellationToken);
