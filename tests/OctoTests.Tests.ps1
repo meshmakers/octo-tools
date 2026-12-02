@@ -1481,6 +1481,74 @@ Describe 'Invoke-OctoTestRun' {
         }
     }
 
+    Context 'Configured test providers' {
+        BeforeEach {
+            $manifestPath = Join-Path $ws.Repo '.octo-test-providers.json'
+            $suitePath = Join-Path $ws.Repo 'python-suite'
+            $null = New-Item -ItemType Directory -Path $suitePath -Force
+            $manifest = @{
+                version = 1
+                projects = @(
+                    @{ name = 'PythonSuite'; provider = 'python-unittest'; startDirectory = 'python-suite'; pattern = 'test_*.py' }
+                    @{ name = 'ClaudeValidate'; provider = 'claude-plugin-validate' }
+                    @{ name = 'ClaudeTest'; provider = 'claude-plugin-test' }
+                )
+            }
+            $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath
+        }
+        AfterEach {
+            Remove-Item -LiteralPath $manifestPath, $suitePath -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'runs only the selected Claude project and uses its native exit status' {
+            Mock -ModuleName OctoTests Invoke-OctoConfiguredTest { return 7 } -ParameterFilter { $project.Runner -eq 'claude-plugin-test' }
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -project ClaudeTest -lockPath $script:LockPath -Json)
+            Should -Invoke -ModuleName OctoTests Invoke-OctoConfiguredTest -Exactly 1 -ParameterFilter { $project.Runner -eq 'claude-plugin-test' }
+            $doc.data.projects.Count | Should -Be 1
+            $doc.data.projects[0].exitCode | Should -Be 7
+            $doc.data.projects[0].state | Should -Be 'error'
+            $doc.data.failedStep | Should -Be 'tests'
+        }
+
+        It 'runs real Python fixture tests and refuses an empty suite' -Skip:(-not (Get-Command python3 -CommandType Application -ErrorAction SilentlyContinue)) {
+            @'
+import unittest
+
+class Fixture(unittest.TestCase):
+    def test_passes(self):
+        self.assertEqual(4, 2 + 2)
+'@ | Set-Content -LiteralPath (Join-Path $suitePath 'test_fixture.py')
+            $arguments = @{ branch = 'branches/main'; repo = 'sample-services'; project = 'PythonSuite'; lockPath = $script:LockPath; Json = $true }
+            $passing = Get-Doc (Invoke-OctoTestRun @arguments)
+            $passing.data.success | Should -BeTrue
+            $passing.data.projects[0].runner | Should -Be 'python-unittest'
+            Get-Content -LiteralPath $passing.data.projects[0].logFile -Raw | Should -Match 'Ran 1 test in'
+            Remove-Item -LiteralPath (Join-Path $suitePath 'test_fixture.py')
+            $empty = Get-Doc (Invoke-OctoTestRun @arguments)
+            $empty.data.success | Should -BeFalse
+            $empty.data.projects[0].state | Should -Be 'noTests'
+        }
+
+        It 'refuses a configured suite selection with <Mode>' -ForEach @(
+            @{ Mode = 'filter'; Options = @{ filter = 'Anything' } }
+            @{ Mode = 'rerunFailed'; Options = @{ rerunFailed = $true } }
+        ) {
+            Mock -ModuleName OctoTests Invoke-OctoConfiguredTest { throw 'must not run' }
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -project ClaudeValidate -lockPath $script:LockPath -Json @Options)
+            $doc.data.success | Should -BeFalse
+            $doc.data.projects[0].note | Should -Match 'whole configured suite'
+            Should -Invoke -ModuleName OctoTests Invoke-OctoConfiguredTest -Exactly 0
+        }
+
+        It 'rejects unsafe configuration before any provider starts' {
+            $manifest.projects[0].startDirectory = '../outside'
+            $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -Json)
+            $doc.data.failedStep | Should -Be 'preflight'
+            $doc.data.error | Should -Match 'repository-relative startDirectory'
+        }
+    }
+
     Context 'Pester tests of a repository (AB#9808)' {
         BeforeEach {
             Set-Content -Path (Join-Path $ws.Repo 'tests/Sample.Tests.ps1') -Value "Describe 'x' { It 'y' { 1 | Should -Be 1 } }"

@@ -395,6 +395,34 @@ public sealed class TestRunTests : IDisposable
             .Single().BuildReason.Should().Be("source changed after the last build (x.cs)", "only a missing build output is explained");
     }
 
+    [Theory]
+    [InlineData("python-unittest", "passed", 0, true, true)]
+    [InlineData("claude-plugin-validate", "passed", 0, true, true)]
+    [InlineData("claude-plugin-test", "passed", 0, true, true)]
+    [InlineData("mtp", "passed", 0, true, false)]
+    [InlineData("python-unittest", "noTests", 5, false, false)]
+    [InlineData("claude-plugin-test", "passed", 1, true, false)]
+    [InlineData("claude-plugin-test", "passed", null, true, false)]
+    public async Task Zero_count_suites_require_a_successful_native_exit_from_an_explicit_provider(
+        string runner, string state, int? exitCode, bool projectSuccess, bool expectedSuccess)
+    {
+        var data = JsonSerializer.Serialize(new
+        {
+            success = true, exitCode = 0, repo = "octo-a",
+            projects = new[] { new { project = "ConfiguredSuite", runner, state, exitCode, success = projectSuccess, total = 0 } }
+        });
+        _fake.Build = (_, _, _) => Task.FromResult(FakePwsh.Ok("Invoke-OctoTestRun", data));
+        var queue = Create();
+
+        var done = await WaitAsync(queue, (await queue.EnqueueAsync(Tests("octo-a"), Ct)).Id);
+
+        done.State.Should().Be(expectedSuccess ? "succeeded" : "failed");
+        if (expectedSuccess)
+        {
+            done.Outcome?.Summary.Should().Be("1 configured suite(s) passed by CLI exit status");
+        }
+    }
+
     [Fact]
     public async Task A_project_that_runs_no_test_without_a_filter_fails_the_run()
     {

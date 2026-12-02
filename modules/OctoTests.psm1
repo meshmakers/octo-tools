@@ -776,6 +776,93 @@ function Get-OctoPesterTestProjects {
         })
 }
 
+function Get-OctoConfiguredTestProjects {
+    param([string]$repositoryPath)
+
+    $manifest = Get-Item -LiteralPath (Join-Path $repositoryPath '.octo-test-providers.json') -Force -ErrorAction SilentlyContinue
+    if ($null -eq $manifest) { return }
+    if ($manifest.PSIsContainer -or $manifest.LinkType -or $manifest.Length -gt 16384) {
+        throw 'Expected a regular .octo-test-providers.json file of at most 16 KiB.'
+    }
+    $configuration = Get-Content -LiteralPath $manifest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+    if ($configuration -isnot [System.Collections.IDictionary] -or $configuration.Count -ne 2 -or
+        $configuration['version'] -isnot [long] -or $configuration['version'] -ne 1 -or
+        $configuration['projects'] -isnot [array] -or $configuration['projects'].Count -notin 1..16) {
+        throw 'Expected version 1 and 1 to 16 projects in .octo-test-providers.json.'
+    }
+    $names = @{}
+    foreach ($entry in $configuration['projects']) {
+        if ($entry -isnot [System.Collections.IDictionary] -or $entry['name'] -isnot [string] -or
+            $entry['name'] -cnotmatch '\A[A-Za-z][A-Za-z0-9_-]{0,62}\z' -or
+            $entry['name'] -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$' -or
+            $entry['provider'] -isnot [string] -or $names.ContainsKey($entry['name'])) {
+            throw 'Invalid or duplicate test project name or invalid provider in .octo-test-providers.json.'
+        }
+        $name = $entry['name']
+        $names[$name] = $true
+        $runner = $entry['provider']
+        $startDirectory = $null
+        $pattern = $null
+        switch -CaseSensitive ($runner) {
+            'python-unittest' {
+                $startDirectory = $entry['startDirectory']
+                $pattern = $entry['pattern']
+                if ($entry.Count -ne 4 -or $startDirectory -isnot [string] -or $startDirectory.Length -gt 240 -or
+                    $startDirectory -cnotmatch '\A[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\z' -or
+                    $pattern -isnot [string] -or $pattern -cnotin @('test*.py', 'test_*.py')) {
+                    throw "Project '$name' needs a repository-relative startDirectory and pattern test*.py or test_*.py."
+                }
+                $directory = $repositoryPath
+                foreach ($segment in $startDirectory.Split('/')) {
+                    $directory = Join-Path $directory $segment
+                    $item = Get-Item -LiteralPath $directory -ErrorAction SilentlyContinue
+                    if ($null -eq $item -or -not $item.PSIsContainer -or $item.LinkType) {
+                        throw "Project '$name' startDirectory must be an existing directory inside the repository with no symbolic links."
+                    }
+                }
+            }
+            { $_ -cin @('claude-plugin-validate', 'claude-plugin-test') } {
+                if ($entry.Count -ne 2) { throw "Project '$name' accepts only name and provider." }
+            }
+            default { throw "Unsupported test provider for project '$name' in .octo-test-providers.json." }
+        }
+        [pscustomobject]@{
+            Kind = 'configured'; Runner = $runner; Name = $name; Path = $manifest.FullName
+            RelativePath = $name; Directory = $repositoryPath; StartDirectory = $startDirectory; Pattern = $pattern
+            AssemblyName = $name; Docker = $false; DockerReason = $null; ProjectReferences = @()
+        }
+    }
+}
+
+function Test-OctoConfiguredTestProject {
+    param($project)
+    return ($null -ne $project.PSObject.Properties['Kind'] -and $project.Kind -eq 'configured')
+}
+
+function Invoke-OctoConfiguredTest {
+    param($project, [string]$logFile)
+
+    $command = if ($project.Runner -eq 'python-unittest') { 'python3' } else { 'claude' }
+    $tool = Get-Command -Name $command -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $tool) {
+        "Invoke-OctoTestRun: required test executable '$command' was not found on PATH." | Add-Content -LiteralPath $logFile
+        return 127
+    }
+    $arguments = switch ($project.Runner) {
+        'python-unittest' { @('-B', '-m', 'unittest', 'discover', '-s', $project.StartDirectory, '-p', $project.Pattern, '-v') }
+        'claude-plugin-validate' { @('plugin', 'validate', '.') }
+        'claude-plugin-test' { @('plugin', 'test', '.') }
+    }
+    Push-Location -LiteralPath $project.Directory
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        "Invoke-OctoTestRun: $command $($arguments -join ' ')" | Add-Content -LiteralPath $logFile
+        & $tool.Source @arguments *>> $logFile
+        return $LASTEXITCODE
+    }
+    finally { Pop-Location }
+}
+
 function Test-OctoPesterTestProject {
     param($project)
     return ($null -ne $project.PSObject.Properties['Kind'] -and $project.Kind -eq 'pester')
@@ -1796,7 +1883,14 @@ function Invoke-OctoTestRun {
         $repo = $target.Repo
         $allProjects = @(Get-OctoTestProjects -repositoryPath $target.RepoPath) + @(Get-OctoFrontendTestProjects -repositoryPath $target.RepoPath) +
             @(Get-OctoPesterTestProjects -repositoryPath $target.RepoPath)
-        if ($allProjects.Count -eq 0) { throw "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference, and no Angular workspace with a ""test"" script in its package.json, and no tests/*.Tests.ps1, below $($target.RepoPath))." }
+        $configured = @(Get-OctoConfiguredTestProjects -repositoryPath $target.RepoPath)
+        foreach ($entry in $configured) {
+            if ($entry.Name -in $allProjects.Name -or $entry.Name -in $allProjects.RelativePath) {
+                throw "Configured test project '$($entry.Name)' conflicts with a discovered test project."
+            }
+        }
+        $allProjects += $configured
+        if ($allProjects.Count -eq 0) { throw "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference, and no Angular workspace with a ""test"" script in its package.json, no tests/*.Tests.ps1, and no configured test provider below $($target.RepoPath))." }
         $selected = $allProjects
         if (@($project | Where-Object { $_ }).Count -gt 0) {
             $names = @($project | Where-Object { $_ } | ForEach-Object { (Resolve-OctoTestProject -name $_ -projects $allProjects).Name })
@@ -1825,7 +1919,13 @@ function Invoke-OctoTestRun {
         $excluded = @()
         $excludeNote = $null
         $pesterEntry = Test-OctoPesterTestProject $entry
-        if ($pesterEntry) {
+        $configuredEntry = Test-OctoConfiguredTestProject $entry
+        if ($configuredEntry) {
+            if ($rerunFailed -or $filter) {
+                $noMatch = "$($entry.Runner) runs a whole configured suite; select -project $($entry.Name) without -filter or -rerunFailed"
+            }
+        }
+        elseif ($pesterEntry) {
             # Pester runs whole test files: its filter is a file selection, and the failed tests of a last result do not
             # reach it (a file reruns with -filter <file>).
             if ($rerunFailed) { $skip = 'Pester runs whole test files; -rerunFailed does not apply - rerun a file with -filter <file name>' }
@@ -1869,6 +1969,9 @@ function Invoke-OctoTestRun {
         }
         elseif ($pesterEntry) {
             [pscustomobject]@{ Current = $true; Reason = 'Pester tests: nothing to build' }
+        }
+        elseif ($configuredEntry) {
+            [pscustomobject]@{ Current = $true; Reason = 'configured suite: no separate build' }
         }
         else {
             switch ($build) {
@@ -2166,13 +2269,14 @@ function Invoke-OctoTestRun {
             [void][IO.Directory]::CreateDirectory($runPath)
             $frontend = Test-OctoFrontendTestProject $item.Project
             $pester = Test-OctoPesterTestProject $item.Project
+            $configuredEntry = Test-OctoConfiguredTestProject $item.Project
             $pesterResult = Join-Path $runPath 'pester-result.json'
             $pesterMissing = $null
             $pesterNote = $null
-            $logFile = Join-Path $runPath $(if ($frontend) { 'ng-test.log' } elseif ($pester) { 'pester-test.log' } else { 'dotnet-test.log' })
+            $logFile = Join-Path $runPath $(if ($frontend) { 'ng-test.log' } elseif ($pester) { 'pester-test.log' } elseif ($configuredEntry) { "$($item.Runner).log" } else { 'dotnet-test.log' })
             $result.resultsPath = $runPath
             $result.logFile = $logFile
-            & $emit 'testProjectStart' ([ordered]@{ repo = $repo; project = $name; index = $index; count = $plan.Count; runner = $item.Runner; docker = $item.Docker; noBuild = $item.NoBuild; buildReason = $item.BuildReason; calls = $(if ($frontend) { 1 } else { @($item.Calls).Count }) })
+            & $emit 'testProjectStart' ([ordered]@{ repo = $repo; project = $name; index = $index; count = $plan.Count; runner = $item.Runner; docker = $item.Docker; noBuild = $item.NoBuild; buildReason = $item.BuildReason; calls = $(if ($frontend -or $configuredEntry) { 1 } else { @($item.Calls).Count }) })
             if (-not $Json) {
                 $mode = if ($item.NoBuild) { '--no-build' } else { "builds first: $($item.BuildReason)" }
                 Write-Host "==> $name ($mode)$(if ($item.Docker) { ' [test lock held]' })" -ForegroundColor Cyan
@@ -2204,6 +2308,12 @@ function Invoke-OctoTestRun {
                     try { $exitCode = Invoke-OctoPesterTest -directory $item.Project.Directory -resultFile $pesterResult -logFile $logFile -path @($item.PesterFiles) -includePassed:$includePassed }
                     finally { $null = Set-OctoBuildEnvironment -environment $runEnvironment }
                 }
+            }
+            elseif ($configuredEntry) {
+                Restore-OctoBuildEnvironment -saved $savedEnvironment
+                try { $exitCode = Invoke-OctoConfiguredTest -project $item.Project -logFile $logFile }
+                finally { $null = Set-OctoBuildEnvironment -environment $runEnvironment }
+                "Invoke-OctoTestRun: $($item.Runner) exit code $exitCode" | Add-Content -LiteralPath $logFile
             }
             $mtp = $item.Runner -eq 'mtp'
             foreach ($testCall in @($(if (-not $frontend) { $item.Calls }))) {
@@ -2282,11 +2392,21 @@ function Invoke-OctoTestRun {
                 $result.passedTruncated = $result.passed -gt @($result.passedTests).Count
             }
             $filteredRun = [bool]$filter -or $null -ne $item.RerunCount
-            if ($result.failed -gt 0) { $result.state = 'failed' }
+            $emptyUnittest = $configuredEntry -and $item.Runner -eq 'python-unittest' -and $exitCode -in @(0, 5) -and
+                (Select-String -LiteralPath $logFile -Pattern '^Ran 0 tests? in ' -Quiet)
+            if ($emptyUnittest) {
+                $result.state = 'noTests'
+                $result.note = 'unittest reported an empty suite'
+            }
+            elseif ($result.failed -gt 0) { $result.state = 'failed' }
             elseif ($exitCode -ne 0) {
                 # No failed test, but dotnet failed: the build broke, the test host crashed, or no TRX was written.
                 $result.state = 'error'
                 foreach ($line in @(Get-OctoTestLogErrors -logFile $logFile)) { if (-not $errors.Contains($line)) { $errors.Add($line) } }
+            }
+            elseif ($configuredEntry) {
+                $result.state = 'passed'
+                $result.note = 'CLI exit status only; this provider does not report structured test counts'
             }
             elseif ($result.total -eq 0 -and $filteredRun) {
                 # Not a failure of this project: another project of the run may hold the tests the filter means.

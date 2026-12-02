@@ -740,6 +740,28 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   named as always, passed ones with `includePassed=true`. A term that matches no file, or a runner expression (`FullyQualifiedName~X`, `/*/*/X/*`),
   makes the project `noMatch` with a note naming the known files - the run never tests less than asked for. Name
   `project=["Pester"]` with it: otherwise the .NET projects of the repository get the same text as their filter.
+- **Configured Python and Claude suites.** Opt in with `.octo-test-providers.json` in the repository root.
+  For example:
+
+  ```json
+  {
+    "version": 1,
+    "projects": [
+      {"name": "pm-unit", "provider": "python-unittest", "startDirectory": "scripts", "pattern": "test*.py"},
+      {"name": "claude-plugin-validate", "provider": "claude-plugin-validate"},
+      {"name": "claude-plugin-test", "provider": "claude-plugin-test"}
+    ]
+  }
+  ```
+
+  The manifest declares at most 16 projects with unique names. Python directories must exist inside the repository
+  without symbolic links. The allowed patterns are `test*.py` and `test_*.py`. The predefined commands run from the
+  repository root: `python3 -B -m unittest discover -s <startDirectory> -p <pattern> -v`, `claude plugin validate .` and
+  `claude plugin test .`. The worker needs those executables on PATH and a Claude version with the selected command.
+  Use these providers with a trusted checkout because Python unittest runs the repository's tests. Select a whole suite
+  by passing its name in `project`, for example `project=["pm-unit"]`. Omit `filter` and `rerunFailed` for these suites.
+  The project log and native exit code record the result. Unittest's empty-suite summary fails the project.
+  These providers have no structured counts, test names or separate build.
 - **Slow tests are left out by default** (octo-tools AB#9829): a run without `filter` and `rerunFailed` leaves out the tests
   with trait `Category=Performance` or `Category=Stress` - the wall-clock budget and memory-pressure tests that CI leaves
   out as well (`--filter "Category!=Performance&Category!=Stress"`) and runs in its performance pipelines. VSTest projects

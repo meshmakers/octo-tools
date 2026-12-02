@@ -236,6 +236,9 @@ Invoke-OctoTestRun -branch branches/main -repo octo-asset-repo-services -WhatIf
 Get-OctoTestLock
 ```
 
+Repositories can opt in to Python unittest and Claude plugin checks through a root `.octo-test-providers.json`.
+Select the configured suite with `-project <name>`. See [Running tests](docs/running-tests.md) for the supported selectors and results.
+
 - **No full rebuild.** A project whose build is current runs with `--no-build`. Otherwise `dotnet test` builds it
   incrementally first and the output says why (a source file changed, a referenced project or a lane package was
   rebuilt, no build output). `-build Always` / `-build Never` override the check. The build output is the

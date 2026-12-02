@@ -1399,9 +1399,14 @@ public sealed partial class BuildQueue : IBuildGuard
             RecordTestDurations(job, events);
             var interrupted = result.Canceled || result.TimedOut || result.IdleTimedOut;
             var failedTests = tests.Sum(t => t.Failed ?? 0);
-            if (success && NoTestRan(tests))
+            // Configured suites report a native exit code in the final cmdlet result instead of structured case counts.
+            var exitOnlyPassed = (data?["projects"] as JsonArray ?? []).OfType<JsonObject>().Count(entry =>
+                BuildPlanner.Str(entry["runner"]) is ("python-unittest" or "claude-plugin-validate" or "claude-plugin-test") &&
+                BuildPlanner.Str(entry["state"]) == "passed" && BuildPlanner.Bool(entry["success"]) == true &&
+                BuildPlanner.Num(entry["exitCode"]) == 0);
+            if (success && exitOnlyPassed == 0 && NoTestRan(tests))
             {
-                // AB#9808: a run in which no test ran is never green (b383: a rerunFailed whose last results held no failed test).
+                // A run without any test evidence is never green (e.g. rerunFailed with no failed tests).
                 success = false;
                 failedStep = "tests";
                 summary = tests.Count == 0
@@ -1410,9 +1415,13 @@ public sealed partial class BuildQueue : IBuildGuard
             }
             else if (success)
             {
-summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => t.State is "passed" or "noTests")} project(s)" +
-                          (tests.Sum(t => t.Skipped ?? 0) is > 0 and var skipped ? $", {skipped} skipped" : "") +
-                          (tests.Count(t => t.State == "noMatch") is > 0 and var noMatch ? $"; the filter matched nothing in {noMatch} project(s)" : "");
+                var counted = tests.Count(t => t.State is "passed" or "noTests") - exitOnlyPassed;
+                summary = counted == 0 && exitOnlyPassed > 0
+                    ? $"{exitOnlyPassed} configured suite(s) passed by CLI exit status"
+                    : $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {counted} project(s)" +
+                      (tests.Sum(t => t.Skipped ?? 0) is > 0 and var skipped ? $", {skipped} skipped" : "") +
+                      (exitOnlyPassed > 0 ? $"; {exitOnlyPassed} configured suite(s) passed by CLI exit status" : "");
+                summary += tests.Count(t => t.State == "noMatch") is > 0 and var noMatch ? $"; the filter matched nothing in {noMatch} project(s)" : "";
             }
             else if (!interrupted)
             {
