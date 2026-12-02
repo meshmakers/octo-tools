@@ -297,6 +297,7 @@ public static class Attention
     {
         "start-octo" => "Start-Octo",
         "orphan" => "Leftover process",
+        "container" => "Container",
         "session" => "Claude Code session",
         _ => origin.LauncherCommand ?? "Another process"
     };

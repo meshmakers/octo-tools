@@ -1670,6 +1670,12 @@ internal sealed class BuildPlanner(
                 repoName = System.IO.Path.GetFileName(repo);
                 startedBy = who;
             }
+            else if (origin?.Kind == "container")
+            {
+                // A process in a container runs from the container's image; with no location in a repository of the
+                // build it holds nothing the build writes.
+                continue;
+            }
             else
             {
                 // Where it runs from is unknown (no working directory from lsof): be conservative and count it when its

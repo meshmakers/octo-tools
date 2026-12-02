@@ -1283,6 +1283,41 @@ public sealed class BuildQueueTests : IDisposable
     }
 
     [Fact]
+    public async Task A_service_in_a_container_with_unknown_working_directory_is_no_conflict_of_a_build()
+    {
+        var (queue, _, _, _) = Create();
+        _external = InContainer(Sleep().Id, repoPath: null);
+
+        var plan = await queue.Plan(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a" });
+
+        plan.Conflicts.Should().BeEmpty("a process in a container (the kind cluster) does not run from the repository the build writes to");
+        plan.Gates.Unmet.Should().BeEmpty();
+        var job = await queue.Enqueue(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a" });
+        job.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_service_in_a_container_that_runs_from_a_repository_of_the_build_is_a_conflict_without_a_stop_hint()
+    {
+        var (queue, _, _, _) = Create();
+        _external = InContainer(Sleep().Id, repoPath: Path.Combine(_checkout.Lane, "octo-a"));
+
+        var plan = await queue.Plan(new BuildRequest { Owner = "s1", Kind = BuildKind.Repo, Path = "octo-a" });
+
+        var conflict = plan.Conflicts.Should().ContainSingle("a container that mounts the repository does run from it").Subject;
+        conflict.StopHint.Should().BeNull("a container runtime is never offered for a stop");
+        conflict.StoppableByDaemon.Should().BeFalse();
+        plan.Gates.Unmet.Should().ContainSingle().Which.Should().NotContain("kill");
+    }
+
+    private ExternalSnapshot InContainer(int pid, string? repoPath)
+    {
+        var origin = new ExternalOrigin("container", "Runs in a container (containerd-shim-runc-v2), not from a worktree", null, null, null, null, false, null, null);
+        var service = new ExternalService("sleeper", pid, [], "sleep", repoPath, null, repoPath, null, null, null, false, null, null, "container:1");
+        return new ExternalSnapshot([service], [new ExternalGroup("container:1", origin, null, null, ["sleeper"], null)]);
+    }
+
+    [Fact]
     public async Task On_Windows_plans_see_external_processes_and_kind_all_needs_skipKill_and_a_lane_scoped_kill()
     {
         _fake.AllPlan = AllPlan();
