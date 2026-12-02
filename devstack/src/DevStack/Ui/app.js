@@ -214,6 +214,7 @@ function originShort(origin) {
     if (!origin) return "Another process";
     if (origin.kind === "start-octo") return "Start-Octo";
     if (origin.kind === "orphan") return "Leftover process";
+    if (origin.kind === "container") return "Container";
     if (origin.kind === "session") return "Claude Code session";
     return origin.launcherCommand || "Another process";
 }

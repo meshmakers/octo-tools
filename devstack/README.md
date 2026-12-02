@@ -597,7 +597,11 @@ and log paths. `include=["raw"]` adds the cmdlets' `-Json` documents and the out
   external group key names them the same way in a note, because the saved profile may lack a service one of them runs.
   A process running a configured service .dll is never left out because its location cannot be read or its repository
   cannot be determined: it is reported without a repository path, and a job whose plan holds that service's repository
-  counts it as a conflict ("could not determine where pid ... runs from"). When the locations cannot be read all at
+  counts it as a conflict ("could not determine where pid ... runs from"). A process with a container runtime among its
+  ancestors (`containerd-shim*`, podman's `conmon`: a pod of the local kind cluster, a docker or podman container) is
+  reported with origin kind `container` and never with a stop hint (AB#10299): stopping its runtime would take the
+  container down, the kind cluster with it. It is a conflict of a job only when its location lies in a repository the job
+  writes to (a container that mounts the worktree); with an unknown location it blocks no build. When the locations cannot be read all at
   once, each process is read on its own: a listener without a service .dll whose location cannot be read is left out
   (`external.skipped`), a service .dll stays reported without a location, a Claude Code session that is no listener
   itself keeps an unknown working directory (one that listens is a listener like any other); a failing read never fails

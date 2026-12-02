@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Meshmakers.Octo.DevStack.Common;
+using Meshmakers.Octo.DevStack.Configuration;
 using Meshmakers.Octo.DevStack.Runtime;
 
 namespace Meshmakers.Octo.DevStack.Tests;
@@ -72,6 +73,72 @@ public class ExternalDetectorTests
         var origin = ExternalDetector.DescribeOrigin(84985, Table(), Files);
         origin.Kind.Should().Be("orphan");
         origin.StopHint.Should().Be(ProcessTree.KillHint(84985));
+    }
+
+    // Shape of a kind cluster on Linux: docker's shim runs the kind node, whose containerd runs a pod through its own shim.
+    private const string KindPs = """
+                                  1 0 28-09:06:55 /sbin/init
+                                  1200 1 28-09:06:50 /usr/bin/containerd
+                                  4100 1 10-02:00:00 /usr/bin/containerd-shim-runc-v2 -namespace moby -id 5f2c -address /run/containerd/containerd.sock
+                                  4120 4100 10-02:00:00 /sbin/init
+                                  4300 4120 10-01:59:00 /usr/local/bin/containerd --address=/run/containerd/containerd.sock
+                                  1001047 4120 01:00:00 /usr/local/bin/containerd-shim-runc-v2 -namespace k8s.io -id 9a7e -address /run/containerd/containerd.sock
+                                  3022561 1001047 00:59:00 dotnet Meshmakers.Octo.Communication.ControllerServices.dll
+                                  3022600 1001047 00:59:00 /bin/sh -c dotnet Meshmakers.Octo.MeshAdapter.dll
+                                  3022601 3022600 00:59:00 dotnet Meshmakers.Octo.MeshAdapter.dll
+                                  5000 4100 00:30:00 /usr/bin/conmon --api-version 1 -c 77aa
+                                  5001 5000 00:30:00 dotnet Meshmakers.Octo.Backend.IdentityServices.dll
+                                  """;
+
+    private static Dictionary<int, ExternalDetector.PsRow> KindTable() => ExternalDetector.ParsePs(KindPs).ToDictionary(r => r.Pid);
+
+    [Theory]
+    [InlineData(3022561, "containerd-shim-runc-v2")]
+    [InlineData(3022601, "containerd-shim-runc-v2")]
+    [InlineData(5001, "conmon")]
+    public void A_process_below_a_container_runtime_runs_in_a_container_and_has_no_stop_hint(int pid, string runtime)
+    {
+        var origin = ExternalDetector.DescribeOrigin(pid, KindTable(), Files);
+
+        origin.Kind.Should().Be("container");
+        origin.Description.Should().Contain("container").And.Contain(runtime);
+        origin.StopHint.Should().BeNull("stopping a container runtime would take down the container, the kind cluster with it");
+        origin.LauncherPid.Should().BeNull();
+        origin.NonInteractive.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Container_runtimes_are_recognised_by_their_program_name()
+    {
+        ExternalDetector.IsContainerRuntime("/usr/local/bin/containerd-shim-runc-v2 -namespace k8s.io -id 9a7e").Should().BeTrue();
+        ExternalDetector.IsContainerRuntime("containerd-shim -namespace moby").Should().BeTrue();
+        ExternalDetector.IsContainerRuntime("/usr/bin/conmon --api-version 1").Should().BeTrue();
+        ExternalDetector.IsContainerRuntime("/usr/bin/containerd").Should().BeFalse("containerd itself is no shim; its children are the shims");
+        ExternalDetector.IsContainerRuntime("/bin/zsh -c containerd-shim").Should().BeFalse("only the program counts, not an argument");
+        ExternalDetector.IsContainerRuntime("dotnet Meshmakers.Octo.MeshAdapter.dll").Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_scanned_service_in_a_container_is_reported_with_a_container_origin_and_an_unknown_location()
+    {
+        using var checkout = new TestCheckout();
+        var config = ConfigStore.Parse(ConfigStore.ReadDefaultYaml());
+        config.RootPath = checkout.Root;
+        var dll = config.Services["communicationControllerServices"].Args.First(a => a.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+        var observation = new ExternalDetector.Observation(
+        [
+            new ExternalDetector.PsRow(4120, 1, TimeSpan.FromDays(1), "/sbin/init"),
+            new ExternalDetector.PsRow(1001047, 4120, TimeSpan.FromHours(1), "/usr/local/bin/containerd-shim-runc-v2 -namespace k8s.io -id 9a7e"),
+            new ExternalDetector.PsRow(3022561, 1001047, TimeSpan.FromHours(1), $"dotnet {dll}")
+        ], [], pids => pids.ToDictionary(p => p, _ => ((string?)null, (string?)null)));
+
+        var snapshot = ExternalDetector.Analyse(config, observation, new HashSet<int>(), [SlotInfo.Default]);
+
+        var service = snapshot.Services.Should().ContainSingle().Subject;
+        service.Service.Should().Be("communicationControllerServices");
+        service.RepoPath.Should().BeNull();
+        snapshot.Groups.Single().Origin.Kind.Should().Be("container");
+        snapshot.Groups.Single().Origin.StopHint.Should().BeNull();
     }
 
     [Fact]

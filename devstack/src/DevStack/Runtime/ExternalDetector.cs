@@ -548,7 +548,15 @@ public sealed partial class ExternalDetector(ConfigStore store)
     internal static ExternalOrigin DescribeOrigin(int pid, IReadOnlyDictionary<int, PsRow> byPid, IReadOnlyDictionary<int, (string? Cwd, string? Stdout)> files)
     {
         var chain = Ancestors(pid, byPid).ToList();
-        var startOcto = chain.FirstOrDefault(r => r.Command.Contains("Start-Octo", StringComparison.Ordinal));
+        if (chain.FirstOrDefault(r => IsContainerRuntime(r.Command)) is { } runtime)
+        {
+            // A process in a container (a kind cluster pod, a docker or podman container) runs from the container's image,
+            // not from a worktree; its runtime is never offered for a stop.
+            return new ExternalOrigin("container", $"Runs in a container ({ExecutableOf(runtime.Command)}), not from a worktree", null, null, null,
+                null, false, null, null);
+        }
+
+        var startOcto =chain.FirstOrDefault(r => r.Command.Contains("Start-Octo", StringComparison.Ordinal));
         var claude = chain.FirstOrDefault(r => IsClaude(r.Command));
         var session = claude == null ? null : ParseClaude(claude, files.GetValueOrDefault(claude.Pid).Cwd);
         var details = new List<string>();
@@ -622,6 +630,13 @@ public sealed partial class ExternalDetector(ConfigStore store)
         return Path.GetFileName(exe) == "claude" || WindowsCommandLine.ProgramName(command) == "claude" ||
                (WindowsCommandLine.ProgramName(command) == "node" && command.Contains("claude-code", StringComparison.OrdinalIgnoreCase) &&
                 command.Contains("cli.js", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>A container runtime process that runs a container's processes: containerd-shim (also -runc-v2 and other shims) or podman's conmon.</summary>
+    internal static bool IsContainerRuntime(string command)
+    {
+        var program = ExecutableOf(command);
+        return program.StartsWith("containerd-shim", StringComparison.Ordinal) || program == "conmon";
     }
 
     /// <summary>A shell the launcher search stops at (also Git Bash, cmd.exe and Windows PowerShell on Windows).</summary>
