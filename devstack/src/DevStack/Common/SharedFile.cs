@@ -128,8 +128,9 @@ public static class SharedFile
     public static void WriteAllLines(string path, IEnumerable<string> lines) => Write(path, temp => File.WriteAllLines(temp, lines));
 
     /// <summary>
-    ///     <paramref name="write"/> fills a temporary file of its own, which then replaces <paramref name="path"/>; a failed
-    ///     write or replace leaves no temporary file behind. <paramref name="beforeReplace"/> runs between the two (the tests
+    ///     <paramref name="write"/> fills a temporary file of its own, which then replaces <paramref name="path"/>; after a failed
+    ///     write or replace it deletes its temporary file when it can (one that cannot be deleted stays and never hides the
+    ///     error of the write). <paramref name="beforeReplace"/> runs between the two (the tests
     ///     put another writer there).
     /// </summary>
     internal static void Write(string path, Action<string> write, Action<string>? beforeReplace = null)
@@ -143,8 +144,16 @@ public static class SharedFile
         }
         finally
         {
-            // Gone after a replace that worked; File.Delete of a missing file does nothing.
-            File.Delete(temp);
+            // Gone after a replace that worked; File.Delete of a missing file does nothing. A temporary file that cannot be
+            // deleted (Windows: still open after a failed write) must not replace the exception of the write or replace:
+            // it stays (in the state and builds folders the next daemon start removes it, StateStore.RemoveStaleTemps).
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 

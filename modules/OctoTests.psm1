@@ -831,12 +831,13 @@ function Invoke-OctoPesterTest {
         The one place that starts the Pester tests of a repository (tests mock it), in a pwsh of its own - the tests change
         process-wide state: tests/Invoke-ParallelPester.ps1 when the repository has it, else Invoke-Pester. Writes
         { total, passed, failed, skipped, success, failedTests[{ name, message }] } as JSON to $resultFile and every line of
-        output to the log. With -PassThru Invoke-ParallelPester.ps1 prints no line per test file, so the log stays quiet until
-        the run ends: a Pester run longer than octo-devstack's idle limit would be stopped by its watchdog.
+        output to the log. Invoke-ParallelPester.ps1 prints a line per finished test file (with its seconds); an older runner
+        prints none with -PassThru, so its log stays quiet until the run ends.
         A test file that failed as a whole (it ran no test, its process died, a container or block failed) is reported in
         failedTests as '<file> (file)' with the runner's reason, so a run that is red without a failed test says why.
         -path runs only these test files (a file selection, Resolve-OctoPesterFileSelection) instead of every file of
-        -directory. The result also holds files[{ file, total, passed, failed, skipped }] (the files that ran) and, with
+        -directory. The result also holds seconds (the wall time of the run), files[{ file, total, passed, failed, skipped,
+        seconds }] (the files that ran; seconds is null from an older runner that reports no time) and, with
         -includePassed, passedTests (the names of the passed tests).
         Returns the exit code: 0 only when the run succeeded.
     #>
@@ -869,15 +870,15 @@ function Invoke-OctoPesterTest {
     }
     # Which files ran, with their counts: the parallel runner reports them per file, Invoke-Pester per container.
     $files = if ($isParallel) {
-        "`$files = @(`$r.Files | ForEach-Object { [ordered]@{ file = [string]`$_.File; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount } })"
+        "`$files = @(`$r.Files | ForEach-Object { [ordered]@{ file = [string]`$_.File; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount; seconds = `$(if (`$_.PSObject.Properties['Seconds']) { [double]`$_.Seconds } else { `$null }) } }); `$seconds = `$(if (`$r.PSObject.Properties['Seconds']) { [double]`$r.Seconds } else { `$null })"
     }
     else {
-        "`$files = @(`$r.Containers | ForEach-Object { [ordered]@{ file = [string]`$_.Item.Name; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount } })"
+        "`$files = @(`$r.Containers | ForEach-Object { [ordered]@{ file = [string]`$_.Item.Name; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount; seconds = [Math]::Round(`$_.Duration.TotalSeconds, 2) } }); `$seconds = [Math]::Round(`$r.Duration.TotalSeconds, 2)"
     }
     $passed = if (-not $includePassed) { "`$passedTests = @()" }
     elseif ($isParallel) { "`$passedTests = @(`$r.Files | ForEach-Object { `$_.PassedTests } | Where-Object { `$_ } | ForEach-Object { [string]`$_ })" }
     else { "`$passedTests = @(`$r.Passed | ForEach-Object { [string]`$_.ExpandedPath })" }
-    $script = "$run; $files; $passed; [ordered]@{ total = `$r.TotalCount; passed = `$r.PassedCount; failed = `$r.FailedCount; skipped = `$r.SkippedCount; success = `$success; failedTests = `$failedTests; files = `$files; passedTests = `$passedTests } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $(& $quote $resultFile); exit ([int](-not `$success))"
+    $script = "$run; $files; $passed; [ordered]@{ total = `$r.TotalCount; passed = `$r.PassedCount; failed = `$r.FailedCount; skipped = `$r.SkippedCount; seconds = `$seconds; success = `$success; failedTests = `$failedTests; files = `$files; passedTests = `$passedTests } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $(& $quote $resultFile); exit ([int](-not `$success))"
     & pwsh -NoProfile -NonInteractive -Command $script *>> $logFile
     return $LASTEXITCODE
 }

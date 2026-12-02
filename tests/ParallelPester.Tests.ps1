@@ -38,6 +38,20 @@ Describe 'Invoke-ParallelPester' {
         @($result.Files.Success | Sort-Object -Unique) | Should -Be @($true)
     }
 
+    It 'prints one line per finished file with its seconds also with -PassThru, outside the result' {
+        $suite = New-SampleSuite 'lines' @{ 'A.Tests.ps1' = $script:Passing; 'B.Tests.ps1' = $script:Failing }
+
+        $output = @(& $script:Runner -Path $suite -ThrottleLimit 2 -PassThru 6>&1)
+
+        $lines = @($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$_" })
+        $result = @($output | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+        $result.Count | Should -Be 1 -Because 'the lines go to the host, the result stays the one object'
+        $result[0].TotalCount | Should -Be 5
+        @($lines | Where-Object { $_ -match '^\[\+\] A\.Tests\.ps1 .* \d+([.,]\d)?s$' }).Count | Should -Be 1
+        @($lines | Where-Object { $_ -match '^\[-\] B\.Tests\.ps1 .* \d+([.,]\d)?s$' }).Count | Should -Be 1
+        @($lines | Where-Object { $_ -match '\[-\] mixed\.fails' }).Count | Should -Be 1
+    }
+
     It 'names the passed tests of each file only with -IncludePassed' {
         $suite = New-SampleSuite 'passed-names' @{ 'A.Tests.ps1' = $script:Passing; 'B.Tests.ps1' = $script:Failing }
 

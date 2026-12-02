@@ -82,8 +82,8 @@ deletes it with its data).
   `modules/Install-OctoInfrastructure.psm1:194`); it is removed with that infrastructure.
 - **No credential or token reaches a command line, a log or `-Json`.** Feed URLs with `user:password@` are masked by
   `Hide-OctoUrlCredentials` (`modules/OctoBuildOrder.psm1:226`) wherever the build cmdlets print or return their MSBuild
-  properties (`modules/Invoke-BuildRange.psm1:517`, `:1490`), and the credentials themselves travel in an owner-only
-  `RestoreConfigFile` (`modules/OctoEnvironment.psm1:3056`; test `tests/OctoEnvironment.Tests.ps1:648`).
+  properties (`modules/Invoke-BuildRange.psm1:598`, `:1457`), and the credentials themselves travel in an owner-only
+  `RestoreConfigFile` (`modules/OctoEnvironment.psm1:1340`; test `tests/OctoEnvironment.InPlace.Tests.ps1:227`).
   `Invoke-OctoTenantSweep` never opens the octo-cli context file and scrubs token-shaped text (test
   `tests/OctoTenantSweep.Tests.ps1:164-172` also fails when its source gains a file or web cmdlet). `-Json` of
   `Get-RancherKubeConfig` and `Request-BreakGlassKubeConfig` carries metadata only

@@ -54,6 +54,25 @@ BeforeAll {
         }
     }
 
+    # A fresh copy of a workspace for every test: New-Workspace costs about eight git calls per repository, so the
+    # first call of a path builds it and keeps a template, every later call of that path copies the template back in
+    # place (at the path it was built at: the absolute origin URLs of the clones stay valid). The template lives in the
+    # TestDrive of the block that built it; one path, one set of repositories.
+    function script:Copy-Workspace([string]$ws, [string]$lineDir, [string[]]$names) {
+        $template = Join-Path $TestDrive ('workspace-templates/' + (Split-Path -Leaf $ws))
+        if (Test-Path -LiteralPath $ws) { Remove-Item -LiteralPath $ws -Recurse -Force }
+        $build = -not (Test-Path -LiteralPath $template)
+        if ($build) { New-Workspace $ws $lineDir $names }
+        $from, $to = if ($build) { $ws, $template } else { $template, $ws }
+        if ($build) { New-Item -ItemType Directory -Force -Path (Split-Path -Parent $template) | Out-Null }
+        if ($IsWindows) { Copy-Item -LiteralPath $from -Destination $to -Recurse -Force }
+        else {
+            # -p keeps the file times, so git's index still matches the working tree.
+            & cp -Rp $from $to
+            if ($LASTEXITCODE -ne 0) { throw "Copying the workspace $from to $to failed." }
+        }
+    }
+
     function script:Add-OriginCommit([string]$ws, [string]$name, [string]$text) {
         $seed = Join-Path $ws "seed/$name"
         Set-Content -Path (Join-Path $seed 'file.txt') -Value $text
@@ -102,8 +121,8 @@ Describe 'repository set' {
 
 Describe 'New-TestBranch' {
     BeforeEach {
-        $script:Ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0, 8))
-        New-Workspace $script:Ws '0.3-demo' ($script:Repos + $script:Other)
+        $script:Ws = Join-Path $TestDrive 'new-line'
+        Copy-Workspace $script:Ws '0.3-demo' ($script:Repos + $script:Other)
         $global:rootPath = Join-Path $script:Ws 'main'
         $script:Line = Join-Path $script:Ws '0.3-demo'
     }
@@ -259,8 +278,8 @@ Describe 'New-TestBranch' {
 
 Describe 'Sync-TestBranch and Remove-TestBranch' {
     BeforeEach {
-        $script:Ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0, 8))
-        New-Workspace $script:Ws '0.3-demo' $script:Repos
+        $script:Ws = Join-Path $TestDrive 'sync-line'
+        Copy-Workspace $script:Ws '0.3-demo' $script:Repos
         $global:rootPath = Join-Path $script:Ws 'main'
         $script:Line = Join-Path $script:Ws '0.3-demo'
         New-TestBranch -MinorVersion 3 -Description 'demo' | Out-Null

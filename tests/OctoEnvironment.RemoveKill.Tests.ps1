@@ -26,8 +26,7 @@ Describe 'Remove-OctoEnvironment stops the environment''s dotnet processes first
     BeforeEach {
         $script:FakeDotnet.Processes.Clear()
         $script:FakeDotnet.Stopped.Clear()
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env 'env-k' -repos octo-sdk -branchName 'feature/k' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'kill-env-k' { New-OctoEnvironment -env 'env-k' -repos octo-sdk -branchName 'feature/k' -Json }
         $script:envPath = Join-Path $ws.Root 'wt-env-k'
         $script:wt = Join-Path $envPath 'octo-sdk'
         # an in-place worktree of the environment, outside wt-env-k

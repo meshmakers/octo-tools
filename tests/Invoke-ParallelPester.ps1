@@ -23,7 +23,7 @@
 .PARAMETER PassThru
     Return { Success; TotalCount; PassedCount; FailedCount; SkippedCount; NotRunCount; FailedFileCount; Seconds;
     Files[{ File; Success; TotalCount; PassedCount; FailedCount; SkippedCount; NotRunCount; Seconds; Error;
-    FailedTests[{ Name; Error }] }] } and do not exit.
+    FailedTests[{ Name; Error }] }] } and do not exit. The line per finished test file is printed either way.
 
 .PARAMETER IncludePassed
     With -PassThru: every entry of Files also holds PassedTests, the names of its passed tests.
@@ -173,14 +173,14 @@ try {
             }
             if ($IncludePassed) { $result | Add-Member -NotePropertyName PassedTests -NotePropertyValue $(if ($summary) { @($summary.PassedTests) } else { @() }) }
             $results.Add($result)
-            if (-not $PassThru) {
-                $color = if ($result.Success) { 'Green' } else { 'Red' }
-                Write-Host ('[{0}] {1,-44} {2,4} passed {3,3} failed {4,3} skipped {5,7:N1}s' -f $(if ($result.Success) { '+' } else { '-' }), $result.File, $result.PassedCount, $result.FailedCount, $result.SkippedCount, $result.Seconds) -ForegroundColor $color
-                if ($result.Error) { Write-Host "      $($result.Error)" -ForegroundColor Red }
-                foreach ($test in $result.FailedTests) {
-                    Write-Host "      [-] $($test.Name)" -ForegroundColor Red
-                    foreach ($line in @(([string]$test.Error) -split "`r?`n" | Select-Object -First 4)) { Write-Host "          $line" -ForegroundColor Red }
-                }
+            # One line per finished file, also with -PassThru (host output, not the result): a caller that logs the run
+            # (octo-devstack lane_test) sees progress and the time of every file.
+            $color = if ($result.Success) { 'Green' } else { 'Red' }
+            Write-Host ('[{0}] {1,-44} {2,4} passed {3,3} failed {4,3} skipped {5,7:N1}s' -f $(if ($result.Success) { '+' } else { '-' }), $result.File, $result.PassedCount, $result.FailedCount, $result.SkippedCount, $result.Seconds) -ForegroundColor $color
+            if ($result.Error) { Write-Host "      $($result.Error)" -ForegroundColor Red }
+            foreach ($test in $result.FailedTests) {
+                Write-Host "      [-] $($test.Name)" -ForegroundColor Red
+                foreach ($line in @(([string]$test.Error) -split "`r?`n" | Select-Object -First 4)) { Write-Host "          $line" -ForegroundColor Red }
             }
         }
     }

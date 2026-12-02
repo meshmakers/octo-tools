@@ -184,16 +184,24 @@ function Get-OctoRepoBuildInputs {
     .PARAMETER packageIds
         The package ids the repository consumes from the feed. $null: unknown - every package of the feed except
         the repository's own (-ownPackageIds) counts.
+    .PARAMETER sourceCache
+        A hashtable of one build run (path -> Get-OctoRepoSourceState): the git state of a repository is read once per
+        run and taken from there afterwards (three git calls per repository less for every later decision of that run).
+        A state with a Problem is not kept. Without it every call reads git. The packages are always read again: a
+        repository built earlier in the run changes them.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$path,
         [Parameter(Mandatory = $true)] [string]$feedPath,
         [string[]]$packageIds = $null,
         [string[]]$ownPackageIds = @(),
-        [System.Collections.IDictionary]$msbuildProperties = $null
+        [System.Collections.IDictionary]$msbuildProperties = $null,
+        [hashtable]$sourceCache = $null
     )
+    $source = if ($null -ne $sourceCache -and $sourceCache.ContainsKey($path)) { $sourceCache[$path] } else { Get-OctoRepoSourceState -path $path }
+    if ($null -ne $sourceCache -and -not $source.Problem) { $sourceCache[$path] = $source }
     return [pscustomobject]@{
-        Source     = Get-OctoRepoSourceState -path $path
+        Source     = $source
         Packages   = Get-OctoFeedPackageHashes -feedPath $feedPath -packageIds $packageIds -excludeIds $ownPackageIds
         Properties = Get-OctoMsBuildPropertiesHash -properties $msbuildProperties
     }

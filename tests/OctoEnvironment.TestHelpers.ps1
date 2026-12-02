@@ -133,20 +133,49 @@ function New-FakeCatalogIndex([string]$path, [string[]]$models) {
 # (Initialize-FakeWorkspaceTemplate) and New-FakeWorkspace puts a fresh copy in place before every test: the copy
 # sits at the path it was built at, so the absolute origin URLs in .git/config stay valid.
 function New-FakeWorkspace {
-    $ws = Join-Path $TestDrive 'ws'
-    foreach ($folder in @($ws, (Join-Path $TestDrive 'origins'))) { if (Test-Path $folder) { Remove-Item $folder -Recurse -Force } }
     $template = Join-Path $TestDrive 'workspace-template'
     if (-not (Test-Path -LiteralPath (Join-Path $template 'ws'))) { Initialize-FakeWorkspaceTemplate }
+    return Restore-FakeWorkspaceCopy $template
+}
+
+# A fresh fake workspace with the lanes $setup creates in it (New-OctoEnvironment, Add-OctoEnvironmentRepo, files in a
+# lane). Setting up a lane costs 0.5-2 s of git calls (worktrees, manifest, feed snapshot); copying it a fraction of
+# that. The first call of a name runs $setup on a fresh New-FakeWorkspace and keeps a snapshot of the result; every
+# later call of that name puts a copy of the snapshot in place and does not run $setup. So:
+# - Use it in a BeforeEach whose lanes every test of the block starts from; the tests may change the copy freely.
+# - One name, one setup: the snapshot lives in the TestDrive of the block that made it (Pester removes it when that
+#   Describe or Context ends), so give each block its own name.
+# - $setup must not depend on a mock or variable of a single test: it runs only for the first one.
+# - A test whose subject is the lane setup itself (New-OctoEnvironment, Add-OctoEnvironmentRepo) calls it in the test.
+function New-FakeLaneWorkspace([string]$name, [scriptblock]$setup) {
+    $snapshot = Join-Path $TestDrive "lane-snapshots/$name"
+    if (Test-Path -LiteralPath (Join-Path $snapshot 'ws')) { return Restore-FakeWorkspaceCopy $snapshot }
+    $fake = New-FakeWorkspace
+    & $setup | Out-Null
+    New-Item -ItemType Directory -Force -Path $snapshot | Out-Null
+    Copy-FakeWorkspaceFolders -from ([string]$TestDrive) -to $snapshot
+    return $fake
+}
+
+# Puts the folders ws and origins of $source in place in TestDrive - the paths they were built at, so the absolute
+# origin URLs in .git/config and the worktree links stay valid - and points rootPath at the workspace.
+function Restore-FakeWorkspaceCopy([string]$source) {
+    $ws = Join-Path $TestDrive 'ws'
+    foreach ($folder in @($ws, (Join-Path $TestDrive 'origins'))) { if (Test-Path $folder) { Remove-Item $folder -Recurse -Force } }
+    Copy-FakeWorkspaceFolders -from $source -to ([string]$TestDrive)
+    $global:rootPath = $ws
+    return [pscustomobject]@{ Root = $ws; Main = (Join-Path $ws 'branches/main') }
+}
+
+function Copy-FakeWorkspaceFolders([string]$from, [string]$to) {
     if ($IsWindows) {
-        foreach ($name in 'ws', 'origins') { Copy-Item -LiteralPath (Join-Path $template $name) -Destination (Join-Path $TestDrive $name) -Recurse -Force }
+        foreach ($name in 'ws', 'origins') { Copy-Item -LiteralPath (Join-Path $from $name) -Destination (Join-Path $to $name) -Recurse -Force }
     }
     else {
         # -p keeps the file times, so git's index still matches the working tree.
-        & cp -Rp (Join-Path $template 'ws') (Join-Path $template 'origins') ([string]$TestDrive)
-        if ($LASTEXITCODE -ne 0) { throw "Copying the workspace template $template failed." }
+        & cp -Rp (Join-Path $from 'ws') (Join-Path $from 'origins') $to
+        if ($LASTEXITCODE -ne 0) { throw "Copying the fake workspace $from to $to failed." }
     }
-    $global:rootPath = $ws
-    return [pscustomobject]@{ Root = $ws; Main = (Join-Path $ws 'branches/main') }
 }
 
 # Flat layout (AB#9007): the repositories, nuget/ and .octo/ directly below rootPath (e.g. ~/RiderProjects/meshmakers/main

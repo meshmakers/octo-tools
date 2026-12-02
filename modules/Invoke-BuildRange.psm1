@@ -1476,11 +1476,16 @@ function Invoke-OctoBuildRangeCore {
     $skipUnchangedEnabled = $purgeEnabled -and $skipUnchanged
     $stampRoot = Join-Path $branchRootPath '.octo/build-stamps'
     $stampTests = if ($includeTests -or $verify) { 'compiled' } else { 'none' }
+    # The git state of a repository is read once per run (plan and execution decide with the same sources; nothing the
+    # run does writes into the sources of a repository before it starts - builds write bin/obj, the feed and the lane's
+    # catalog). The cache lives in this call only. An edit made while the run goes on is seen by the next run: the stamp
+    # records the state this run decided on.
+    $sourceStates = @{}
     $inputsOf = {
         param($entry)
         $known = $null
         foreach ($key in @($repoInputs.Keys)) { if ([string]$key -ieq $entry.Name -and $repoInputs[$key].Contains('packages')) { $known = [string[]]@($repoInputs[$key]['packages']) } }
-        Get-OctoRepoBuildInputs -path $entry.Path -feedPath $nugetTarget -packageIds $known -ownPackageIds @($entry.PackageIds) -msbuildProperties $entry.MsBuildProperties
+        Get-OctoRepoBuildInputs -path $entry.Path -feedPath $nugetTarget -packageIds $known -ownPackageIds @($entry.PackageIds) -msbuildProperties $entry.MsBuildProperties -sourceCache $sourceStates
     }
     # { Action build|skip; Reason; Detail; Inputs } for one repository, as things are now.
     $decide = {

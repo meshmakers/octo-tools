@@ -1824,8 +1824,8 @@ param([switch]$PassThru)
 param([string[]]`$Path, [switch]`$PassThru, [switch]`$IncludePassed)
 @{ path = `$Path; includePassed = [bool]`$IncludePassed } | ConvertTo-Json | Set-Content -LiteralPath '$seen'
 [pscustomobject]@{
-    Success = `$true; TotalCount = 2; PassedCount = 2; FailedCount = 0; SkippedCount = 0
-    Files   = @([pscustomobject]@{ File = 'A.Tests.ps1'; TotalCount = 2; PassedCount = 2; FailedCount = 0; SkippedCount = 0; Error = `$null; FailedTests = @(); PassedTests = @('a.one', 'a.two') })
+    Success = `$true; TotalCount = 2; PassedCount = 2; FailedCount = 0; SkippedCount = 0; Seconds = 4.5
+    Files   = @([pscustomobject]@{ File = 'A.Tests.ps1'; TotalCount = 2; PassedCount = 2; FailedCount = 0; SkippedCount = 0; Seconds = 3.5; Error = `$null; FailedTests = @(); PassedTests = @('a.one', 'a.two') })
 }
 "@
         $resultFile = Join-Path $TestDrive 'selected-result.json'
@@ -1843,6 +1843,8 @@ param([string[]]`$Path, [switch]`$PassThru, [switch]`$IncludePassed)
         $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
         @($result.files.file) | Should -Be @('A.Tests.ps1')
         $result.files[0].total | Should -Be 2
+        $result.files[0].seconds | Should -Be 3.5
+        $result.seconds | Should -Be 4.5
         @($result.passedTests) | Should -Be @('a.one', 'a.two')
     }
 
@@ -1864,6 +1866,9 @@ param([string[]]$Path, [switch]$PassThru)
         $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
         $result.success | Should -BeTrue
         @($result.passedTests).Count | Should -Be 0
+        # an older runner reports no time: no time in the result either, never a measured-looking 0
+        $result.seconds | Should -BeNullOrEmpty
+        $result.files[0].seconds | Should -BeNullOrEmpty
     }
 
     It 'runs only the selected files with Invoke-Pester when the repository has no parallel runner' {
@@ -1884,6 +1889,8 @@ param([string[]]$Path, [switch]$PassThru)
         $result.total | Should -Be 2
         @($result.files.file) | Should -Be @("A's.Tests.ps1")
         $result.files[0].passed | Should -Be 2
+        $result.files[0].seconds | Should -BeGreaterThan 0
+        $result.seconds | Should -BeGreaterOrEqual $result.files[0].seconds
         @($result.passedTests) | Should -Be @('a.one', 'a.two')
     }
 }

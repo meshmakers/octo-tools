@@ -15,10 +15,11 @@ AfterAll { Restore-OctoEnvironmentTestState }
 
 Describe 'Parallel environment builds (AB#8814)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
         # engine (feature) -> sdk -> asset-repo, cli; identity depends on mm-common only (not in the environment)
-        New-OctoEnvironment -env 'env-p' -repos octo-construction-kit-engine -branchName 'feature/p' -addAffected -Json | Out-Null
-        Add-OctoEnvironmentRepo -env 'env-p' -repo octo-identity-services -role consumer -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'parallel-env-p' {
+            New-OctoEnvironment -env 'env-p' -repos octo-construction-kit-engine -branchName 'feature/p' -addAffected -Json
+            Add-OctoEnvironmentRepo -env 'env-p' -repo octo-identity-services -role consumer -Json
+        }
         $script:envPath = Join-Path $ws.Root 'wt-env-p'
         $script:all = @('octo-construction-kit-engine', 'octo-sdk', 'octo-asset-repo-services', 'octo-cli', 'octo-identity-services')
         Mock -ModuleName Invoke-BuildRange Get-OctoRunningRepoProcesses { @() }

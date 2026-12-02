@@ -129,8 +129,7 @@ Describe 'Remove-OctoEnvironment removes worktrees with paths over 260 character
 
 Describe 'Remove-OctoEnvironment finishes a half-removed lane, but never deletes work (AB#9864, AB#9856)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        (Get-Doc (New-OctoEnvironment -env 'env-h' -repos octo-sdk -branchName 'feature/h' -Json)).data.success | Should -BeTrue
+        $script:ws = New-FakeLaneWorkspace 'half-removed-env-h' { (Get-Doc (New-OctoEnvironment -env 'env-h' -repos octo-sdk -branchName 'feature/h' -Json)).data.success | Should -BeTrue }
         $script:envPath = Join-Path $ws.Root 'wt-env-h'
         $script:wt = Join-Path $envPath 'octo-sdk'
         $script:owner = Join-Path $ws.Main 'octo-sdk'

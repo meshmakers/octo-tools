@@ -40,8 +40,7 @@ AfterAll { Restore-OctoEnvironmentTestState }
 
 Describe 'Remove-OctoEnvironment after a merged pull request (AB#8953)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
-        New-OctoEnvironment -env 'env-m' -repos octo-sdk -branchName 'feature/m' -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'merged-env-m' { New-OctoEnvironment -env 'env-m' -repos octo-sdk -branchName 'feature/m' -Json }
         $script:wt = Join-Path $ws.Root 'wt-env-m/octo-sdk'
     }
 

@@ -17,9 +17,8 @@ AfterAll { Restore-OctoEnvironmentTestState }
 
 Describe 'The remote CK catalogs are read at most once per build run (AB#8831)' {
     BeforeEach {
-        $script:ws = New-FakeWorkspace
         # engine (feature) -> sdk -> asset-repo, cli; asset-repo and cli use a construction kit
-        New-OctoEnvironment -env 'env-k' -repos octo-construction-kit-engine -branchName 'feature/k' -addAffected -Json | Out-Null
+        $script:ws = New-FakeLaneWorkspace 'catalogs-env-k' { New-OctoEnvironment -env 'env-k' -repos octo-construction-kit-engine -branchName 'feature/k' -addAffected -Json }
         $script:envPath = Join-Path $ws.Root 'wt-env-k'
         Set-Content -Path (Join-Path $envPath 'octo-asset-repo-services/src/AssetRepository/ckModel.yaml') -Value "ckLanguage: 1`nmodelId: Test"
         New-Item -ItemType Directory -Force -Path (Join-Path $envPath 'octo-cli/samples/Sample') | Out-Null
