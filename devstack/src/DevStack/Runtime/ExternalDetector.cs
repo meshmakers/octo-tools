@@ -550,13 +550,19 @@ public sealed partial class ExternalDetector(ConfigStore store)
         var chain = Ancestors(pid, byPid).ToList();
         if (chain.FirstOrDefault(r => IsContainerRuntime(r.Command)) is { } runtime)
         {
-            // A process in a container (a kind cluster pod, a docker or podman container) runs from the container's image,
-            // not from a worktree; its runtime is never offered for a stop.
-            return new ExternalOrigin("container", $"Runs in a container ({ExecutableOf(runtime.Command)}), not from a worktree", null, null, null,
-                null, false, null, null);
+            return new ExternalOrigin(
+                Kind: "container",
+                Description: $"Runs in a container ({ExecutableOf(runtime.Command)}), not from a worktree",
+                LauncherPid: null,
+                LauncherCommand: null,
+                Branch: null,
+                Configuration: null,
+                NonInteractive: false,
+                Session: null,
+                StopHint: null);
         }
 
-        var startOcto =chain.FirstOrDefault(r => r.Command.Contains("Start-Octo", StringComparison.Ordinal));
+        var startOcto = chain.FirstOrDefault(r => r.Command.Contains("Start-Octo", StringComparison.Ordinal));
         var claude = chain.FirstOrDefault(r => IsClaude(r.Command));
         var session = claude == null ? null : ParseClaude(claude, files.GetValueOrDefault(claude.Pid).Cwd);
         var details = new List<string>();
