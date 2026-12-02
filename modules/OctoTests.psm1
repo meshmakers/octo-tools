@@ -837,7 +837,7 @@ function Invoke-OctoPesterTest {
         failedTests as '<file> (file)' with the runner's reason, so a run that is red without a failed test says why.
         -path runs only these test files (a file selection, Resolve-OctoPesterFileSelection) instead of every file of
         -directory. The result also holds seconds (the wall time of the run), files[{ file, total, passed, failed, skipped,
-        seconds }] (the files that ran) and, with
+        seconds }] (the files that ran; seconds is null from an older runner that reports no time) and, with
         -includePassed, passedTests (the names of the passed tests).
         Returns the exit code: 0 only when the run succeeded.
     #>
@@ -870,7 +870,7 @@ function Invoke-OctoPesterTest {
     }
     # Which files ran, with their counts: the parallel runner reports them per file, Invoke-Pester per container.
     $files = if ($isParallel) {
-        "`$files = @(`$r.Files | ForEach-Object { [ordered]@{ file = [string]`$_.File; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount; seconds = [double]`$_.Seconds } }); `$seconds = [double]`$r.Seconds"
+        "`$files = @(`$r.Files | ForEach-Object { [ordered]@{ file = [string]`$_.File; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount; seconds = `$(if (`$_.PSObject.Properties['Seconds']) { [double]`$_.Seconds } else { `$null }) } }); `$seconds = `$(if (`$r.PSObject.Properties['Seconds']) { [double]`$r.Seconds } else { `$null })"
     }
     else {
         "`$files = @(`$r.Containers | ForEach-Object { [ordered]@{ file = [string]`$_.Item.Name; total = [int]`$_.TotalCount; passed = [int]`$_.PassedCount; failed = [int]`$_.FailedCount; skipped = [int]`$_.SkippedCount; seconds = [Math]::Round(`$_.Duration.TotalSeconds, 2) } }); `$seconds = [Math]::Round(`$r.Duration.TotalSeconds, 2)"

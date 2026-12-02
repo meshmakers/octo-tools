@@ -1866,6 +1866,9 @@ param([string[]]$Path, [switch]$PassThru)
         $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
         $result.success | Should -BeTrue
         @($result.passedTests).Count | Should -Be 0
+        # an older runner reports no time: no time in the result either, never a measured-looking 0
+        $result.seconds | Should -BeNullOrEmpty
+        $result.files[0].seconds | Should -BeNullOrEmpty
     }
 
     It 'runs only the selected files with Invoke-Pester when the repository has no parallel runner' {
