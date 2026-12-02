@@ -990,7 +990,9 @@ the slot's index:
   keeps its default `true`; without it every CK method call of the controller fails with `METHOD_FORBIDDEN`). The
   controller starts after the asset repository, which installs System.Communication into the slot's system tenant.
   `identityPasswordMethods` sets `OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS=true` for the identity service of every
-  non-default slot: the login step of the slot's setup creates its client with `System.Identity/Client.CreateClient-1`,
+  non-default slot, and a built-in default (`ServicePlanner.BuiltInEnvironment`, the lowest environment layer, so it also
+  reaches an existing devstack.yaml; your `environment:` block, profile, request and service env win) sets it for the
+  default slot (the shared stack; AB#10253): the login step of the slot's setup creates its client with `System.Identity/Client.CreateClient-1`,
   which identity offers only then. The login step also checks the identity service's System.Identity version
   first (see "Lane stacks").
 - Rules, checked at the start: no port of the slot is used by another slot (alive or starting) or lands on a kind port;

@@ -90,3 +90,21 @@ Describe 'Start-Octo parameters' {
         $names.IndexOf('botService') | Should -Be 3
     }
 }
+
+Describe 'Start-Octo password methods (AB#10253)' {
+    BeforeAll {
+        Import-Module $script:ModulePath -Force
+    }
+
+    It 'starts identity with Methods:Identity:EnablePasswordMethods=true unless the caller set the variable' {
+        $ast = (Get-Command Start-Octo).ScriptBlock.Ast
+        $ifs = @($ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.IfStatementAst] -and $a.Extent.Text -match 'OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS' }, $true))
+        $ifs.Count | Should -BeGreaterThan 0
+        # The whole condition, so an inverted test (-not ...) fails: the default is set only while the variable is empty.
+        $ifs[-1].Clauses[0].Item1.Extent.Text | Should -Be '[string]::IsNullOrEmpty($env:OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS)'
+        $assign = @($ifs[-1].Clauses[0].Item2.FindAll({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true))
+        $assign.Count | Should -Be 1
+        $assign[0].Left.Extent.Text | Should -Be '$env:OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS'
+        $assign[0].Right.Extent.Text | Should -Be '"true"'
+    }
+}

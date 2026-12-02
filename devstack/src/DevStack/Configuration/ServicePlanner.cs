@@ -75,6 +75,20 @@ public sealed record ServicePlan(
 
 public static class ServicePlanner
 {
+    /// <summary>
+    ///     Environment every service starts with unless your configuration, a profile, a request or a service sets the key
+    ///     (the lowest layer, below the <c>environment</c> block of devstack.yaml). It is code and not the default yaml's
+    ///     <c>environment</c> block because an existing devstack.yaml never receives new entries of that block (AB#10253).
+    ///     Identity offers its password methods (System.Identity/Client.CreateClient-1, User.Create-1, ...) only with
+    ///     <c>Methods:Identity:EnablePasswordMethods=true</c> (default false; every cluster sets true); octo-cli creates its
+    ///     client with them, so the setup login of the shared stack fails without it. Lane stacks get the same value from the
+    ///     slot derivation <c>identityPasswordMethods</c>.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> BuiltInEnvironment = new Dictionary<string, string>
+    {
+        ["OCTO_METHODS__IDENTITY__ENABLEPASSWORDMETHODS"] = "true",
+    };
+
     public static readonly HashSet<string> BuiltInVariables = ["rootPath", "checkout", "repoPath", "configuration", "tfm", "service", "home", "daemon"];
 
     /// <summary>The daemon's own assembly (${daemon}): services that are helper modes of it (--serve-app) start `dotnet ${daemon} ...`.</summary>
@@ -253,6 +267,11 @@ public static class ServicePlanner
         var args = (overrides?.Args ?? service.Args).Concat(overrides?.ExtraArgs ?? []).Select(X).ToList();
 
         var env = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var (key, value) in BuiltInEnvironment)
+        {
+            env[key] = value;
+        }
+
         foreach (var (key, value) in config.Environment)
         {
             env[key] = X(value);
