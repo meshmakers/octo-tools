@@ -768,12 +768,12 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   progress (suites that write their TRX only at the end are not taken for a hang).
 - **Idle watchdog** (AB#9812): a test run is ended as hung (`failedStep: timeout`, the running project `terminated`) only
   when for the idle limit it printed nothing, wrote no event and no test log, **and its processes used no processor
-  time**: while the run is quiet the daemon reads every 30 s the processor time of the test processes - the descendants
-  of the step's pwsh (dotnet test, the test host), not that pwsh itself (its docker limiter works every second also in a
-  hung run) and not the docker CLI - and, while a project runs in WSL, of the processes in the distro whose working
-  folder lies in the run's snapshot (`tests.wsl.workPath`, read from `/proc/<pid>/stat` in the background; no command line
-  or environment is read). At least 2 s of processor time within one 30 s interval count as activity (a rate: light
-  periodic work never adds up), so a silent but busy suite (one long test, a slow fixture) runs on; a deadlocked or
+  time**: while the run is quiet the daemon reads every 30 s the processor time of the test processes - the processes
+  below the step's pwsh (dotnet test, the test host), not the launcher's wrapper (cmd.exe, /bin/sh), not that pwsh itself
+  (its docker limiter works every second also in a hung run) and not the docker CLI - and, while a project runs in WSL, of
+  the processes in the distro whose working folder lies in the run's snapshot (`tests.wsl.workPath`, read from
+  `/proc/<pid>/stat` in the background; no command line or environment is read). At least 2 s of processor time between
+  two samples count as activity (normally 30 s apart, at most 60 s; a rate: light periodic work never adds up), so a silent but busy suite (one long test, a slow fixture) runs on; a deadlocked or
   endlessly waiting test host uses next to none and is still ended. The idle limit is 20 minutes,
   `tests.idleTimeoutMinutes` in devstack.yaml changes it for every run and `idleTimeoutMinutes` (1-180) of
   `lane_test`/`base_test` for one run - for a test that waits silently longer, e.g. on a container. The overall limit of a

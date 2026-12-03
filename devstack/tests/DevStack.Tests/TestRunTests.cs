@@ -1230,6 +1230,15 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
+    public void The_depth_of_each_process_below_a_root_is_known()
+    {
+        var links = new List<(int Pid, int ParentPid)> { (2, 1), (3, 2), (4, 3), (5, 2), (9, 8), (1, 2) };
+
+        ProcessTree.DescendantsWithDepth(1, links).Should().Equal([(1, 0), (2, 1), (3, 2), (5, 2), (4, 3)],
+            "the wrapper (0), the cmdlet's pwsh (1), what runs below it (2+); a cycle and an unrelated process are left out");
+    }
+
+    [Fact]
     public void The_cpu_time_of_a_process_tree_includes_its_own_process()
     {
         ProcessTree.CpuTime(Environment.ProcessId).Should().BeGreaterThan(TimeSpan.Zero, "this test process has worked");

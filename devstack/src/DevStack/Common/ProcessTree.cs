@@ -140,11 +140,12 @@ public static class ProcessTree
 
     /// <summary>
     ///     The processor time the process and its living descendants used so far (AB#9812: the idle watchdog's look at a silent
-    ///     but busy test run). <paramref name="includeRoot"/> false leaves the root out, <paramref name="excludedNames"/> the
-    ///     processes of these names (without extension, case-insensitive). Null when the root is gone; a descendant that
-    ///     cannot be read (exited, other user) adds nothing.
+    ///     but busy test run). <paramref name="skipLevels"/> leaves out the root (1) and its children too (2) - the processes
+    ///     themselves, not what runs below them; <paramref name="excludedNames"/> the processes of these names (without
+    ///     extension, case-insensitive). Null when the root is gone; a descendant that cannot be read (exited, other user)
+    ///     adds nothing.
     /// </summary>
-    public static TimeSpan? CpuTime(int root, bool includeRoot = true, IReadOnlySet<string>? excludedNames = null)
+    public static TimeSpan? CpuTime(int root, int skipLevels = 0, IReadOnlySet<string>? excludedNames = null)
     {
         if (!IsAlive(root))
         {
@@ -152,7 +153,7 @@ public static class ProcessTree
         }
 
         var total = TimeSpan.Zero;
-        foreach (var pid in Descendants(root).Where(p => includeRoot || p != root))
+        foreach (var pid in DescendantsWithDepth(root, Links()).Where(d => d.Depth >= skipLevels).Select(d => d.Pid))
         {
             try
             {
@@ -199,6 +200,26 @@ public static class ProcessTree
         }
 
         return links;
+    }
+
+    /// <summary>The root (depth 0) and every process below it with its depth (1 = a child of the root), root first.</summary>
+    internal static List<(int Pid, int Depth)> DescendantsWithDepth(int root, IEnumerable<(int Pid, int ParentPid)> links)
+    {
+        var children = links.GroupBy(l => l.ParentPid).ToDictionary(g => g.Key, g => g.Select(l => l.Pid).ToList());
+        var result = new List<(int Pid, int Depth)> { (root, 0) };
+        var seen = new HashSet<int> { root };
+        for (var i = 0; i < result.Count; i++)
+        {
+            if (children.TryGetValue(result[i].Pid, out var list))
+            {
+                foreach (var child in list.Where(seen.Add))
+                {
+                    result.Add((child, result[i].Depth + 1));
+                }
+            }
+        }
+
+        return result;
     }
 
     /// <summary>The root and every process below it in the (pid, parent pid) links, root first.</summary>

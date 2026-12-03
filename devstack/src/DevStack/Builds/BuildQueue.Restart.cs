@@ -565,14 +565,16 @@ public sealed partial class BuildQueue
     private static readonly IReadOnlySet<string> NoTestWork = new HashSet<string>(["docker", "conhost"], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    ///     The processor time of a test step's test processes: the descendants of its root (<paramref name="pid"/>, null when
-    ///     it is gone) without the root itself - the pwsh of Invoke-OctoTestRun, whose docker limiter works every second also
-    ///     in a hung run - and without <see cref="NoTestWork"/>; plus, while a project runs in WSL, the processes of the run's
-    ///     WSL snapshot, read in the background (<see cref="BackgroundProbe"/>). Null when neither can be read.
+    ///     The processor time of a test step's test processes: the processes below its root (<paramref name="pid"/>, null when
+    ///     it is gone) from the second level on - the root is the launcher's wrapper (cmd.exe on Windows, /bin/sh elsewhere)
+    ///     and its child the pwsh of Invoke-OctoTestRun, whose docker limiter works every second also in a hung run; dotnet
+    ///     test and the test host run below that pwsh - and without <see cref="NoTestWork"/>; plus, while a project runs in
+    ///     WSL, the processes of the run's WSL snapshot, read in the background (<see cref="BackgroundProbe"/>). Null when
+    ///     neither can be read.
     /// </summary>
     private TimeSpan? StepCpu(StepRun step, int? pid, ref BackgroundProbe? wslProbe)
     {
-        var tree = pid is { } root ? ProcessTree.CpuTime(root, includeRoot: false, NoTestWork) : null;
+        var tree = pid is { } root ? ProcessTree.CpuTime(root, skipLevels: 2, NoTestWork) : null;
         var events = step.Read(false);
         TimeSpan? wsl = null;
         if (events.WslDistro is { } distro && events.WslWorkPath is { } workPath &&
