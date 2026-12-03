@@ -433,7 +433,8 @@ function Get-OctoWslDotnetArguments {
     <#
         The wsl.exe arguments that run `dotnet <arguments>` in a folder of the distro with the given environment
         variables: `wsl -d <distro> --cd <folder> -e bash -lc '<locate dotnet>; exec env ... "$d" "$@"' octo-wsl <args>`.
-        The values travel as arguments, never through a second shell.
+        The values travel as arguments, never through a second shell. The folder of that dotnet goes first on PATH and
+        into DOTNET_ROOT: tests that start `dotnet` by name (and the test host) find the same SDK.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$distro,
@@ -445,7 +446,8 @@ function Get-OctoWslDotnetArguments {
             if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { throw "Environment variable name '$name' cannot be passed to WSL." }
             "$name=$($environment[$name])"
         })
-    $script = "$script:DotnetLocator; n=`$1; shift; exec env `"`${@:1:n}`" `"`$d`" `"`${@:n+1}`""
+    $script = "$script:DotnetLocator; r=`"`$(dirname `"`$(readlink -f `"`$d`")`")`"; export PATH=`"`$r:`$PATH`" DOTNET_ROOT=`"`$r`"; " +
+        "n=`$1; shift; exec env `"`${@:1:n}`" `"`$d`" `"`${@:n+1}`""
     return @('-d', $distro, '--cd', $workingDirectory, '-e', 'bash', '-lc', $script, 'octo-wsl', [string]$assignments.Count) + $assignments + $arguments
 }
 
