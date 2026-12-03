@@ -880,7 +880,8 @@ How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`
   `snapshotSeconds`). A missing prerequisite, a dirty work tree or an unknown project name fails the run with the reason
   (`failedStep: wsl`); a failed test, a crashed run (`error`) and a project that runs no test (`noTests`) fail it as on
   Windows.
-- **Clean-up**: the lane records its WSL folders in `.octo/wsl.json`; `lane_remove` deletes them in the distro.
+- **Clean-up**: the lane records its WSL folders in `.octo/wsl.json`; `lane_remove` deletes them in the distro (only folders
+  named after this lane's path). A folder that cannot be removed keeps the marker and is named in `wslErrors`.
 - **Watching it**: `job_stats` keeps the durations per test project (a WSL project's run includes its build in WSL, so
   its first run after a change takes longer), `job_list` the failed jobs; a WSL suite that gets slower or fails more
   often than its Windows history shows there first. `setup_check` on each workstation catches a setup that broke (a
