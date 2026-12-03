@@ -1,0 +1,314 @@
+#Requires -Modules Pester
+<#
+    Pester tests for the WSL test host check (OctoWslTestHost.psm1).
+
+    wsl.exe never starts: Invoke-OctoWslExe and Test-OctoWslAvailable are mocked inside the module, so the tests run on
+    every OS and never touch a real distro.
+
+    Run:  Invoke-Pester ./tests/OctoWslTestHost.Tests.ps1
+#>
+
+BeforeAll {
+    $modules = Join-Path $PSScriptRoot '../modules'
+    Import-Module (Join-Path $modules 'OctoJsonOutput.psm1') -Force
+    Import-Module (Join-Path $modules 'OctoWslTestHost.psm1') -Force
+
+    # A machine where every prerequisite answers; single answers are replaced per test.
+    function Set-WslAnswers([hashtable]$override = @{}) {
+        $answers = @{
+            list      = [pscustomobject]@{ ExitCode = 0; Output = "Ubuntu-24.04`ndocker-desktop" }
+            start     = [pscustomobject]@{ ExitCode = 0; Output = '' }
+            dotnet    = [pscustomobject]@{ ExitCode = 0; Output = '10.0.404 [/home/dev/.dotnet/sdk]' }
+            docker    = [pscustomobject]@{ ExitCode = 0; Output = '29.10.1 Docker Desktop' }
+            mongodump = [pscustomobject]@{ ExitCode = 0; Output = 'mongodump version: 100.20.1' }
+            rsync     = [pscustomobject]@{ ExitCode = 0; Output = '/usr/bin/rsync' }
+        }
+        foreach ($key in $override.Keys) { $answers[$key] = $override[$key] }
+        $script:Answers = $answers
+        $script:WslCalls = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName OctoWslTestHost Test-OctoWslAvailable { [pscustomobject]@{ Available = $true; Reason = $null } }
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe {
+            $line = $arguments -join ' '
+            $script:WslCalls.Add($line)
+            if ($line -eq '-l -q') { return $script:Answers.list }
+            if ($line -match ' -e true$') { return $script:Answers.start }
+            if ($line -match '--list-sdks') { return $script:Answers.dotnet }
+            if ($line -match ' -e docker info') { return $script:Answers.docker }
+            if ($line -match 'mongodump') { return $script:Answers.mongodump }
+            if ($line -match 'rsync') { return $script:Answers.rsync }
+            throw "unexpected wsl call: $line"
+        }
+    }
+
+    function Get-Item([object]$report, [string]$name) { return @($report.items | Where-Object { $_.name -eq $name })[0] }
+}
+
+Describe 'Test-OctoWslTestHost' {
+    It 'reports every prerequisite ok on a ready machine' {
+        Set-WslAnswers
+        $report = Test-OctoWslTestHost -distro 'Ubuntu-24.04' -PassThru
+        $report.available | Should -BeTrue
+        $report.ok | Should -BeTrue
+        @($report.items | ForEach-Object name) | Should -Be @('distro', 'dotnet', 'docker', 'mongodump', 'rsync')
+        @($report.items | Where-Object { $_.state -ne 'ok' }).Count | Should -Be 0
+        @($report.items | Where-Object { $_.fix }).Count | Should -Be 0
+        (Get-Item $report 'mongodump').detail | Should -Match '100\.20\.1'
+    }
+
+    It 'runs commands inside the distro with --exec, never through a second shell' {
+        Set-WslAnswers
+        $null = Test-OctoWslTestHost -distro 'Ubuntu-24.04' -PassThru
+        @($script:WslCalls | Where-Object { $_ -ne '-l -q' }) | ForEach-Object { $_ | Should -Match '^-d Ubuntu-24\.04 -e ' }
+    }
+
+    It 'reports an unknown distro as missing with a fix, not as an exception' {
+        Set-WslAnswers
+        $report = Test-OctoWslTestHost -distro 'NoSuchDistro' -PassThru
+        $report.ok | Should -BeFalse
+        $report.available | Should -BeTrue
+        $distro = Get-Item $report 'distro'
+        $distro.state | Should -Be 'missing'
+        $distro.detail | Should -Match 'NoSuchDistro is not installed'
+        $distro.fix | Should -Match 'wsl --install -d NoSuchDistro'
+        # Nothing inside a missing distro is asked.
+        @($script:WslCalls) | Should -Be @('-l -q')
+        (Get-Item $report 'dotnet').detail | Should -Match 'not checked'
+    }
+
+    It 'reports a distro that does not start as missing' {
+        Set-WslAnswers @{ start = [pscustomobject]@{ ExitCode = 1; Output = 'The distribution failed to start.' } }
+        $report = Test-OctoWslTestHost -PassThru
+        (Get-Item $report 'distro').state | Should -Be 'missing'
+        (Get-Item $report 'distro').detail | Should -Match 'does not start'
+        $report.reason | Should -Match 'does not start'
+    }
+
+    It 'reports each missing tool with its own fix hint' -TestCases @(
+        @{ name = 'dotnet'; answer = [pscustomobject]@{ ExitCode = 127; Output = 'dotnet not found' }; fix = 'dotnet-install\.sh' }
+        @{ name = 'docker'; answer = [pscustomobject]@{ ExitCode = 1; Output = 'Cannot connect to the Docker daemon' }; fix = 'WSL integration' }
+        @{ name = 'mongodump'; answer = [pscustomobject]@{ ExitCode = 1; Output = '' }; fix = 'mongodb-database-tools.*100\.20\.1' }
+        @{ name = 'rsync'; answer = [pscustomobject]@{ ExitCode = 1; Output = '' }; fix = 'apt-get install -y rsync' }
+    ) {
+        Set-WslAnswers @{ $name = $answer }
+        $report = Test-OctoWslTestHost -PassThru
+        $report.ok | Should -BeFalse
+        $item = Get-Item $report $name
+        $item.state | Should -Be 'missing'
+        $item.fix | Should -Match $fix
+        @($report.items | Where-Object { $_.state -ne 'ok' } | ForEach-Object name) | Should -Be @($name)
+        $report.reason | Should -Be "missing: $name"
+    }
+
+    It 'compares the SDK in WSL with the version a repository asks for' {
+        Set-WslAnswers @{ dotnet = [pscustomobject]@{ ExitCode = 0; Output = '9.0.300 [/home/dev/.dotnet/sdk]' } }
+        $report = Test-OctoWslTestHost -PassThru
+        (Get-Item $report 'dotnet').state | Should -Be 'missing'
+        (Get-Item $report 'dotnet').detail | Should -Match '9\.0\.300 .* does not match 10'
+    }
+
+    It 'says not available on a machine without WSL and asks nothing' {
+        Set-WslAnswers
+        Mock -ModuleName OctoWslTestHost Test-OctoWslAvailable { [pscustomobject]@{ Available = $false; Reason = 'WSL exists only on Windows' } }
+        $report = Test-OctoWslTestHost -PassThru
+        $report.available | Should -BeFalse
+        $report.ok | Should -BeFalse
+        @($report.items).Count | Should -Be 1
+        $report.items[0].name | Should -Be 'wsl'
+        $report.items[0].state | Should -Be 'notAvailable'
+        $script:WslCalls.Count | Should -Be 0
+    }
+
+    It 'writes the report in the JSON envelope' {
+        Set-WslAnswers
+        $doc = (Test-OctoWslTestHost -Json) | ConvertFrom-Json
+        $doc.command | Should -Be 'Test-OctoWslTestHost'
+        $doc.data.ok | Should -BeTrue
+        $doc.data.distro | Should -Be 'Ubuntu-24.04'
+    }
+}
+
+Describe 'Test-OctoWslSdkMatch' {
+    It 'accepts <installed> for <required>: <expected>' -TestCases @(
+        @{ installed = @('10.0.404 [/x]'); required = '10'; expected = $true }
+        @{ installed = @('9.0.300 [/x]'); required = '10'; expected = $false }
+        @{ installed = @('10.0.404 [/x]'); required = '10.0.400'; expected = $true }
+        @{ installed = @('10.0.404 [/x]'); required = '10.0.405'; expected = $false }
+        @{ installed = @('10.0.300 [/x]'); required = '10.0.404'; expected = $false }
+        @{ installed = @('9.0.300 [/x]', '10.0.101 [/x]'); required = '10.0.100'; expected = $true }
+    ) {
+        Test-OctoWslSdkMatch -installed $installed -required $required | Should -Be $expected
+    }
+}
+
+Describe 'Get-OctoWslSdkRequirement' {
+    It 'takes sdk.version of the nearest global.json, else the default major' {
+        $repo = Join-Path $TestDrive 'lane/repo'
+        New-Item -ItemType Directory -Force -Path $repo | Out-Null
+        (Get-OctoWslSdkRequirement -repositoryPath $repo).Version | Should -Be '10'
+        Set-Content -Path (Join-Path $repo 'global.json') -Value '{ "test": { "runner": "Microsoft.Testing.Platform" } }'
+        (Get-OctoWslSdkRequirement -repositoryPath $repo).Version | Should -Be '10'
+        Set-Content -Path (Join-Path $TestDrive 'lane/global.json') -Value '{ "sdk": { "version": "10.0.404" } }'
+        $requirement = Get-OctoWslSdkRequirement -repositoryPath $repo
+        $requirement.Version | Should -Be '10.0.404'
+        $requirement.Source | Should -Be (Join-Path $TestDrive 'lane/global.json')
+    }
+}
+
+Describe 'ConvertTo-OctoWslPath' {
+    It 'maps <path> to <expected>' -TestCases @(
+        @{ path = 'D:\source\Octo\wt-a\repo'; expected = '/mnt/d/source/Octo/wt-a/repo' }
+        @{ path = 'C:/Users/dev/'; expected = '/mnt/c/Users/dev' }
+        @{ path = 'E:\'; expected = '/mnt/e' }
+    ) {
+        ConvertTo-OctoWslPath -path $path | Should -Be $expected
+    }
+
+    It 'refuses a path WSL cannot reach through /mnt' -TestCases @(@{ path = '\\server\share\x' }, @{ path = 'relative\x' }, @{ path = '/home/dev' }) {
+        { ConvertTo-OctoWslPath -path $path } | Should -Throw '*only paths on a drive letter*'
+    }
+}
+
+Describe 'ConvertTo-OctoBashLiteral' {
+    It 'quotes a value as one bash word' {
+        ConvertTo-OctoBashLiteral -value "it's" | Should -Be "'it'\''s'"
+        ConvertTo-OctoBashLiteral -value '' | Should -Be "''"
+    }
+}
+
+Describe 'Get-OctoWslLaneKey' {
+    It 'names the lane folder after the environment or the lane, with a hash of its path' {
+        Get-OctoWslLaneKey -environment 'ab-feature' -lanePath 'D:\src\wt-ab-feature' | Should -Match '^ab-feature-[0-9a-f]{8}$'
+        Get-OctoWslLaneKey -lanePath 'D:\src\branches\main' | Should -Match '^main-[0-9a-f]{8}$'
+        Get-OctoWslLaneKey -lanePath 'D:\src\branches\main\' | Should -Be (Get-OctoWslLaneKey -lanePath 'd:\src\branches\main')
+        Get-OctoWslLaneKey -lanePath 'D:\src\branches\main' | Should -Not -Be (Get-OctoWslLaneKey -lanePath 'D:\other\branches\main')
+        Get-OctoWslLaneKey -environment 'a b/c' -lanePath 'D:\x' | Should -Match '^a-b-c-[0-9a-f]{8}$'
+    }
+}
+
+Describe 'Get-OctoWslDotnetArguments' {
+    It 'passes the environment and the arguments as words, never through a second shell' {
+        $arguments = Get-OctoWslDotnetArguments -distro 'Ubuntu-24.04' -workingDirectory '/home/dev/w/repo' -arguments @('test', 'a b.csproj', '--filter', 'Name~x|y') -environment ([ordered]@{ B = '2'; A = 'it''s 1' })
+        $arguments[0..5] | Should -Be @('-d', 'Ubuntu-24.04', '--cd', '/home/dev/w/repo', '-e', 'bash')
+        $arguments[6] | Should -Be '-lc'
+        $arguments[7] | Should -Match 'exec env'
+        $arguments[8..($arguments.Count - 1)] | Should -Be @('octo-wsl', '2', 'A=it''s 1', 'B=2', 'test', 'a b.csproj', '--filter', 'Name~x|y')
+    }
+
+    It 'refuses a variable name a shell could misread' {
+        { Get-OctoWslDotnetArguments -distro 'd' -workingDirectory '/w' -arguments @('test') -environment @{ 'A;rm' = '1' } } | Should -Throw '*cannot be passed to WSL*'
+    }
+}
+
+Describe 'Sync-OctoWslSnapshot' {
+    BeforeAll {
+        function New-GitRepo([string]$path) {
+            New-Item -ItemType Directory -Force -Path $path | Out-Null
+            & git -C $path init -q 2>&1 | Out-Null
+            & git -C $path config user.email 'test@example.invalid'
+            & git -C $path config user.name 'test'
+            & git -C $path config core.autocrlf true
+            Set-Content -Path (Join-Path $path 'a.txt') -Value "line1`r`nline2" -NoNewline
+            & git -C $path add -A 2>&1 | Out-Null
+            & git -C $path commit -q -m init 2>&1 | Out-Null
+        }
+        $script:Lane = Join-Path $TestDrive 'lane'
+        foreach ($folder in @('nuget', '.nuget-packages', '.octo/local-catalog')) { New-Item -ItemType Directory -Force -Path (Join-Path $script:Lane $folder) | Out-Null }
+        $script:Common = @{ distro = 'Ubuntu-24.04'; repo = 'repo'; laneKey = 'lane-12345678'; laneFeed = (Join-Path $script:Lane 'nuget'); laneCache = (Join-Path $script:Lane '.nuget-packages'); laneCatalog = (Join-Path $script:Lane '.octo/local-catalog'); scratchFolder = (Join-Path $TestDrive 'scratch') }
+    }
+
+    It 'refuses a dirty work tree and names the change' {
+        $repo = Join-Path $script:Lane 'dirty'
+        New-GitRepo $repo
+        Set-Content -Path (Join-Path $repo 'b.txt') -Value 'new'
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { throw 'wsl must not be called' }
+        $result = Sync-OctoWslSnapshot @script:Common -repositoryPath $repo
+        $result.Success | Should -BeFalse
+        $result.Error | Should -Match 'not clean .*b\.txt.*tests exactly the HEAD commit'
+        $result.Head | Should -Match '^[0-9a-f]{40}$'
+    }
+
+    It 'archives HEAD with the line endings stored in git and hands it to WSL' -Skip:(-not $IsWindows) {
+        $repo = Join-Path $script:Lane 'clean'
+        New-GitRepo $repo
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe {
+            # The archive exists while WSL reads it: keep a copy for the assertions.
+            $windows = $arguments[9] -replace '^/mnt/(\w)/', '$1:/'
+            Copy-Item -LiteralPath $windows -Destination (Join-Path $TestDrive 'seen.tar')
+            Set-Content -LiteralPath (Join-Path $TestDrive 'seen.args') -Value $arguments
+            [pscustomobject]@{ ExitCode = 0; Output = "synced`nWSL_WORK=/home/dev/.octo-devstack/wsl/lane-12345678/repo" }
+        }
+        $result = Sync-OctoWslSnapshot @script:Common -repositoryPath $repo
+        $result.Success | Should -BeTrue
+        $result.WorkPath | Should -Be '/home/dev/.octo-devstack/wsl/lane-12345678/repo'
+        $result.Head | Should -Be ((& git -C $repo rev-parse HEAD) | Select-Object -First 1)
+        $seen = @(Get-Content -LiteralPath (Join-Path $TestDrive 'seen.args'))
+        $seen[0..4] | Should -Be @('-d', 'Ubuntu-24.04', '-e', 'bash', '-lc')
+        $seen[-6..-5] | Should -Be @('.octo-devstack/wsl/lane-12345678', 'repo')
+        $seen[-3] | Should -Be (ConvertTo-OctoWslPath (Join-Path $script:Lane 'nuget'))
+        # The archive is gone afterwards; its content has the LF stored in git, not the CRLF of the work tree.
+        @(Get-ChildItem -LiteralPath (Join-Path $TestDrive 'scratch') -Filter '*.tar').Count | Should -Be 0
+        $extract = Join-Path $TestDrive 'extract'
+        New-Item -ItemType Directory -Force -Path $extract | Out-Null
+        & (Join-Path $env:SystemRoot 'System32/tar.exe') -xf (Join-Path $TestDrive 'seen.tar') -C $extract
+        [IO.File]::ReadAllText((Join-Path $extract 'a.txt')) | Should -Be "line1`nline2"
+    }
+
+    It 'reports a failing WSL step with its last lines' -Skip:(-not $IsWindows) {
+        $repo = Join-Path $script:Lane 'fails'
+        New-GitRepo $repo
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { [pscustomobject]@{ ExitCode = 23; Output = "rsync: something`nrsync error: some files could not be transferred" } }
+        $result = Sync-OctoWslSnapshot @script:Common -repositoryPath $repo
+        $result.Success | Should -BeFalse
+        $result.Error | Should -Match 'could not be put into WSL Ubuntu-24\.04 \(exit 23\).*rsync error'
+    }
+}
+
+Describe 'The WSL work folders of a lane' {
+    It 'are recorded per distro and deleted with the lane, the marker after them' {
+        $lane = Join-Path $TestDrive 'wt-feat'
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey 'feat-12345678'
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey 'feat-12345678'
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Debian' -laneKey 'feat-12345678'
+        @(Read-OctoWslLaneFolders -lanePath $lane).Count | Should -Be 2
+
+        $script:Removals = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName OctoWslTestHost Test-OctoWslAvailable { [pscustomobject]@{ Available = $true; Reason = $null } }
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { $script:Removals.Add($arguments -join ' '); [pscustomobject]@{ ExitCode = 0; Output = '' } }
+        $result = Remove-OctoWslLaneFolder -lanePath $lane
+        @($result.Removed) | Should -Be @('Ubuntu-24.04:~/.octo-devstack/wsl/feat-12345678', 'Debian:~/.octo-devstack/wsl/feat-12345678')
+        @($result.Errors).Count | Should -Be 0
+        $script:Removals[0] | Should -Match '^-d Ubuntu-24\.04 -e bash -c rm -rf -- "\$HOME/\.octo-devstack/wsl/\$1" octo-wsl feat-12345678$'
+        Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeFalse
+    }
+
+    It 'keeps the marker and names the folder when a removal fails, and never deletes an odd key' {
+        $lane = Join-Path $TestDrive 'wt-odd'
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey 'ok-1'
+        $marker = Get-OctoWslMarkerPath -lanePath $lane
+        $entries = @(Get-Content $marker -Raw | ConvertFrom-Json) + @([pscustomobject]@{ distro = 'Ubuntu-24.04'; laneKey = '../..'; folder = 'x' })
+        Set-Content -LiteralPath $marker -Value (ConvertTo-Json -InputObject $entries)
+        Mock -ModuleName OctoWslTestHost Test-OctoWslAvailable { [pscustomobject]@{ Available = $true; Reason = $null } }
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { [pscustomobject]@{ ExitCode = 1; Output = 'Permission denied' } }
+        $result = Remove-OctoWslLaneFolder -lanePath $lane
+        @($result.Errors) | Should -HaveCount 2
+        $result.Errors -join ' ' | Should -Match "refused to delete the WSL folder of lane key '\.\./\.\.'"
+        $result.Errors -join ' ' | Should -Match 'not removed \(exit 1\): Permission denied'
+        Test-Path $marker | Should -BeTrue
+        Should -Invoke -ModuleName OctoWslTestHost Invoke-OctoWslExe -Times 1 -Exactly
+    }
+
+    It 'does nothing without a marker' {
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { throw 'not called' }
+        $result = Remove-OctoWslLaneFolder -lanePath (Join-Path $TestDrive 'wt-none')
+        @($result.Removed).Count | Should -Be 0
+    }
+}
+
+Describe 'ConvertTo-OctoWslRepoPath' {
+    It 'maps a path of the repository into its snapshot and refuses one outside it' {
+        $repo = Join-Path $TestDrive 'repo'
+        ConvertTo-OctoWslRepoPath -workPath '/home/dev/w/repo/' -repositoryPath $repo -path (Join-Path $repo 'tests/A/A.csproj') | Should -Be '/home/dev/w/repo/tests/A/A.csproj'
+        ConvertTo-OctoWslRepoPath -workPath '/home/dev/w/repo' -repositoryPath $repo -path $repo | Should -Be '/home/dev/w/repo'
+        { ConvertTo-OctoWslRepoPath -workPath '/w' -repositoryPath $repo -path (Join-Path $TestDrive 'other/x') } | Should -Throw '*outside the repository*'
+    }
+}

@@ -146,7 +146,9 @@ public sealed record BuildTests(
     BuildTestDocker? Docker = null,
     // AB#9841: what the run runs - projects, filter, rerunFailed, includeSlow - so a filtered run does not read as a whole suite.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? Selection = null);
+    string? Selection = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    BuildTestWsl? Wsl = null);
 
 /// <summary>
 ///     What the cmdlet's Docker check found before the Docker projects of a test run (octo-tools AB#8835): check
@@ -215,7 +217,24 @@ public sealed record BuildTestProject(
     int? PassedListed = null,
     // octo-tools AB#9829: the slow test categories the run left out of this project (null when none).
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<string>? ExcludedCategories = null);
+    IReadOnlyList<string>? ExcludedCategories = null,
+    // Where the project ran: windows, or wsl:<distro> for a project of tests.wsl (null from an octo-tools without WSL runs).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Host = null);
+
+/// <summary>
+///     The WSL part of a test run (tests.wsl): the distro, the projects that ran there, the commit the snapshot in WSL was
+///     made from (head, the repository's HEAD at the run's start) and where it lies in the distro.
+/// </summary>
+public sealed record BuildTestWsl(
+    string Distro,
+    IReadOnlyList<string> Projects,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Head,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? WorkPath,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    double? SnapshotSeconds);
 
 /// <summary>name: &lt;class&gt;.&lt;method&gt;; message: the first error message; stackFrame: the first stack line.</summary>
 public sealed record BuildFailedTest(

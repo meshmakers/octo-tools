@@ -53,6 +53,9 @@ internal sealed class RepoRun
     /// <summary>vstest | mtp | ng, when the plan or testProjectStart event says it.</summary>
     public string? Runner { get; set; }
 
+    /// <summary>Where the test project runs: windows or wsl:&lt;distro&gt; (plan event).</summary>
+    public string? Host { get; set; }
+
     /// <summary>The state the cmdlet gave a finished test project (passed, failed, error, noTests, noMatch); null from an older octo-tools.</summary>
     public string? TestState { get; set; }
 
@@ -157,6 +160,7 @@ internal static class BuildEventReader
                             var run = result.Repo(name);
                             run.Docker = Bool(p["docker"]);
                             run.Runner = Str(p["runner"]) ?? run.Runner;
+                            run.Host = Str(p["host"]) ?? run.Host;
                             run.BuildReason = Str(p["buildReason"]);
                             if (Bool(p["skip"]) == true)
                             {

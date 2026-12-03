@@ -93,6 +93,9 @@ public sealed class DevStackConfig
     /// <summary>The free-space guard of lane_create, lane_add_repo and lane_build.</summary>
     public DiskSpaceLimits DiskSpace { get; set; } = new();
 
+    /// <summary>Where test projects run: tests.wsl lets the integration projects of listed repositories run in a WSL distro.</summary>
+    public TestsConfig Tests { get; set; } = new();
+
     /// <summary>
     ///     Environment variables builds need (AB#9464), by name only: setup_check names a missing one. The built-in list of
     ///     devstack.default.yaml always applies; entries here add to it (same name: this one).
@@ -124,6 +127,35 @@ public sealed class DevStackConfig
     /// <summary>The built-in table merged with <see cref="SlotDerivations"/>; filled when the file is loaded, never written.</summary>
     [YamlDotNet.Serialization.YamlIgnore]
     public SlotDerivationConfig EffectiveSlotDerivations { get; set; } = new();
+}
+
+/// <summary>tests: how lane_test and base_test run test projects.</summary>
+public sealed class TestsConfig
+{
+    public WslTestsConfig Wsl { get; set; } = new();
+}
+
+/// <summary>
+///     tests.wsl: on a Windows workstation the selected test projects of the listed repositories run in a WSL distro
+///     (octo-tools Invoke-OctoTestRun -wslDistro). Off by default: a developer turns it on after the one-time WSL setup
+///     (setup_check lists its items). Elsewhere (macOS, Linux) it is ignored.
+/// </summary>
+public sealed class WslTestsConfig
+{
+    public const string DefaultDistro = "Ubuntu-24.04";
+
+    /// <summary>Whether lane_test and base_test run the selected projects in WSL (testHost=auto).</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>The WSL distro (wsl.exe -d).</summary>
+    public string Distro { get; set; } = DefaultDistro;
+
+    /// <summary>
+    ///     Per repository the projects that run in WSL: project names (as lane_test's project takes them) or the word
+    ///     <c>docker</c> for every project that starts containers (Testcontainers). Null keeps the built-in list of
+    ///     devstack.default.yaml; a repository not listed runs on Windows.
+    /// </summary>
+    public Dictionary<string, List<string>>? Repos { get; set; }
 }
 
 /// <summary>A slot of devstack.yaml: index (1, 2, ...), and optionally its port offset (default 100 * index) and data prefix (default s&lt;index&gt;).</summary>

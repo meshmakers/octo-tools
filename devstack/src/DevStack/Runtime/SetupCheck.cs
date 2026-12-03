@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Meshmakers.Octo.DevStack.Configuration;
 
@@ -27,7 +28,8 @@ public sealed record SetupProbes(
     string Home,
     Func<string, IReadOnlyList<string>, Task<BuildVariablesSeen?>>? BuildVariables = null,
     Func<string, string?>? Which = null,
-    Func<string, bool?>? PwshModule = null);
+    Func<string, bool?>? PwshModule = null,
+    Func<string, string, Task<JsonNode?>>? WslTestHost = null);
 
 /// <summary>
 ///     Which of the asked names a pwsh with the octo-tools profile has set - the environment of the daemon's builds - and
@@ -66,7 +68,8 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
         ProbeBuildVariablesAsync,
         program => ResolveOnPath(program, Environment.GetEnvironmentVariable("PATH"), Environment.GetEnvironmentVariable("PATHEXT"), OperatingSystem.IsWindows(),
             File.Exists),
-        HasPwshModule);
+        HasPwshModule,
+        ProbeWslTestHostAsync);
 
     /// <summary>The PowerShell modules the lane setup needs: powershell-yaml reads the identity overlay (setup step overlay).</summary>
     internal const string YamlModule = "powershell-yaml";
@@ -131,6 +134,81 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
         {
             return null;
         }
+    }
+
+    /// <summary>The body that asks octo-tools' Test-OctoWslTestHost for its report (the one list of WSL prerequisites).</summary>
+    internal static string WslTestHostBody(string distro) =>
+        "if (-not (Get-Command Test-OctoWslTestHost -ErrorAction SilentlyContinue)) { " +
+        $"Write-Output ('{Common.PwshRunner.Marker}' + '{{\"missingCmdlet\":true}}'); return }}\n" +
+        $"$__report = Test-OctoWslTestHost -distro {Common.PwshRunner.Quote(distro)} -PassThru\n" +
+        $"Write-Output ('{Common.PwshRunner.Marker}' + ($__report | ConvertTo-Json -Depth 6 -Compress))";
+
+    private static async Task<JsonNode?> ProbeWslTestHostAsync(string octoToolsPath, string distro)
+    {
+        if (!Directory.Exists(octoToolsPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var result = await Common.PwshRunner.RunAsync(octoToolsPath, WslTestHostBody(distro), null, TimeSpan.FromMinutes(2), CancellationToken.None);
+            return Common.PwshRunner.ExtractMarker(result.Output);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal const string WslItem = "WSL test host";
+
+    /// <summary>
+    ///     The WSL items (Windows only): one line per prerequisite of octo-tools' Test-OctoWslTestHost, each ok or missing with
+    ///     its fix. A missing item fails only while tests.wsl is enabled (lane_test would fail); otherwise it warns. Without
+    ///     WSL the section says "not available" and fails nothing.
+    /// </summary>
+    internal async Task<IReadOnlyList<SetupItem>> WslItemsAsync(DevStackConfig config)
+    {
+        var wsl = config.Tests.Wsl;
+        var distro = string.IsNullOrWhiteSpace(wsl.Distro) ? WslTestsConfig.DefaultDistro : wsl.Distro;
+        var mode = wsl.Enabled ? $"tests.wsl enabled, distro {distro}" : $"tests.wsl off (distro {distro})";
+        if (probes.Platform != "windows")
+        {
+            return [new SetupItem(WslItem, "info", "not available: integration tests run in WSL only on Windows workstations", null)];
+        }
+
+        var report = probes.WslTestHost == null ? null : await probes.WslTestHost(ServicePlanner.OctoToolsPath(config), distro);
+        if (report == null)
+        {
+            return [new SetupItem(WslItem, wsl.Enabled ? "warn" : "info", $"not checked ({mode}): pwsh with the octo-tools profile did not answer", null)];
+        }
+
+        if (report["missingCmdlet"]?.GetValue<bool>() == true)
+        {
+            return [new SetupItem(WslItem, wsl.Enabled ? "fail" : "info", $"not checked ({mode}): the daemon's octo-tools has no Test-OctoWslTestHost",
+                "git pull in the daemon's octo-tools checkout")];
+        }
+
+        if (report["available"]?.GetValue<bool>() != true)
+        {
+            var reason = report["reason"]?.ToString() ?? "WSL is not available";
+            return [new SetupItem(WslItem, wsl.Enabled ? "fail" : "info", $"not available ({mode}): {reason}",
+                wsl.Enabled ? "install WSL 2 (wsl --install) or set tests.wsl.enabled: false in devstack.yaml" : null)];
+        }
+
+        var items = new List<SetupItem>
+        {
+            new(WslItem, "info", mode + (wsl.Enabled ? "" : ": the integration projects run on Windows until you enable it"), null)
+        };
+        foreach (var item in report["items"] as JsonArray ?? [])
+        {
+            var name = item?["name"]?.ToString() ?? "?";
+            var ok = item?["state"]?.ToString() == "ok";
+            items.Add(new SetupItem($"WSL {name}", ok ? "ok" : wsl.Enabled ? "fail" : "warn", item?["detail"]?.ToString() ?? "", ok ? null : item?["fix"]?.ToString()));
+        }
+
+        return items;
     }
 
     /// <summary>
@@ -290,6 +368,8 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
             ? new SetupItem("Docker", docker.Warning == null ? "ok" : "warn",
                 $"{docker.MemoryGb:0.#} GiB, {docker.Cpus} CPUs{(docker.Kind ? ", kind cluster running" : "")}{(docker.Warning is { } w ? ": " + w : "")}", null)
             : new SetupItem("Docker", "warn", "docker does not answer: no kind cluster, no test containers", "start Docker (Docker Desktop on Windows/macOS)"));
+
+        items.AddRange(await WslItemsAsync(config));
 
         if (state != null)
         {

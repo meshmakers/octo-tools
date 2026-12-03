@@ -240,6 +240,57 @@ public sealed class TestRunTests : IDisposable
         done.Tests!.Projects.Single().Should().BeEquivalentTo(new { Project = "A.Tests", State = "passed", Total = 3, Seconds = 4.2 });
     }
 
+    [Fact]
+    public async Task A_run_with_wsl_projects_names_each_projects_host_and_the_commit_wsl_tested()
+    {
+        _fake.Build = (body, _, _) =>
+        {
+            Event(body, "plan", "\"repo\":\"octo-a\",\"environment\":null,\"projects\":[{\"project\":\"A.Tests\",\"runner\":\"vstest\",\"host\":\"windows\",\"docker\":false,\"noBuild\":true,\"skip\":false}," +
+                                "{\"project\":\"A.IntegrationTests\",\"runner\":\"vstest\",\"host\":\"wsl:Ubuntu-24.04\",\"docker\":true,\"noBuild\":false,\"skip\":false}],\"count\":2");
+            return Task.FromResult(FakePwsh.Ok("Invoke-OctoTestRun",
+                """{"success":true,"exitCode":0,"repo":"octo-a","totals":{"total":5,"passed":5,"failed":0,"skipped":0}""" +
+                ""","wsl":{"distro":"Ubuntu-24.04","projects":["A.IntegrationTests"],"head":"0123456789abcdef0123456789abcdef01234567","workPath":"/home/dev/.octo-devstack/wsl/main-1/octo-a","snapshotSeconds":2.04}""" +
+                ""","projects":[{"project":"A.Tests","state":"passed","success":true,"runner":"vstest","host":"windows","total":2,"passed":2,"failed":0,"skipped":0,"failedTests":[]},""" +
+                """{"project":"A.IntegrationTests","state":"passed","success":true,"runner":"vstest","host":"wsl:Ubuntu-24.04","docker":true,"total":3,"passed":3,"failed":0,"skipped":0,"failedTests":[]}]}"""));
+        };
+        var queue = Create();
+
+        var done = await WaitAsync(queue, (await queue.EnqueueAsync(Tests("octo-a"), Ct)).Id);
+
+        done.State.Should().Be("succeeded");
+        done.Tests!.Projects.Single(p => p.Project == "A.Tests").Host.Should().Be("windows");
+        done.Tests.Projects.Single(p => p.Project == "A.IntegrationTests").Host.Should().Be("wsl:Ubuntu-24.04");
+        done.Tests.Wsl.Should().BeEquivalentTo(new BuildTestWsl("Ubuntu-24.04", ["A.IntegrationTests"], "0123456789abcdef0123456789abcdef01234567",
+            "/home/dev/.octo-devstack/wsl/main-1/octo-a", 2.0));
+    }
+
+    [Fact]
+    public async Task A_run_the_wsl_host_refused_fails_with_the_reason()
+    {
+        _fake.Build = (_, _, _) => Task.FromResult(FakePwsh.Ok("Invoke-OctoTestRun",
+            """{"success":false,"exitCode":1,"error":"The WSL test host Ubuntu-24.04 is not ready for A.IntegrationTests: mongodump: mongodump is not on the login PATH - fix: install it","failedStep":"wsl","repo":"octo-a","totals":{"total":0,"passed":0,"failed":0,"skipped":0},"wsl":{"distro":"Ubuntu-24.04","projects":["A.IntegrationTests"]},"projects":[]}""",
+            exitCode: 1));
+        var queue = Create();
+
+        var done = await WaitAsync(queue, (await queue.EnqueueAsync(Tests("octo-a"), Ct)).Id);
+
+        done.State.Should().Be("failed");
+        done.Outcome!.FailedStep.Should().Be("wsl");
+        done.Outcome.Summary.Should().Contain("mongodump is not on the login PATH");
+    }
+
+    [Fact]
+    public async Task The_test_host_reaches_the_cmdlet_only_on_request_and_is_part_of_the_run()
+    {
+        var queue = Create();
+
+        await WaitAsync(queue, (await queue.EnqueueAsync(Tests("octo-a") with { TestHost = "windows" }, Ct)).Id);
+
+        _fake.BuildCalls.Last().Should().StartWith("Invoke-OctoTestRun -branch 'branches/main' -repo 'octo-a' -Json", "windows adds nothing");
+        var refused = () => queue.EnqueueAsync(Tests("octo-a") with { TestHost = "mars" }, Ct);
+        (await refused.Should().ThrowAsync<ArgumentException>()).WithMessage("*none of auto, windows, wsl*");
+    }
+
     // ---------- usual durations ----------
 
     /// <summary>A run of octo-a whose projects end passed (A, 6.5 s), failed (B, 12 s) and noTests (C).</summary>

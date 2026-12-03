@@ -1559,7 +1559,7 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
                 Round(BuildPlanner.Num(entry["durationSeconds"])), failed, failedCount > failed.Count ? failedCount - failed.Count : null,
                 errors.Count > 0 ? errors : null, BuildPlanner.Str(entry["buildReason"]), BuildPlanner.Bool(entry["docker"]), BuildPlanner.Str(entry["note"]),
                 BuildPlanner.Str(entry["runner"]), passed, passed == null ? null : BuildPlanner.Bool(entry["passedTruncated"]) == true ? true : null,
-                ExcludedCategories: excluded.Count > 0 ? excluded : null));
+                ExcludedCategories: excluded.Count > 0 ? excluded : null, Host: BuildPlanner.Str(entry["host"])));
         }
 
         foreach (var run in events.Repos.Where(r => !result.Any(p => string.Equals(p.Project, r.Repo, StringComparison.OrdinalIgnoreCase))))
@@ -1625,7 +1625,7 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
             _ => run.State
         };
         return new BuildTestProject(run.Repo, state, run.Total, run.Passed, run.Failed, run.Skipped, Round(run.Seconds), [], (run.Failed ?? 0) > 0 ? run.Failed : null,
-            null, run.BuildReason, run.Docker, Runner: run.Runner);
+            null, run.BuildReason, run.Docker, Runner: run.Runner, Host: run.Host);
     }
 
     /// <summary>
@@ -1966,6 +1966,18 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
     }
 
     /// <summary>The cmdlet's docker block, compact; null when the run needed no Docker or the octo-tools has no check.</summary>
+    /// <summary>The WSL part of a test run from the cmdlet's -Json document (data.wsl); null for a run without WSL projects.</summary>
+    internal static BuildTestWsl? WslOf(JsonObject? data)
+    {
+        if (data?["wsl"] is not JsonObject wsl || BuildPlanner.Str(wsl["distro"]) is not { } distro)
+        {
+            return null;
+        }
+
+        var projects = (wsl["projects"] as JsonArray ?? []).Select(BuildPlanner.Str).OfType<string>().ToList();
+        return new BuildTestWsl(distro, projects, BuildPlanner.Str(wsl["head"]), BuildPlanner.Str(wsl["workPath"]), Round(BuildPlanner.Num(wsl["snapshotSeconds"])));
+    }
+
     internal static BuildTestDocker? DockerOf(JsonObject? data)
     {
         if (data?["docker"] is not JsonObject docker || BuildPlanner.Bool(docker["required"]) != true || BuildPlanner.Str(docker["check"]) is not { } check)
@@ -2039,7 +2051,8 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
         return new BuildTests(projects.Sum(p => p.Total ?? 0), projects.Sum(p => p.Passed ?? 0), projects.Sum(p => p.Failed ?? 0), projects.Sum(p => p.Skipped ?? 0),
             lockWait, shown,
             Docker: snapshot.Results.Select(r => DockerOf(r["data"] as JsonObject ?? r)).LastOrDefault(d => d != null),
-            Selection: Selection(job.Request, job.Planned.Capabilities?.Tests.IncludeSlow == true));
+            Selection: Selection(job.Request, job.Planned.Capabilities?.Tests.IncludeSlow == true),
+            Wsl: snapshot.Results.Select(r => WslOf(r["data"] as JsonObject ?? r)).LastOrDefault(w => w != null));
     }
 
     /// <summary>

@@ -104,6 +104,12 @@ public sealed record BuildRequest
     /// </summary>
     public bool IncludeSlow { get; init; }
 
+    /// <summary>
+    ///     kind=test: where the projects of tests.wsl run - auto (the configuration: WSL when tests.wsl is enabled and lists the
+    ///     repository, Windows only), windows (every project on Windows) or wsl (the listed projects in WSL, also while tests.wsl is off).
+    /// </summary>
+    public string? TestHost { get; init; }
+
     /// <summary>kind=test: the result names the passed tests too (at most <see cref="MaxPassed"/> per project).</summary>
     public bool IncludePassed { get; init; }
 
@@ -521,6 +527,73 @@ internal sealed class BuildPlanner(
     ///     default slot) that run from the tested repository are stopped for the run - that needs the stack's lease, like a
     ///     build with stopServices - and started again after it (<see cref="BuildQueue"/>).
     /// </summary>
+    /// <summary>
+    ///     The -wslDistro / -wslProject arguments of a test run (tests.wsl): testHost auto takes them from the configuration
+    ///     (Windows, tests.wsl enabled, the repository listed), wsl asks for them also while tests.wsl is off, windows leaves
+    ///     them out. The repository is matched by its folder name (or the name without 'octo-'). Note: what runs where.
+    /// </summary>
+    internal static (List<string> Arguments, string? Note) WslArguments(DevStackConfig config, string? repoFolderName, string repo, string? testHost, bool windows,
+        bool capable, string octoTools)
+    {
+        var mode = string.IsNullOrWhiteSpace(testHost) ? "auto" : testHost.Trim().ToLowerInvariant();
+        if (mode is not ("auto" or "windows" or "wsl"))
+        {
+            throw new ArgumentException($"testHost '{testHost}' is none of auto, windows, wsl.");
+        }
+
+        if (mode == "windows")
+        {
+            return ([], null);
+        }
+
+        var wsl = config.Tests?.Wsl ?? new WslTestsConfig();
+        var repos = wsl.Repos ?? ConfigStore.BuiltIn.Tests.Wsl.Repos ?? new Dictionary<string, List<string>>();
+        var name = repoFolderName ?? repo.Trim();
+        static string Bare(string n) => n.Trim().StartsWith("octo-", StringComparison.OrdinalIgnoreCase) ? n.Trim()[5..] : n.Trim();
+        var projects = repos.Where(r => string.Equals(Bare(r.Key), Bare(name), StringComparison.OrdinalIgnoreCase))
+            .SelectMany(r => r.Value ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (mode == "auto")
+        {
+            if (!windows || !wsl.Enabled || projects.Count == 0)
+            {
+                return ([], null);
+            }
+
+            if (!capable)
+            {
+                return ([], $"tests.wsl lists {name}, but Invoke-OctoTestRun of the octo-tools in {octoTools} has no -wslDistro: every project runs on Windows. " +
+                            "Update that checkout; the daemon looks again within 10 minutes.");
+            }
+        }
+        else
+        {
+            if (!windows)
+            {
+                throw new InvalidOperationException("testHost wsl runs test projects in WSL, which exists only on Windows; leave testHost out on this machine.");
+            }
+
+            if (projects.Count == 0)
+            {
+                throw new InvalidOperationException($"testHost wsl: tests.wsl.repos of devstack.yaml lists no project of {name} - add the repository there " +
+                                                    "(project names, or docker for every project that starts containers), or leave testHost out.");
+            }
+
+            if (!capable)
+            {
+                throw new InvalidOperationException($"testHost wsl: Invoke-OctoTestRun of the octo-tools in {octoTools} has no -wslDistro. Update that checkout, " +
+                                                    "or run with testHost windows.");
+            }
+        }
+
+        var distro = string.IsNullOrWhiteSpace(wsl.Distro) ? WslTestsConfig.DefaultDistro : wsl.Distro.Trim();
+        var which = projects.Count == 1 && projects[0].Equals("docker", StringComparison.OrdinalIgnoreCase)
+            ? "The projects that start containers"
+            : $"The projects {string.Join(", ", projects)}";
+        return ([$"-wslDistro {PwshRunner.Quote(distro)}", $"-wslProject {string.Join(",", projects.Select(PwshRunner.Quote))}"],
+            $"{which} of {name} run in WSL {distro} (tests.wsl; a snapshot of the repository's HEAD, which needs a clean work tree), the others on Windows; " +
+            "testHost windows runs all on Windows.");
+    }
+
     private PlannedBuild PlanTest(DevStackConfig config, string octoTools, BuildCapabilities caps, BuildRequest request, EnvironmentScope? scope)
     {
         if (string.IsNullOrWhiteSpace(request.Repo))
@@ -605,6 +678,12 @@ internal sealed class BuildPlanner(
         var folder = TestFolderOf(scope?.Environment.RepoPaths(), lane, repo);
         var slot = scope?.Slot ?? SlotInfo.DefaultName;
         var warnings = new List<string>();
+        var wsl = WslArguments(config, folder == null ? null : System.IO.Path.GetFileName(folder), repo, request.TestHost, OperatingSystem.IsWindows(), caps.Tests.Wsl, octoTools);
+        parts.AddRange(wsl.Arguments);
+        if (wsl.Note != null)
+        {
+            warnings.Add(wsl.Note);
+        }
         if (folder != null)
         {
             var running = supervisor.RunningInSlots([folder]);

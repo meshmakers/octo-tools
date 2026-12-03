@@ -459,7 +459,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | Read-only info | `profile_list` / `profile_get` | The profiles, which one runs (`activeIn`) and how it differs; one profile as written or resolved, compared `against` the running stack, an external group or another profile |
 | | `config_get` | The configuration as written (`baseLane`, `envVars`, the services with their `envVars`), secret-looking values masked |
 | | `daemon_status` | The daemon itself: pid, version and commit of the running binaries, `restart.safe` (no job runs or waits) with blockers and lease holders, the last starts and stops (same document as `GET /api/daemon`) |
-| | `setup_check` | What this machine still needs, each with its fix: octo-tools (found, describes the workspace), base lane, `installations.json`, pwsh, .NET 10 SDK, lsof (macOS; Linux reads `/proc` without it), trusted dev certificate, Docker, kind infrastructure, octo-cli contexts, whether octo-cli resolves on the daemon's own PATH (its process environment, not the caller's: a daemon started from a shell with an old PATH keeps it - restart it from a new shell with `Start-OctoDevStackDaemon -Restart`), stale paths (checkout and repository folders the daemon's state or a lane's manifest still names but that no longer exist - a checkout that moved, AB#9555), the Claude Code registration (AB#9377), and the build variables the repos of the base lane need, as the daemon's builds see them (names only, AB#9464). Run it first on a new machine, and when a lane stack's setup fails |
+| | `setup_check` | What this machine still needs, each with its fix: octo-tools (found, describes the workspace), base lane, `installations.json`, pwsh, .NET 10 SDK, lsof (macOS; Linux reads `/proc` without it), trusted dev certificate, Docker, kind infrastructure, octo-cli contexts, whether octo-cli resolves on the daemon's own PATH (its process environment, not the caller's: a daemon started from a shell with an old PATH keeps it - restart it from a new shell with `Start-OctoDevStackDaemon -Restart`), stale paths (checkout and repository folders the daemon's state or a lane's manifest still names but that no longer exist - a checkout that moved), the Claude Code registration, and the build variables the repos of the base lane need, as the daemon's builds see them (names only), and on Windows the WSL test host (distro, .NET SDK, Docker, mongodump, rsync - "Integration tests in WSL"). Run it first on a new machine, and when a lane stack's setup fails |
 | | `infra_status` | `Get-OctoKubernetesStatus -SkipS3Probe -Json`, pods summarized, plus `docker` (the Docker VM with its free disk) and `diskWarning`; fails fast with `reason` (see "infra_status") |
 | Developer | `dashboard_open(view?, lane?)` | Open the status page in the developer's default browser (only when the developer asks; the command `/mcp__octo-devstack__dashboard`): `url`, `opened`, `note` - see "Status page". Changes nothing, takes no owner; not in the agent view |
 | | `test_lock` | Who holds the machine-wide docker test lock (see "Test runs"; the owner's `baseLane` and `lane`) |
@@ -826,6 +826,67 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
 - **octo-tools**: the daemon's octo-tools checkout must have `Invoke-OctoTestRun` / `Get-OctoTestLock`
   (`modules/OctoTests.psm1`); without them `lane_test` / `base_test` and `test_lock` are refused with that reason (the capability probe
   is repeated every 10 minutes).
+
+### Integration tests in WSL (Windows)
+
+On a Windows workstation the test projects that start containers can run in a WSL 2 distro instead of on Windows: Docker
+Desktop's port forwarding to Windows drops container connections under load in long suites, the same suite inside WSL
+talks to the engine from the Linux side. `tests.wsl` in `devstack.yaml` turns it on (off by default; the built-in list
+names the repositories whose integration projects run there). Everything else of a run stays on Windows.
+
+One-time setup (`setup_check` lists each item as `WSL <name>` with its fix; its rule is octo-tools' `Test-OctoWslTestHost`):
+
+1. **distro**: WSL 2 with the distro of `tests.wsl.distro` (default `Ubuntu-24.04`): `wsl --install -d Ubuntu-24.04`, open
+   it once to create the user.
+2. **dotnet**: the .NET SDK the repositories use (major 10, or `sdk.version` of a `global.json`), installed in the WSL file
+   system: `curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0 --install-dir ~/.dotnet`.
+   `~/.dotnet/dotnet` is found without a PATH entry.
+3. **docker**: Docker Desktop, Settings > Resources > WSL integration, enabled for the distro (`docker info` inside WSL
+   answers; the same engine as on Windows).
+4. **mongodump**: MongoDB Database Tools 100.20.1 on the login PATH (the backup and restore tests of the MongoDB engine
+   start `mongodump`): download `mongodb-database-tools-ubuntu2404-x86_64-100.20.1.tgz` from
+   `https://fastdl.mongodb.org/tools/db/`, extract it to `~/.local/opt` and link its `bin/*` into `~/.local/bin`
+   (Ubuntu's `~/.profile` puts that folder on the PATH).
+5. **rsync**: `sudo apt-get install -y rsync` (the Ubuntu image has it).
+
+Then set `tests.wsl.enabled: true` in `devstack.yaml` and run `setup_check`: while it is enabled a missing item is
+`fail` (a WSL run would fail), while it is off only `warn`. On macOS and Linux the section says "not available" and
+nothing else changes. No further step in WSL: no clone, no copy, no shell - `lane_test` does the rest.
+
+How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`, which the daemon passes):
+
+- **Which projects**: `lane_test` / `base_test` with `testHost` `auto` (default) take the projects of `tests.wsl.repos` for
+  the tested repository when `tests.wsl.enabled` is true on Windows; `windows` runs every project on Windows (comparison,
+  fallback), `wsl` runs the listed projects in WSL also while `tests.wsl` is off. A repository not listed runs as before.
+  The queued answer's note says what runs where.
+- **What is tested**: exactly the repository's `HEAD` commit. A work tree with changes (untracked files included) fails the
+  run before anything starts (`failedStep: wsl`) - commit first, or run with `testHost: windows`. The snapshot is
+  `git archive` of `HEAD` (line endings as stored in git, as on CI), synced by content into
+  `~/.octo-devstack/wsl/<lane>-<hash>/<repo>` in the distro: unchanged files keep their timestamps, so the build there
+  stays incremental. Nothing is written back into the Windows work tree.
+- **Build and packages**: `dotnet test` builds the project in WSL (the Windows build output is not used). Restore is
+  offline: the lane's `Octo.User.props` in WSL names the lane feed and the lane's package cache, both read through
+  `/mnt/<drive>`; no feed credentials enter WSL. The WSL package cache is per lane; its `999.0.0` packages are dropped
+  before each run, so the lane's current packages are taken. Run `lane_build` first: a package the lane cache lacks fails
+  the restore.
+- **Docker**: the test containers start from inside WSL through Docker Desktop's WSL integration (the same engine). The
+  machine-wide test lock, the Docker capacity check and the container CPU limits work as for a Windows run.
+- **Result**: the trx files are written into the run folder on Windows (`logFiles/test-results/...`) and read as usual;
+  the console output goes into the project's `dotnet-test.log`. `job_status` names each project's `host`
+  (`windows` or `wsl:<distro>`) and `tests.wsl` (distro, projects, `head` - the commit WSL tested -, `workPath`,
+  `snapshotSeconds`). A missing prerequisite, a dirty work tree or an unknown project name fails the run with the reason
+  (`failedStep: wsl`); a failed test, a crashed run (`error`) and a project that runs no test (`noTests`) fail it as on
+  Windows.
+- **Clean-up**: the lane records its WSL folders in `.octo/wsl.json`; `lane_remove` deletes them in the distro.
+
+```yaml
+tests:
+  wsl:
+    enabled: true
+    distro: Ubuntu-24.04
+    repos:                                       # leave out to keep the built-in list
+      octo-construction-kit-engine-mongodb: [docker]   # docker = every project that starts containers
+```
 
 ## Configuration
 

@@ -34,7 +34,7 @@ the local stack daemon in `devstack/` (C#; it has its own `devstack/CLAUDE.md`).
 | `modules/OctoJsonOutput.psm1`, `tests/BuildEvents.Tests.ps1` | `docs/json-output.md` |
 | `infrastructure/**`, `kubernetes/**`, `modules/*Infrastructure*.psm1`, `modules/*Kubernetes*.psm1`, `modules/OctoComposeInfra.psm1`, `modules/Start-Octo.psm1` | `docs/local-infrastructure.md` |
 | `modules/*GitRep*.psm1`, `modules/*TestBranch.psm1`, `modules/Compare-CkVersions.psm1`, `modules/Invoke-KillDotnet.psm1`, `modules/*NuGetPackages.psm1`, `modules/Remove-BinAndObjFolders.psm1` | `docs/repository-and-cleanup-commands.md` |
-| `modules/OctoTests.psm1`, `tests/OctoTests.Tests.ps1` | `docs/running-tests.md` |
+| `modules/OctoTests.psm1`, `modules/OctoWslTestHost.psm1`, `tests/OctoTests.Tests.ps1`, `tests/OctoWslTestHost.Tests.ps1` | `docs/running-tests.md` |
 | `modules/Invoke-OctoTenantSweep.psm1`, `tests/OctoTenantSweep.Tests.ps1` | `docs/tenant-sweep.md` |
 | `tests/**` | `docs/testing.md` |
 <!-- <<< end generated: routing -->

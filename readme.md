@@ -325,6 +325,22 @@ holds it. To release it, delete the file if its `id` is yours. A lock is stale w
 process with that `pid` started at another time than `processStartTime` (2 seconds tolerance); only then may it be
 replaced. The owner must live as long as the tests run - record the pid of the process that waits for them.
 
+**Integration tests in WSL (Windows).** Docker-heavy test projects can run in a WSL 2 distro instead of on Windows.
+`Test-OctoWslTestHost` checks the one-time setup - the distro, the .NET SDK inside it, Docker from inside it
+(Docker Desktop's WSL integration), `mongodump` and `rsync` - and prints each item with its fix:
+
+```powershell
+Test-OctoWslTestHost                         # Ubuntu-24.04, .NET SDK major 10
+Test-OctoWslTestHost -distro Debian -Json    # another distro; JSON for tools (octo-devstack's setup_check)
+
+# the container projects in WSL, the rest on Windows; tests exactly HEAD (a dirty work tree is refused)
+Invoke-OctoTestRun -env enum-null -repo construction-kit-engine-mongodb -wslDistro Ubuntu-24.04 -wslProject docker
+```
+
+A WSL run builds a snapshot of the repository's `HEAD` inside the distro (line endings as stored in git), restores
+offline from the lane's feed and package cache, and writes its trx files into the usual results folder on Windows; each
+project says its `host`. octo-devstack passes these parameters from `tests.wsl` in `devstack.yaml`.
+
 ## Frontend tests of an app
 
 `Invoke-OctoTestRun` also runs the frontend tests of a repository: a folder with `angular.json` and a `package.json`

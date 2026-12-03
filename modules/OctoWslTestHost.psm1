@@ -1,0 +1,440 @@
+<#
+    The WSL test host: what a Windows workstation needs to run integration test projects inside a WSL distro, and the
+    helpers Invoke-OctoTestRun uses to run them there.
+
+    Every call of wsl.exe goes through Invoke-OctoWslExe (tests mock it). Commands inside the distro run with
+    `wsl.exe -d <distro> -e ...` (--exec: no second shell parses the arguments) and, where the user's PATH matters
+    (dotnet in ~/.dotnet, tools in ~/.local/bin), through `bash -lc` so ~/.profile is read.
+#>
+
+$script:DefaultWslDistro = 'Ubuntu-24.04'
+$script:DefaultSdkMajor = '10'
+$script:MongoToolsVersion = '100.20.1'
+
+# The one place that starts wsl.exe. Returns { ExitCode; Output } with the output as UTF-8 text (WSL_UTF8=1 makes
+# wsl.exe's own messages UTF-8 too; without it they are UTF-16). $null output on a missing wsl.exe.
+function Invoke-OctoWslExe {
+    param(
+        [Parameter(Mandatory = $true)] [string[]]$arguments,
+        [string]$logFile = ''
+    )
+    $saved = $env:WSL_UTF8
+    $env:WSL_UTF8 = '1'
+    try {
+        if ($logFile) {
+            & wsl.exe @arguments *>> $logFile
+            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = '' }
+        }
+        $output = & wsl.exe @arguments 2>&1 | ForEach-Object { [string]$_ }
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = (($output | Where-Object { $null -ne $_ }) -join "`n") }
+    }
+    finally { $env:WSL_UTF8 = $saved }
+}
+
+function Test-OctoWslAvailable {
+    # Whether this machine can run WSL at all: Windows with wsl.exe on PATH.
+    if (-not $IsWindows) { return [pscustomobject]@{ Available = $false; Reason = 'WSL exists only on Windows' } }
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Available = $false; Reason = 'wsl.exe is not installed' }
+    }
+    return [pscustomobject]@{ Available = $true; Reason = $null }
+}
+
+function ConvertTo-OctoWslPath {
+    <#
+        The path of a Windows folder as WSL sees it: D:\source\x -> /mnt/d/source/x. A UNC or relative path is refused
+        (WSL reaches only drive letters through /mnt).
+    #>
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)] [string]$path)
+    $full = $path -replace '/', '\'
+    if ($full -notmatch '^(?<drive>[A-Za-z]):(\\(?<rest>.*))?$') { throw "WSL cannot reach '$path': only paths on a drive letter (X:\...) map to /mnt/<drive>." }
+    $rest = ([string]$Matches['rest']).TrimEnd('\') -replace '\\', '/'
+    $drive = $Matches['drive'].ToLowerInvariant()
+    if ($rest) { return "/mnt/$drive/$rest" }
+    return "/mnt/$drive"
+}
+
+function ConvertTo-OctoBashLiteral {
+    # A value as one single-quoted bash word.
+    [OutputType([string])]
+    param([AllowEmptyString()] [Parameter(Mandatory = $true)] [string]$value)
+    return "'" + ($value -replace "'", "'\''") + "'"
+}
+
+function Get-OctoWslDistros {
+    # The registered distros (wsl.exe -l -q), or $null when wsl.exe failed.
+    $answer = Invoke-OctoWslExe -arguments @('-l', '-q')
+    if ($null -eq $answer -or $answer.ExitCode -ne 0) { return $null }
+    return @(($answer.Output -replace "`0", '') -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+function Get-OctoWslSdkRequirement {
+    <#
+        The .NET SDK a repository asks for: sdk.version of its global.json (or one above it), else the major version
+        the platform targets. Returns { Version; Source }.
+    #>
+    param([string]$repositoryPath = '', [string]$defaultMajor = $script:DefaultSdkMajor)
+    $folder = $repositoryPath
+    while ($folder) {
+        $file = Join-Path $folder 'global.json'
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+            try {
+                $json = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+                if ($json -is [System.Collections.IDictionary] -and $json['sdk'] -is [System.Collections.IDictionary] -and $json['sdk']['version']) {
+                    return [pscustomobject]@{ Version = [string]$json['sdk']['version']; Source = $file }
+                }
+            }
+            catch { Write-Verbose "Cannot read $file - $($_.Exception.Message)" }
+        }
+        $parent = Split-Path -Parent $folder
+        if ($parent -eq $folder) { break }
+        $folder = $parent
+    }
+    return [pscustomobject]@{ Version = $defaultMajor; Source = 'default' }
+}
+
+function Test-OctoWslSdkMatch {
+    <#
+        Whether one of the installed SDK versions satisfies the requirement: a bare major ('10') needs any SDK of that
+        major; a full version ('10.0.404') an SDK of the same major and feature band at or above it (global.json's
+        default roll forward, latestPatch).
+    #>
+    param([string[]]$installed = @(), [Parameter(Mandatory = $true)] [string]$required)
+    $parts = $required.Split('.')
+    foreach ($text in $installed) {
+        $version = ($text -split '\s+')[0]
+        $have = $version.Split('-')[0].Split('.')
+        if ($have[0] -ne $parts[0]) { continue }
+        if ($parts.Count -eq 1) { return $true }
+        if ($have.Count -lt 3 -or $parts.Count -lt 3) { continue }
+        if ($have[1] -ne $parts[1]) { continue }
+        # Feature band: the hundreds of the patch number (10.0.4xx).
+        $haveBand = [int]([int]$have[2] / 100); $needBand = [int]([int]$parts[2] / 100)
+        if ($haveBand -eq $needBand -and [int]$have[2] -ge [int]$parts[2]) { return $true }
+    }
+    return $false
+}
+
+# The bash snippet that finds dotnet: ~/.dotnet first (the user-local install the setup describes), else PATH.
+$script:DotnetLocator = 'd="$HOME/.dotnet/dotnet"; [ -x "$d" ] || d="$(command -v dotnet)"; [ -n "$d" ] || { echo "dotnet not found" >&2; exit 127; }'
+
+function Get-OctoWslSetupHint {
+    # The one-line fix of an item (also in docs/running-tests.md, "WSL test host").
+    param([Parameter(Mandatory = $true)] [string]$item, [string]$distro = $script:DefaultWslDistro, [string]$sdk = $script:DefaultSdkMajor)
+    switch ($item) {
+        'wsl' { return 'install WSL 2 (wsl --install, as administrator) and restart Windows' }
+        'distro' { return "wsl --install -d $distro, then open it once to create the user (or set tests.wsl.distro in devstack.yaml to an installed distro)" }
+        'dotnet' { return "in WSL: curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel $($sdk.Split('.')[0]).0 --install-dir ~/.dotnet (dotnet must stay in the WSL file system)" }
+        'docker' { return "Docker Desktop: Settings > Resources > WSL integration > enable it for $distro, Apply & restart" }
+        'mongodump' { return "in WSL: download mongodb-database-tools-ubuntu2404-x86_64-$($script:MongoToolsVersion).tgz from https://fastdl.mongodb.org/tools/db/, extract it to ~/.local/opt and link its bin/* into ~/.local/bin" }
+        'rsync' { return 'in WSL: sudo apt-get install -y rsync' }
+        default { return $null }
+    }
+}
+
+function Test-OctoWslTestHost {
+    <#
+    .SYNOPSIS
+        Checks whether this machine can run integration test projects in a WSL distro: the distro, the .NET SDK in it,
+        Docker from inside it, mongodump and rsync. Read-only apart from starting a stopped distro.
+    .PARAMETER distro
+        The WSL distro (default Ubuntu-24.04; octo-devstack passes tests.wsl.distro).
+    .PARAMETER sdkVersion
+        The .NET SDK required: a major ('10', the default) or a version from global.json ('10.0.404').
+    .OUTPUTS
+        Human lines by default; -PassThru returns { available, ok, distro, sdkVersion, reason, items: [{ name,
+        state: ok|missing|notAvailable, detail, fix }] }, -Json writes the same in the standard envelope.
+        On a machine without WSL: available false, ok false, one item 'wsl' in state notAvailable.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$distro = $script:DefaultWslDistro,
+        [string]$sdkVersion = $script:DefaultSdkMajor,
+        [switch]$PassThru,
+        [switch]$Json
+    )
+    if ([string]::IsNullOrWhiteSpace($distro)) { $distro = $script:DefaultWslDistro }
+    $items = [System.Collections.Generic.List[object]]::new()
+    $add = {
+        param([string]$name, [string]$state, [string]$detail)
+        $items.Add([ordered]@{ name = $name; state = $state; detail = $detail; fix = $(if ($state -eq 'ok') { $null } else { Get-OctoWslSetupHint -item $name -distro $distro -sdk $sdkVersion }) })
+    }
+    $available = $true
+    $reason = $null
+
+    $wsl = Test-OctoWslAvailable
+    if (-not $wsl.Available) {
+        $available = $false
+        $reason = $wsl.Reason
+        & $add 'wsl' 'notAvailable' "not available: $($wsl.Reason)"
+    }
+    else {
+        $distros = Get-OctoWslDistros
+        if ($null -eq $distros) {
+            $reason = 'wsl.exe -l failed: WSL is not set up'
+            & $add 'distro' 'missing' "$reason (no distro list)"
+        }
+        elseif ($distros -notcontains $distro) {
+            $reason = "distro $distro is not installed"
+            & $add 'distro' 'missing' "$distro is not installed (installed: $(if ($distros.Count) { $distros -join ', ' } else { 'none' }))"
+        }
+        else {
+            # Starts a stopped distro; an error here is a broken or not initialised distro.
+            $start = Invoke-OctoWslExe -arguments @('-d', $distro, '-e', 'true')
+            if ($start.ExitCode -ne 0) {
+                $reason = "distro $distro does not start"
+                & $add 'distro' 'missing' "$distro does not start (exit $($start.ExitCode)): $(($start.Output -split "`n" | Select-Object -First 2) -join ' ')"
+            }
+            else { & $add 'distro' 'ok' "$distro is installed and running" }
+        }
+
+        if ($reason) {
+            # Without a running distro nothing inside it can be checked.
+            foreach ($name in @('dotnet', 'docker', 'mongodump', 'rsync')) { & $add $name 'missing' "not checked: $reason" }
+        }
+        else {
+            $sdks = Invoke-OctoWslExe -arguments @('-d', $distro, '-e', 'bash', '-lc', "$script:DotnetLocator; `"`$d`" --list-sdks")
+            $installed = @(if ($sdks.ExitCode -eq 0) { $sdks.Output -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+\.\d+\.\d+' } })
+            if ($installed.Count -eq 0) { & $add 'dotnet' 'missing' "no .NET SDK in $distro (neither ~/.dotnet/dotnet nor dotnet on the login PATH)" }
+            elseif (Test-OctoWslSdkMatch -installed $installed -required $sdkVersion) { & $add 'dotnet' 'ok' ".NET SDK $(($installed | ForEach-Object { ($_ -split '\s+')[0] }) -join ', ') (needs $sdkVersion)" }
+            else { & $add 'dotnet' 'missing' ".NET SDK $(($installed | ForEach-Object { ($_ -split '\s+')[0] }) -join ', ') in $distro does not match $sdkVersion" }
+
+            $docker = Invoke-OctoWslExe -arguments @('-d', $distro, '-e', 'docker', 'info', '--format', '{{.ServerVersion}} {{.OperatingSystem}}')
+            if ($docker.ExitCode -eq 0 -and $docker.Output.Trim()) { & $add 'docker' 'ok' "docker info in $distro answers: $($docker.Output.Trim())" }
+            else { & $add 'docker' 'missing' "docker info in $distro fails (exit $($docker.ExitCode)): $(($docker.Output -split "`n" | Select-Object -First 1))" }
+
+            $mongo = Invoke-OctoWslExe -arguments @('-d', $distro, '-e', 'bash', '-lc', 'command -v mongodump >/dev/null && mongodump --version | head -n 1')
+            if ($mongo.ExitCode -eq 0 -and $mongo.Output -match 'version') { & $add 'mongodump' 'ok' "$($mongo.Output.Trim()) (the backup and restore tests start it)" }
+            else { & $add 'mongodump' 'missing' "mongodump is not on the login PATH in ${distro}: the backup and restore tests of the MongoDB engine fail without it" }
+
+            $rsync = Invoke-OctoWslExe -arguments @('-d', $distro, '-e', 'bash', '-lc', 'command -v rsync')
+            if ($rsync.ExitCode -eq 0 -and $rsync.Output.Trim()) { & $add 'rsync' 'ok' 'rsync copies the repository snapshot into the WSL work folder' }
+            else { & $add 'rsync' 'missing' "rsync is not installed in $distro" }
+        }
+    }
+
+    $ok = $available -and @($items | Where-Object { $_.state -ne 'ok' }).Count -eq 0
+    if (-not $ok -and -not $reason -and $available) {
+        $reason = 'missing: ' + (@($items | Where-Object { $_.state -ne 'ok' } | ForEach-Object { $_.name }) -join ', ')
+    }
+    $data = [ordered]@{ available = $available; ok = $ok; distro = $distro; sdkVersion = $sdkVersion; reason = $reason; items = @($items) }
+    if ($Json) { Write-OctoJson -Command 'Test-OctoWslTestHost' -Data $data; return }
+    if ($PassThru) { return [pscustomobject]$data }
+    foreach ($item in $items) {
+        $color = switch ($item.state) { 'ok' { 'Green' } 'notAvailable' { 'DarkGray' } default { 'Yellow' } }
+        Write-Host ("{0,-10} {1,-12} {2}" -f $item.name, $item.state, $item.detail) -ForegroundColor $color
+        if ($item.fix) { Write-Host ("{0,-23} fix: {1}" -f '', $item.fix) -ForegroundColor DarkGray }
+    }
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Running test projects in WSL (Invoke-OctoTestRun -wslDistro)
+# ---------------------------------------------------------------------------------------------------------------
+
+function Get-OctoWslLaneKey {
+    <#
+        The folder name of a lane in WSL (~/.octo-devstack/wsl/<key>): the environment name, else the lane folder's
+        name, plus a short hash of the lane path so two lanes with the same name never share a folder.
+    #>
+    [OutputType([string])]
+    param([string]$environment = '', [Parameter(Mandatory = $true)] [string]$lanePath)
+    $name = if ($environment) { $environment } else { Split-Path -Leaf ([IO.Path]::TrimEndingDirectorySeparator($lanePath)) }
+    $name = ($name -replace '[^A-Za-z0-9._-]', '-').Trim('-')
+    if (-not $name) { $name = 'lane' }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(([IO.Path]::GetFullPath($lanePath)).TrimEnd('\', '/').ToLowerInvariant())
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).Substring(0, 8).ToLowerInvariant()
+    return "$name-$hash"
+}
+
+function ConvertTo-OctoWslRepoPath {
+    # A path inside the Windows repository as the same path inside its snapshot in WSL (<workPath>/<relative path>).
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)] [string]$workPath, [Parameter(Mandatory = $true)] [string]$repositoryPath, [Parameter(Mandatory = $true)] [string]$path)
+    $relative = [IO.Path]::GetRelativePath($repositoryPath, $path) -replace '\\', '/'
+    if ($relative -eq '.') { return $workPath.TrimEnd('/') }
+    if ($relative -like '../*' -or $relative -eq '..' -or [IO.Path]::IsPathRooted($relative)) { throw "$path lies outside the repository $repositoryPath and has no place in its WSL snapshot." }
+    return "$($workPath.TrimEnd('/'))/$relative"
+}
+
+function Get-OctoWslWorkRoot {
+    # The lane's folder in WSL, relative to the WSL user's home (the scripts expand $HOME).
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)] [string]$laneKey)
+    return ".octo-devstack/wsl/$laneKey"
+}
+
+# The snapshot script: unpacks the archive of the repository's HEAD into a stage folder and syncs it into the work folder
+# by content (--checksum, no times kept: an unchanged file keeps its old timestamp, a changed one gets the current
+# time, so the incremental build in WSL sees exactly the changed files), keeps bin/ and obj/, copies the lane's CK
+# catalog, writes the lane's Octo.User.props (offline restore: the lane feed and the lane's package cache, both read
+# through /mnt) and purges the 999.0.0 packages of the WSL package cache, so the lane's current packages are taken.
+# $1 work root below $HOME, $2 repository, $3 archive (/mnt path), $4 lane feed, $5 lane package cache, $6 lane CK catalog.
+$script:WslSnapshotScript = @'
+set -euo pipefail
+root="$HOME/$1"; repo="$2"; archive="$3"; feed="$4"; cache="$5"; catalog="$6"
+mkdir -p "$root/$repo" "$root/.nuget-packages" "$root/.octo/local-catalog"
+stage="$root/.stage-$repo"
+rm -rf "$stage"; mkdir -p "$stage"
+tar -xf "$archive" -C "$stage"
+rsync -rlpD --checksum --delete --exclude='bin/' --exclude='obj/' --exclude='TestResults/' "$stage/" "$root/$repo/"
+rm -rf "$stage"
+if [ -d "$catalog" ]; then rsync -rlpD --checksum --delete "$catalog/" "$root/.octo/local-catalog/"; fi
+props="<Project>
+  <PropertyGroup>
+    <OctoNugetPrivateServer>$feed;$cache</OctoNugetPrivateServer>
+    <RestorePackagesPath>$root/.nuget-packages/</RestorePackagesPath>
+    <OctoLocalCatalogRootPath>$root/.octo/local-catalog</OctoLocalCatalogRootPath>
+  </PropertyGroup>
+</Project>"
+if [ ! -f "$root/Octo.User.props" ] || [ "$(cat "$root/Octo.User.props")" != "$props" ]; then printf '%s' "$props" > "$root/Octo.User.props"; fi
+find "$root/.nuget-packages" -mindepth 2 -maxdepth 2 -type d -name '999.0.0' -exec rm -rf {} +
+echo "WSL_WORK=$root/$repo"
+'@
+
+function Get-OctoWslRepositoryState {
+    <#
+        HEAD of a repository and whether its work tree is clean (git status --porcelain: tracked changes and untracked,
+        not ignored files). Returns { Head; Clean; Changes; Submodules; Error }.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$repositoryPath)
+    $output = @(& git -C $repositoryPath rev-parse HEAD 2>&1)
+    $head = [string]($output | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Head = $null; Clean = $false; Changes = @(); Submodules = $false; Error = "git rev-parse HEAD failed in ${repositoryPath}: $head" } }
+    $status = @(& git -C $repositoryPath status --porcelain 2>&1 | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Head = [string]$head; Clean = $false; Changes = @(); Submodules = $false; Error = "git status failed in ${repositoryPath}: $($status -join ' ')" } }
+    return [pscustomobject]@{
+        Head       = ([string]$head).Trim()
+        Clean      = $status.Count -eq 0
+        Changes    = @($status | Select-Object -First 10)
+        Submodules = Test-Path -LiteralPath (Join-Path $repositoryPath '.gitmodules') -PathType Leaf
+        Error      = $null
+    }
+}
+
+function Sync-OctoWslSnapshot {
+    <#
+        Puts the HEAD commit of a repository into the lane's work folder in WSL (Get-OctoWslLaneKey). Refuses a dirty
+        work tree (the run tests exactly HEAD) and a repository with submodules (git archive leaves them out). The
+        archive is written with core.autocrlf=false - the files arrive with the line endings stored in git, as on CI.
+        Returns { Success; Error; Head; WorkPath (WSL path); Seconds }.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$distro,
+        [Parameter(Mandatory = $true)] [string]$repositoryPath,
+        [Parameter(Mandatory = $true)] [string]$repo,
+        [Parameter(Mandatory = $true)] [string]$laneKey,
+        [Parameter(Mandatory = $true)] [string]$laneFeed,
+        [Parameter(Mandatory = $true)] [string]$laneCache,
+        [Parameter(Mandatory = $true)] [string]$laneCatalog,
+        [Parameter(Mandatory = $true)] [string]$scratchFolder,
+        [string]$logFile = ''
+    )
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $result = [ordered]@{ Success = $false; Error = $null; Head = $null; WorkPath = $null; Seconds = 0.0 }
+    $finish = { $result.Seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 1); [pscustomobject]$result }
+    $state = Get-OctoWslRepositoryState -repositoryPath $repositoryPath
+    $result.Head = $state.Head
+    if ($state.Error) { $result.Error = $state.Error; return (& $finish) }
+    if (-not $state.Clean) {
+        $result.Error = "the work tree of $repo is not clean ($($state.Changes -join '; ')): a WSL run tests exactly the HEAD commit - commit or stash the changes, or run with testHost windows"
+        return (& $finish)
+    }
+    if ($state.Submodules) { $result.Error = "$repo has git submodules, which a WSL run cannot take over (git archive leaves them out) - run it with testHost windows"; return (& $finish) }
+
+    [void][IO.Directory]::CreateDirectory($scratchFolder)
+    $archive = Join-Path $scratchFolder "$repo-$($state.Head.Substring(0, 12))-$PID.tar"
+    try {
+        & git -C $repositoryPath -c core.autocrlf=false archive --format=tar -o $archive $state.Head 2>&1 | ForEach-Object { if ($logFile) { [string]$_ | Add-Content -LiteralPath $logFile } }
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $archive -PathType Leaf)) { $result.Error = "git archive of $repo at $($state.Head) failed"; return (& $finish) }
+        try {
+            $arguments = @('-d', $distro, '-e', 'bash', '-lc', $script:WslSnapshotScript, 'octo-wsl-snapshot',
+                (Get-OctoWslWorkRoot -laneKey $laneKey), $repo, (ConvertTo-OctoWslPath $archive), (ConvertTo-OctoWslPath $laneFeed),
+                (ConvertTo-OctoWslPath $laneCache), (ConvertTo-OctoWslPath $laneCatalog))
+        }
+        catch { $result.Error = $_.Exception.Message; return (& $finish) }
+        $answer = Invoke-OctoWslExe -arguments $arguments
+        if ($logFile -and $answer.Output) { "Invoke-OctoTestRun: WSL snapshot of $repo at $($state.Head)" | Add-Content -LiteralPath $logFile; $answer.Output | Add-Content -LiteralPath $logFile }
+        $work = @($answer.Output -split "`n" | Where-Object { $_ -like 'WSL_WORK=*' } | Select-Object -Last 1)
+        if ($answer.ExitCode -ne 0 -or $work.Count -eq 0) {
+            $tail = @($answer.Output -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' '
+            $result.Error = "the snapshot of $repo could not be put into WSL $distro (exit $($answer.ExitCode)): $tail"
+            return (& $finish)
+        }
+        $result.WorkPath = $work[0].Substring('WSL_WORK='.Length).Trim()
+        $result.Success = $true
+        return (& $finish)
+    }
+    finally {
+        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-OctoWslMarkerPath {
+    # <lane>/.octo/wsl.json: which distros hold a work folder of the lane (written by a WSL run, read by the removal).
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)] [string]$lanePath)
+    return Join-Path $lanePath '.octo/wsl.json'
+}
+
+function Register-OctoWslLaneFolder {
+    # Records in the lane that a WSL run put a work folder of it into the distro, so Remove-OctoEnvironment can delete it.
+    param([Parameter(Mandatory = $true)] [string]$lanePath, [Parameter(Mandatory = $true)] [string]$distro, [Parameter(Mandatory = $true)] [string]$laneKey)
+    $file = Get-OctoWslMarkerPath -lanePath $lanePath
+    $entries = @(Read-OctoWslLaneFolders -lanePath $lanePath | Where-Object { -not ($_.distro -eq $distro -and $_.laneKey -eq $laneKey) })
+    $entries += [pscustomobject]@{ distro = $distro; laneKey = $laneKey; folder = "~/$(Get-OctoWslWorkRoot -laneKey $laneKey)" }
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
+    Set-Content -LiteralPath $file -Value (ConvertTo-Json -InputObject @($entries) -Depth 4) -Encoding utf8
+}
+
+function Read-OctoWslLaneFolders {
+    param([Parameter(Mandatory = $true)] [string]$lanePath)
+    $file = Get-OctoWslMarkerPath -lanePath $lanePath
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return @() }
+    try { return @(Get-Content -LiteralPath $file -Raw | ConvertFrom-Json | Where-Object { $_.distro -and $_.laneKey }) }
+    catch { Write-Warning "Cannot read $file - $($_.Exception.Message)"; return @() }
+}
+
+function Remove-OctoWslLaneFolder {
+    <#
+        Deletes the work folders a lane's WSL runs left in their distros (<lane>/.octo/wsl.json) and the marker. Returns
+        { removed: [distro:folder]; errors: [...] }. Nothing to do without the marker or off Windows.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$lanePath)
+    $removed = [System.Collections.Generic.List[string]]::new()
+    $errors = [System.Collections.Generic.List[string]]::new()
+    $entries = @(Read-OctoWslLaneFolders -lanePath $lanePath)
+    if ($entries.Count -eq 0 -or -not (Test-OctoWslAvailable).Available) { return [pscustomobject]@{ Removed = @(); Errors = @() } }
+    foreach ($entry in $entries) {
+        if ([string]$entry.laneKey -notmatch '^[A-Za-z0-9._-]+$') { $errors.Add("refused to delete the WSL folder of lane key '$($entry.laneKey)'"); continue }
+        $answer = Invoke-OctoWslExe -arguments @('-d', [string]$entry.distro, '-e', 'bash', '-c', 'rm -rf -- "$HOME/.octo-devstack/wsl/$1"', 'octo-wsl', [string]$entry.laneKey)
+        if ($answer.ExitCode -eq 0) { $removed.Add("$($entry.distro):$($entry.folder)") }
+        else { $errors.Add("WSL folder $($entry.folder) in $($entry.distro) not removed (exit $($answer.ExitCode)): $(($answer.Output -split "`n" | Select-Object -First 1))") }
+    }
+    if ($errors.Count -eq 0) { Remove-Item -LiteralPath (Get-OctoWslMarkerPath -lanePath $lanePath) -Force -ErrorAction SilentlyContinue }
+    return [pscustomobject]@{ Removed = @($removed); Errors = @($errors) }
+}
+
+function Get-OctoWslDotnetArguments {
+    <#
+        The wsl.exe arguments that run `dotnet <arguments>` in a folder of the distro with the given environment
+        variables: `wsl -d <distro> --cd <folder> -e bash -lc '<locate dotnet>; exec env ... "$d" "$@"' octo-wsl <args>`.
+        The values travel as arguments, never through a second shell.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$distro,
+        [Parameter(Mandatory = $true)] [string]$workingDirectory,
+        [Parameter(Mandatory = $true)] [string[]]$arguments,
+        [System.Collections.IDictionary]$environment = @{}
+    )
+    $assignments = @(foreach ($name in @($environment.Keys | Sort-Object)) {
+            if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { throw "Environment variable name '$name' cannot be passed to WSL." }
+            "$name=$($environment[$name])"
+        })
+    $script = "$script:DotnetLocator; n=`$1; shift; exec env `"`${@:1:n}`" `"`$d`" `"`${@:n+1}`""
+    return @('-d', $distro, '--cd', $workingDirectory, '-e', 'bash', '-lc', $script, 'octo-wsl', [string]$assignments.Count) + $assignments + $arguments
+}
+
+Export-ModuleMember -Function Test-OctoWslTestHost, ConvertTo-OctoWslPath, ConvertTo-OctoBashLiteral, Get-OctoWslSdkRequirement, Test-OctoWslSdkMatch, Invoke-OctoWslExe, Get-OctoWslDistros, Test-OctoWslAvailable, Get-OctoWslSetupHint,
+    Get-OctoWslLaneKey, Get-OctoWslWorkRoot, ConvertTo-OctoWslRepoPath, Get-OctoWslRepositoryState, Sync-OctoWslSnapshot, Get-OctoWslDotnetArguments,
+    Get-OctoWslMarkerPath, Register-OctoWslLaneFolder, Read-OctoWslLaneFolders, Remove-OctoWslLaneFolder

@@ -1434,6 +1434,33 @@ function Invoke-OctoDotnetTest {
     finally { if ($workingDirectory) { Pop-Location } }
 }
 
+function Invoke-OctoWslDotnetTest {
+    # The one place that starts `dotnet test` in WSL (tests mock it). All output goes to the log; returns the exit code.
+    # -workingDirectory and the paths in -arguments are paths of the distro.
+    param(
+        [Parameter(Mandatory = $true)] [string]$distro,
+        [Parameter(Mandatory = $true)] [string[]]$arguments,
+        [Parameter(Mandatory = $true)] [string]$logFile,
+        [Parameter(Mandatory = $true)] [string]$workingDirectory,
+        [System.Collections.IDictionary]$environment = @{}
+    )
+    $wslArguments = Get-OctoWslDotnetArguments -distro $distro -workingDirectory $workingDirectory -arguments $arguments -environment $environment
+    return (Invoke-OctoWslExe -arguments $wslArguments -logFile $logFile).ExitCode
+}
+
+function Get-OctoWslRunEnvironment {
+    <#
+        The environment of `dotnet test` in WSL: none of the Windows session's variables (RestoreSources and the lane's
+        cache are Windows paths; the lane's Octo.User.props in WSL names the feed), only the container limits of the run,
+        the WSL package cache of the lane and the quiet dotnet switches.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$workPath, [System.Collections.IDictionary]$runEnvironment = @{})
+    $root = $workPath.Substring(0, $workPath.LastIndexOf('/'))
+    $environment = [ordered]@{ DOTNET_CLI_TELEMETRY_OPTOUT = '1'; DOTNET_NOLOGO = '1'; MSBUILDDISABLENODEREUSE = '1'; NUGET_PACKAGES = "$root/.nuget-packages/" }
+    foreach ($name in @($runEnvironment.Keys | Where-Object { $_ -like 'OCTO_TEST_CONTAINER_*' })) { $environment[$name] = [string]$runEnvironment[$name] }
+    return $environment
+}
+
 function Get-OctoTestLogErrors {
     # Up to 10 distinct error lines of a dotnet log (the tail when it has none), feed credentials masked.
     param([string]$logFile)
@@ -1769,6 +1796,8 @@ function Invoke-OctoTestRun {
         [switch]$includePassed,
         [int]$maxPassed = 200,
         [int]$maxFilterLength = 6000,
+        [string]$wslDistro = '',
+        [string[]]$wslProject = @(),
         [string]$EventsFile = '',
         [switch]$Json
     )
@@ -1786,7 +1815,7 @@ function Invoke-OctoTestRun {
         $global:LASTEXITCODE = 1
         & $emit 'done' ([ordered]@{ success = $false; failedRepo = $repo; failedProject = $null; failedStep = $step; elapsedSeconds = $watch.Elapsed.TotalSeconds; total = 0; passed = 0; failed = 0; skipped = 0 })
         if ($Json) {
-            Write-OctoJson -Command $command -Data ([ordered]@{ success = $false; exitCode = 1; error = $message; failedStep = $step; repo = $repo; totals = $totals; projects = @() })
+            Write-OctoJson -Command $command -Data ([ordered]@{ success = $false; exitCode = 1; error = $message; failedStep = $step; repo = $repo; totals = $totals; wsl = $(if ($wslDistro) { $wslState } else { $null }); projects = @() })
         }
         else { Write-Error $message }
     }
@@ -1896,7 +1925,27 @@ function Invoke-OctoTestRun {
             BuildReason = $buildState.Reason
             Docker      = [bool]$docker
             DockerReason = switch ($dockerLock) { 'Always' { '-dockerLock Always' } 'Never' { '-dockerLock Never' } default { $entry.DockerReason } }
+            TestHost    = 'windows'
         }
+    }
+    # -wslDistro: the selected .NET projects run in WSL (a snapshot of HEAD, built there); the rest stays on Windows.
+    $wslSelection = @($wslProject | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+    if ($wslDistro) {
+        try {
+            if (-not $IsWindows) { throw '-wslDistro runs test projects in WSL, which exists only on Windows - leave it out on this machine.' }
+            if ($wslSelection.Count -eq 0) { throw "-wslDistro $wslDistro needs -wslProject: project names, or 'docker' for every project that starts containers." }
+            $named = @($wslSelection | Where-Object { $_ -ine 'docker' } | ForEach-Object { (Resolve-OctoTestProject -name $_ -projects $allProjects).Name })
+            foreach ($item in $plan) {
+                if ((Test-OctoFrontendTestProject $item.Project) -or (Test-OctoPesterTestProject $item.Project)) { continue }
+                $selectedForWsl = ($named -contains $item.Project.Name) -or (($wslSelection -icontains 'docker') -and [bool]$item.Project.Docker)
+                if (-not $selectedForWsl) { continue }
+                $item.TestHost = "wsl:$wslDistro"
+                # Built in the distro from the snapshot: the Windows build state says nothing about it.
+                $item.NoBuild = $false
+                $item.BuildReason = "runs in WSL $($wslDistro): dotnet test builds the snapshot of HEAD there (incremental)"
+            }
+        }
+        catch { & $fail $_.Exception.Message 'wsl'; return }
     }
     # What the run as a whole left out: only categories some project really left out (TUnit, frontend and Pester leave out none).
     $leftOutRun = @($plan | ForEach-Object { @($_.Excluded) } | Where-Object { $_ } | Select-Object -Unique)
@@ -1956,9 +2005,16 @@ function Invoke-OctoTestRun {
                 excludedCategories = @($_.Excluded)
                 skip         = $_.Skip
                 runner       = $_.Runner
+                host         = $_.TestHost
                 noMatch      = $_.NoMatch
             }
         })
+    $wslRunnable = @($runnable | Where-Object { $_.TestHost -ne 'windows' })
+    # The WSL part of the run: the distro, the projects, and (once synced) the commit it tested.
+    $wslState = if ($wslDistro) {
+        [ordered]@{ distro = $wslDistro; projects = @($wslRunnable | ForEach-Object { $_.Project.Name }); head = $null; workPath = $null; laneKey = $null; snapshotSeconds = $null; sdk = $null }
+    }
+    else { $null }
 
     if ($whatIf) {
         $global:LASTEXITCODE = 0
@@ -1979,6 +2035,7 @@ function Invoke-OctoTestRun {
                     msbuildProperties = $displayProperties
                     lock          = [ordered]@{ required = $lockNeeded; path = $lockFile; timeoutSeconds = $lockTimeoutSeconds }
                     resultsPath   = $resultsRoot
+                    wsl           = $wslState
                     projects      = $planReport
                 })
             return
@@ -1991,7 +2048,7 @@ function Invoke-OctoTestRun {
         if ($lockNeeded) { Write-Host "  Machine-wide test lock: $lockFile (wait up to $lockTimeoutSeconds s)" -ForegroundColor DarkGray }
         foreach ($item in $plan) {
             Write-Host ''
-            Write-Host "  $($item.Project.Name)$(if ($item.Docker) { '  [docker: ' + $item.DockerReason + ']' })" -ForegroundColor Green
+            Write-Host "  $($item.Project.Name)$(if ($item.Docker) { '  [docker: ' + $item.DockerReason + ']' })$(if ($item.TestHost -ne 'windows') { '  [' + $item.TestHost + ']' })" -ForegroundColor Green
             if ($item.Skip) { Write-Host "    skipped: $($item.Skip)" -ForegroundColor Yellow; continue }
             if ($item.NoMatch) { Write-Host "    not run: $($item.NoMatch)" -ForegroundColor Yellow; continue }
             Write-Host "    $(if ($item.NoBuild) { '--no-build' } else { 'builds first' }): $($item.BuildReason)"
@@ -2009,7 +2066,35 @@ function Invoke-OctoTestRun {
         return
     }
 
-    & $emit 'plan' ([ordered]@{ repo = $repo; environment = $target.Environment; projects = @($planReport | ForEach-Object { [ordered]@{ project = $_.project; runner = $_.runner; docker = $_.docker; noBuild = $_.noBuild; buildReason = $_.buildReason; skip = $_.skip; noMatch = $_.noMatch } }); count = $plan.Count })
+    # WSL: the host must be ready and the repository's HEAD is put into the distro before anything runs, so a missing
+    # prerequisite or a dirty work tree fails the run at once with the reason (failedStep wsl).
+    if ($wslRunnable.Count -gt 0) {
+        $requirement = Get-OctoWslSdkRequirement -repositoryPath $target.RepoPath
+        $wslState.sdk = $requirement.Version
+        $hostCheck = Test-OctoWslTestHost -distro $wslDistro -sdkVersion $requirement.Version -PassThru
+        if (-not $hostCheck.ok) {
+            $missing = @($hostCheck.items | Where-Object { $_.state -ne 'ok' } | ForEach-Object { "$($_.name): $($_.detail)$(if ($_.fix) { " - fix: $($_.fix)" })" })
+            & $fail "The WSL test host $wslDistro is not ready for $(@($wslRunnable | ForEach-Object { $_.Project.Name }) -join ', '): $($missing -join '; ') (setup_check / Test-OctoWslTestHost list the one-time setup)" 'wsl'
+            return
+        }
+        $wslCache = if ($laneSettings.isolated) { $laneSettings.laneCache }
+        elseif ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES }
+        else { Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.nuget/packages' }
+        $wslState.laneKey = Get-OctoWslLaneKey -environment ([string]$target.Environment) -lanePath $target.LanePath
+        $snapshot = Sync-OctoWslSnapshot -distro $wslDistro -repositoryPath $target.RepoPath -repo $repo -laneKey $wslState.laneKey -laneFeed $laneSettings.laneFeed `
+            -laneCache $wslCache -laneCatalog (Join-Path $target.LanePath '.octo/local-catalog') -scratchFolder (Join-Path $resultsRoot 'wsl-snapshot')
+        $wslState.head = $snapshot.Head
+        $wslState.snapshotSeconds = $snapshot.Seconds
+        if (-not $snapshot.Success) { & $fail "WSL run of ${repo}: $($snapshot.Error)" 'wsl'; return }
+        $wslState.workPath = $snapshot.WorkPath
+        # So the lane's removal deletes the work folder in the distro too.
+        try { Register-OctoWslLaneFolder -lanePath $target.LanePath -distro $wslDistro -laneKey $wslState.laneKey }
+        catch { Write-Warning "Cannot record the WSL work folder of $($target.LanePath): $($_.Exception.Message)" }
+        & $emit 'wslSnapshot' ([ordered]@{ repo = $repo; distro = $wslDistro; head = $snapshot.Head; workPath = $snapshot.WorkPath; seconds = $snapshot.Seconds })
+        if (-not $Json) { Write-Host "  WSL $($wslDistro): HEAD $($snapshot.Head) of $repo in $($snapshot.WorkPath) ($($snapshot.Seconds) s)" -ForegroundColor DarkGray }
+    }
+
+    & $emit 'plan' ([ordered]@{ repo = $repo; environment = $target.Environment; projects = @($planReport | ForEach-Object { [ordered]@{ project = $_.project; runner = $_.runner; host = $_.host; docker = $_.docker; noBuild = $_.noBuild; buildReason = $_.buildReason; skip = $_.skip; noMatch = $_.noMatch } }); count = $plan.Count })
     if (-not $Json) {
         Write-Host "Invoke-OctoTestRun ($configuration): $repo in $($target.LanePath) - $($runnable.Count) test project(s)" -ForegroundColor Cyan
         if ($leftOutRun.Count -gt 0) { Write-Host "  Leaves out the tests of Category $($leftOutRun -join ', ') (-includeSlow runs them)" -ForegroundColor DarkGray }
@@ -2035,7 +2120,7 @@ function Invoke-OctoTestRun {
                     docker = $pending.Docker; dockerReason = $pending.DockerReason; noBuild = $pending.NoBuild; buildReason = $pending.BuildReason
                     filters = @($pending.Filters | Where-Object { $_ }); rerunCount = $pending.RerunCount; excludedCategories = @($pending.Excluded)
                     total = 0; passed = 0; failed = 0; skipped = 0; durationSeconds = 0.0; failedTests = @(); truncated = $false
-                    passedTests = @(); passedTruncated = $false; errors = @(); runner = $pending.Runner
+                    passedTests = @(); passedTruncated = $false; errors = @(); runner = $pending.Runner; host = $pending.TestHost
                     note = $note; resultsPath = $null; trx = @(); logFile = $null
                 })
         }
@@ -2081,6 +2166,7 @@ function Invoke-OctoTestRun {
                 passedTruncated = $false
                 errors          = @()
                 runner          = $item.Runner
+                host            = $item.TestHost
                 note            = $item.Skip
                 resultsPath     = $null
                 trx             = @()
@@ -2207,33 +2293,50 @@ function Invoke-OctoTestRun {
                 }
             }
             $mtp = $item.Runner -eq 'mtp'
+            # WSL: the same dotnet test call on the snapshot in the distro; results land in the run folder through /mnt.
+            $inWsl = $item.TestHost -ne 'windows'
+            $projectPathForRun = $item.Project.Path
+            $resultsPathForRun = $runPath
+            $propertyArgsForRun = $propertyArgs
+            if ($inWsl) {
+                $projectPathForRun = ConvertTo-OctoWslRepoPath -workPath $wslState.workPath -repositoryPath $target.RepoPath -path $item.Project.Path
+                $resultsPathForRun = ConvertTo-OctoWslPath -path $runPath
+                $propertyArgsForRun = @()
+            }
             foreach ($testCall in @($(if (-not $frontend) { $item.Calls }))) {
                 $call++
                 $trxName = if (@($item.Calls).Count -gt 1) { "results-$call.trx" } else { 'results.trx' }
                 if ($mtp) {
                     # Microsoft.Testing.Platform (global.json): `dotnet test --project`, the report and filter options
                     # belong to the test application and follow `--`. No -nodeReuse here: it would reach the application.
-                    $arguments = @('test', '--project', $item.Project.Path, '-c', $configuration)
+                    $arguments = @('test', '--project', $projectPathForRun, '-c', $configuration)
                     if ($item.NoBuild -or $call -gt 1) { $arguments += '--no-build' }
-                    $arguments += @('--results-directory', $runPath)
-                    $arguments += $propertyArgs
+                    $arguments += @('--results-directory', $resultsPathForRun)
+                    $arguments += $propertyArgsForRun
                     $arguments += '--'
                     $arguments += if ($item.Project.Framework -eq 'xunit3') { @('--report-xunit-trx', '--report-xunit-trx-filename', $trxName) } else { @('--report-trx', '--report-trx-filename', $trxName) }
                     $arguments += @($testCall.Arguments)
                 }
                 else {
-                    $arguments = @('test', $item.Project.Path, '-c', $configuration)
+                    $arguments = @('test', $projectPathForRun, '-c', $configuration)
                     # Only the first call of a chunked rerun may build.
                     if ($item.NoBuild -or $call -gt 1) { $arguments += '--no-build' }
                     # The console logger at normal verbosity prints a line per test into the log (AB#9808): a suite that writes its
                     # TRX only at the end still shows progress, so octo-devstack's idle watchdog does not take it for a hang.
-                    $arguments += @('--results-directory', $runPath, '--logger', "trx;LogFileName=$trxName", '--logger', 'console;verbosity=normal', '-nodeReuse:false')
+                    $arguments += @('--results-directory', $resultsPathForRun, '--logger', "trx;LogFileName=$trxName", '--logger', 'console;verbosity=normal', '-nodeReuse:false')
                     $arguments += @($testCall.Arguments)
-                    $arguments += $propertyArgs
+                    $arguments += $propertyArgsForRun
                 }
                 $startIn = if ($item.Project.PSObject.Properties['RunnerDirectory'] -and $item.Project.RunnerDirectory) { $item.Project.RunnerDirectory } else { $target.RepoPath }
-                "Invoke-OctoTestRun: dotnet $(Hide-OctoUrlCredentials ($arguments -join ' ')) (in $startIn)" | Add-Content -LiteralPath $logFile
-                $callExit = Invoke-OctoDotnetTest -arguments $arguments -logFile $logFile -workingDirectory $startIn
+                if ($inWsl) {
+                    $startIn = ConvertTo-OctoWslRepoPath -workPath $wslState.workPath -repositoryPath $target.RepoPath -path $startIn
+                    "Invoke-OctoTestRun: [$($item.TestHost)] dotnet $(Hide-OctoUrlCredentials ($arguments -join ' ')) (in $startIn)" | Add-Content -LiteralPath $logFile
+                    $callExit = Invoke-OctoWslDotnetTest -distro $wslDistro -arguments $arguments -logFile $logFile -workingDirectory $startIn -environment (Get-OctoWslRunEnvironment -workPath $wslState.workPath -runEnvironment $runEnvironment)
+                }
+                else {
+                    "Invoke-OctoTestRun: dotnet $(Hide-OctoUrlCredentials ($arguments -join ' ')) (in $startIn)" | Add-Content -LiteralPath $logFile
+                    $callExit = Invoke-OctoDotnetTest -arguments $arguments -logFile $logFile -workingDirectory $startIn
+                }
                 # Microsoft.Testing.Platform: 8 = no test ran (a filter that matches nothing in this call) - judged below.
                 if ($mtp -and $callExit -eq 8) { $callExit = 0; $zeroTestCalls++ }
                 if ($callExit -ne 0 -and $exitCode -eq 0) { $exitCode = $callExit }
@@ -2416,6 +2519,7 @@ function Invoke-OctoTestRun {
         lock           = $lockState
         docker         = $dockerState
         resultsPath    = $resultsRoot
+        wsl            = $wslState
         projects       = @($results)
     }
     & $emit 'done' ([ordered]@{ success = $success; failedRepo = if ($success) { $null } else { $repo }; failedProject = $failedProject; failedStep = $failedStep; elapsedSeconds = $watch.Elapsed.TotalSeconds; total = $totals.total; passed = $totals.passed; failed = $totals.failed; skipped = $totals.skipped })

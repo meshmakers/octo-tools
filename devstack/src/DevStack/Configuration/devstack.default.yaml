@@ -48,6 +48,21 @@ diskSpace:
   minFreeGb: 30
   warnFreeGb: 60
 
+# Integration test projects in WSL (Windows only; ignored elsewhere). With enabled: true, lane_test and base_test run the
+# listed projects of a repository in the WSL distro (Invoke-OctoTestRun -wslDistro): a snapshot of the repository's HEAD
+# is built and tested there with the lane's feed and package cache; the other projects stay on Windows. Turn it on after
+# the one-time setup that setup_check checks (distro, .NET SDK in WSL, Docker WSL integration, mongodump, rsync).
+# repos: per repository the project names, or `docker` for every project that starts containers (Testcontainers). A
+# repository not listed runs on Windows; lane_test testHost=windows runs everything on Windows for one run.
+tests:
+  wsl:
+    enabled: false
+    distro: Ubuntu-24.04
+    repos:
+      octo-construction-kit-engine-mongodb: [docker]
+      octo-construction-kit-engine: [docker]
+      octo-asset-repo-services: [docker]
+
 # Environment variables builds need, by name only (setup_check names a missing one; AB#9464). Never put a value here:
 # set it in your private PowerShell profile, which octo-tools' profile.ps1 loads for every build the daemon runs
 # (setup_check names the file). A daemon a LaunchAgent, systemd unit or logon task starts does not read ~/.zshrc or

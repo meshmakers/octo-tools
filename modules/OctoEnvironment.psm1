@@ -3085,10 +3085,17 @@ function Remove-OctoEnvironment {
     }
     $leftOver = @()
     $keptMarker = $null
+    $wslFolders = @()
     if ($errors.Count -eq 0) {
+        # The work folders the lane's WSL test runs left in their distros (.octo/wsl.json); a failure there is a warning only.
+        if (Get-Command Remove-OctoWslLaneFolder -ErrorAction SilentlyContinue) {
+            $wsl = Remove-OctoWslLaneFolder -lanePath $environmentPath
+            $wslFolders = @($wsl.Removed)
+            foreach ($problem in @($wsl.Errors)) { Write-Warning $problem }
+        }
         # Only what the environment owns; anything else somebody put there stays, the folder goes only when empty.
         # (Claims are not here: they live in the base lane, branches/main/.octo/claims/<repo>.md.)
-        foreach ($item in @('nuget', '.nuget-packages', 'logFiles', 'Octo.User.props', '.octo/sync', '.octo/build-stamps', '.octo/local-catalog', '.octo/local-blueprint-catalog', '.octo/environment.json')) {
+        foreach ($item in @('nuget', '.nuget-packages', 'logFiles', 'Octo.User.props', '.octo/sync', '.octo/build-stamps', '.octo/local-catalog', '.octo/local-blueprint-catalog', '.octo/wsl.json', '.octo/environment.json')) {
             $itemPath = Join-Path $environmentPath $item
             if (Test-Path -LiteralPath $itemPath) { Remove-Item -LiteralPath $itemPath -Recurse -Force }
         }
@@ -3110,7 +3117,7 @@ function Remove-OctoEnvironment {
     $success = $errors.Count -eq 0
     $global:LASTEXITCODE = if ($success) { 0 } else { 1 }
     if ($Json) {
-        Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; leftOver = $leftOver; leftovers = $leftovers; errors = $errors; kill = $kill; foreignCheckouts = @($foreign); keptUnpushedMarker = $keptMarker })
+        Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; leftOver = $leftOver; leftovers = $leftovers; errors = $errors; kill = $kill; foreignCheckouts = @($foreign); keptUnpushedMarker = $keptMarker; wslFolders = @($wslFolders) })
         return
     }
     if ($success) { Write-Host "Removed environment $env ($environmentPath); feature branches are kept." -ForegroundColor Green }
