@@ -25,6 +25,7 @@ BeforeAll {
     Import-Module (Join-Path $modules 'OctoCkCatalogRefresh.psm1') -Force
     Import-Module (Join-Path $modules 'Invoke-BuildRange.psm1') -Force
     Import-Module (Join-Path $modules 'OctoEnvironment.psm1') -Force
+    Import-Module (Join-Path $modules 'OctoWslTestHost.psm1') -Force
     Import-Module (Join-Path $modules 'OctoTests.psm1') -Force
 
     $script:Fixtures = Join-Path $PSScriptRoot 'fixtures/trx'
@@ -1731,6 +1732,163 @@ Describe 'Invoke-OctoTestRun' {
             @($records.event) | Should -Be @('done')
             $records[0].success | Should -BeFalse
             $records[0].failedStep | Should -Be 'preflight'
+        }
+    }
+
+    Context 'with integration projects in WSL' {
+        BeforeEach {
+            $script:WslWork = '/home/dev/.octo-devstack/wsl/main-12345678/octo-sample-services'
+            $script:WslHead = 'a' * 40
+            $script:WslCalls = [System.Collections.Generic.List[object]]::new()
+            $script:HostChecks = [System.Collections.Generic.List[object]]::new()
+            Mock -ModuleName OctoTests Test-OctoWslTestHost {
+                $script:HostChecks.Add([pscustomobject]@{ Distro = $distro; Sdk = $sdkVersion })
+                [pscustomobject]@{ available = $true; ok = $true; distro = $distro; reason = $null; items = @([pscustomobject]@{ name = 'distro'; state = 'ok'; detail = 'ok'; fix = $null }) }
+            }
+            Mock -ModuleName OctoTests Sync-OctoWslSnapshot {
+                [pscustomobject]@{ Success = $true; Error = $null; Head = $script:WslHead; WorkPath = $script:WslWork; Seconds = 1.5 }
+            }
+            # The mocked `dotnet test` in WSL: the results folder arrives as a /mnt path and is written through Windows.
+            Mock -ModuleName OctoTests Invoke-OctoWslDotnetTest {
+                $projectName = [IO.Path]::GetFileNameWithoutExtension($(if ($arguments[1] -eq '--project') { $arguments[2] } else { $arguments[1] }))
+                $results = $arguments[[Array]::IndexOf($arguments, '--results-directory') + 1]
+                $windowsResults = $results -replace '^/mnt/(\w)/', '$1:/'
+                $logger = $arguments[[Array]::IndexOf($arguments, '--logger') + 1]
+                $script:WslCalls.Add([pscustomobject]@{
+                        Project = $projectName; Distro = $distro; Arguments = @($arguments); WorkingDirectory = $workingDirectory; Environment = $environment
+                        Results = $results; LockOwner = if (Test-Path $script:LockPath) { (Get-Content $script:LockPath -Raw | ConvertFrom-Json) } else { $null }
+                    })
+                $behaviour = $script:Behaviour[$projectName]
+                if ($behaviour.Trx) { Copy-Item -Path (Join-Path $script:Fixtures $behaviour.Trx) -Destination (Join-Path $windowsResults ($logger -replace '^trx;LogFileName=', '')) }
+                return [int]$behaviour.ExitCode
+            }
+        }
+
+        It 'runs the container projects in WSL, the rest on Windows, and reports one result' -Skip:(-not $IsWindows) {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -Json)
+
+            @($script:Calls.Project) | Should -Be @('Sample.UnitTests')
+            @($script:WslCalls.Project) | Should -Be @('Sample.IntegrationTests')
+            $wsl = $script:WslCalls[0]
+            $wsl.Distro | Should -Be 'Ubuntu-24.04'
+            $wsl.Arguments[1] | Should -Be "$script:WslWork/tests/Sample.IntegrationTests/Sample.IntegrationTests.csproj"
+            $wsl.WorkingDirectory | Should -Be $script:WslWork
+            $wsl.Results | Should -Match '^/mnt/[a-z]/.*/logFiles/test-results/octo-sample-services/Sample\.IntegrationTests/'
+            $wsl.Arguments | Should -Not -Contain '--no-build'
+            @($wsl.Arguments | Where-Object { $_ -like '-p:*' }) | Should -BeNullOrEmpty
+            # Only the run's container limits and the WSL package cache reach WSL - no Windows path, no feed.
+            $wsl.Environment['OCTO_TEST_CONTAINER_CPUS'] | Should -Be '4'
+            $wsl.Environment['NUGET_PACKAGES'] | Should -Be '/home/dev/.octo-devstack/wsl/main-12345678/.nuget-packages/'
+            $wsl.Environment.Contains('RestoreSources') | Should -BeFalse
+            # Exactly these keys: a feed credential or another Windows variable added later fails here.
+            @($wsl.Environment.Keys | Sort-Object) | Should -Be @('DOTNET_CLI_TELEMETRY_OPTOUT', 'DOTNET_NOLOGO', 'MSBUILDDISABLENODEREUSE', 'NUGET_PACKAGES', 'OCTO_TEST_CONTAINER_CPUS', 'OctoRefreshRemoteCatalogs')
+            $wsl.LockOwner.pid | Should -Be $PID
+            $script:HostChecks[0].Distro | Should -Be 'Ubuntu-24.04'
+            $script:HostChecks[0].Sdk | Should -Be '10'
+
+            $doc.data.success | Should -BeFalse
+            $doc.data.failedStep | Should -Be 'tests'
+            $doc.data.failedProject | Should -Be 'Sample.IntegrationTests'
+            $doc.data.totals.total | Should -Be 7
+            $doc.data.totals.failed | Should -Be 2
+            ($doc.data.projects | Where-Object project -EQ 'Sample.UnitTests').host | Should -Be 'windows'
+            ($doc.data.projects | Where-Object project -EQ 'Sample.IntegrationTests').host | Should -Be 'wsl:Ubuntu-24.04'
+            ($doc.data.projects | Where-Object project -EQ 'Sample.IntegrationTests').buildReason | Should -Match 'runs in WSL Ubuntu-24\.04'
+            $doc.data.wsl.distro | Should -Be 'Ubuntu-24.04'
+            $doc.data.wsl.head | Should -Be $script:WslHead
+            $doc.data.wsl.workPath | Should -Be $script:WslWork
+            @($doc.data.wsl.projects) | Should -Be @('Sample.IntegrationTests')
+            # The lane records the work folder, so its removal deletes it in the distro too.
+            @(Read-OctoWslLaneFolders -lanePath $ws.Main).laneKey | Should -Be @($doc.data.wsl.laneKey)
+        }
+
+        It 'runs named projects in WSL' -Skip:(-not $IsWindows) {
+            $script:Behaviour['Sample.IntegrationTests'] = @{ Trx = 'passed.trx'; ExitCode = 0 }
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject 'Sample.UnitTests' -Json)
+            @($script:WslCalls.Project) | Should -Be @('Sample.UnitTests')
+            @($script:Calls.Project) | Should -Be @('Sample.IntegrationTests')
+            $doc.data.success | Should -BeTrue
+        }
+
+        It 'fails before any test when the WSL host is not ready, with the reason and the fix' -Skip:(-not $IsWindows) {
+            Mock -ModuleName OctoTests Test-OctoWslTestHost {
+                [pscustomobject]@{ available = $true; ok = $false; distro = $distro; reason = 'missing: mongodump'; items = @(
+                        [pscustomobject]@{ name = 'distro'; state = 'ok'; detail = 'ok'; fix = $null },
+                        [pscustomobject]@{ name = 'mongodump'; state = 'missing'; detail = 'mongodump is not on the login PATH'; fix = 'install the MongoDB Database Tools' }) }
+            }
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -Json)
+            $doc.data.success | Should -BeFalse
+            $doc.data.failedStep | Should -Be 'wsl'
+            $doc.data.error | Should -Match 'not ready for Sample\.IntegrationTests: mongodump: mongodump is not on the login PATH - fix: install the MongoDB Database Tools'
+            $script:Calls.Count | Should -Be 0
+            $script:WslCalls.Count | Should -Be 0
+            $global:LASTEXITCODE | Should -Be 1
+        }
+
+        It 'fails with the reason when the snapshot cannot be made (a dirty work tree)' -Skip:(-not $IsWindows) {
+            Mock -ModuleName OctoTests Sync-OctoWslSnapshot { [pscustomobject]@{ Success = $false; Error = 'the work tree of octo-sample-services is not clean (?? x.cs)'; Head = $script:WslHead; WorkPath = $null; Seconds = 0.1 } }
+            $script:Registered = [System.Collections.Generic.List[string]]::new()
+            Mock -ModuleName OctoTests Register-OctoWslLaneFolder { $script:Registered.Add("${distro}:$laneKey") }
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -Json)
+            $doc.data.failedStep | Should -Be 'wsl'
+            $doc.data.error | Should -Match 'not clean'
+            $doc.data.wsl.head | Should -Be $script:WslHead
+            $script:Calls.Count + $script:WslCalls.Count | Should -Be 0
+            # The work folder is recorded before the snapshot, so the lane's removal finds what a half-made snapshot left.
+            @($script:Registered) | Should -Be @("Ubuntu-24.04:$($doc.data.wsl.laneKey)")
+        }
+
+        It 'counts a WSL project that runs no test as a failure, and a failing wsl call without results as an error' -Skip:(-not $IsWindows) -TestCases @(
+            @{ behaviour = @{ Trx = $null; ExitCode = 0 }; state = 'noTests' }
+            @{ behaviour = @{ Trx = $null; ExitCode = 1 }; state = 'error' }
+            @{ behaviour = @{ Trx = 'empty.trx'; ExitCode = 0 }; state = 'noTests' }
+            @{ behaviour = @{ Trx = 'passed.trx'; ExitCode = 1 }; state = 'error' }
+        ) {
+            $script:Behaviour['Sample.UnitTests'] = @{ Trx = 'passed.trx'; ExitCode = 0 }
+            $script:Behaviour['Sample.IntegrationTests'] = $behaviour
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -Json)
+            $doc.data.success | Should -BeFalse
+            ($doc.data.projects | Where-Object project -EQ 'Sample.IntegrationTests').state | Should -Be $state
+            $doc.data.failedProject | Should -Be 'Sample.IntegrationTests'
+        }
+
+        It 'refuses a project name it does not know' -Skip:(-not $IsWindows) {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject 'No.Such.Tests' -Json)
+            $doc.data.failedStep | Should -Be 'wsl'
+            $script:Calls.Count + $script:WslCalls.Count | Should -Be 0
+        }
+
+        It 'shows the host in the plan without checking or syncing anything' -Skip:(-not $IsWindows) {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -WhatIf -Json)
+            ($doc.data.projects | Where-Object project -EQ 'Sample.IntegrationTests').host | Should -Be 'wsl:Ubuntu-24.04'
+            ($doc.data.projects | Where-Object project -EQ 'Sample.UnitTests').host | Should -Be 'windows'
+            $doc.data.wsl.distro | Should -Be 'Ubuntu-24.04'
+            $script:HostChecks.Count | Should -Be 0
+            Should -Invoke -ModuleName OctoTests Sync-OctoWslSnapshot -Times 0
+        }
+
+        It 'reports a run in which no project goes to WSL as a Windows run, without a wsl block' -Skip:(-not $IsWindows) {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -project Sample.UnitTests -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -Json)
+            @($script:Calls.Project) | Should -Be @('Sample.UnitTests')
+            $script:WslCalls.Count | Should -Be 0
+            $script:HostChecks.Count | Should -Be 0
+            $doc.data.wsl | Should -BeNullOrEmpty
+            ($doc.data.projects | Where-Object project -EQ 'Sample.UnitTests').host | Should -Be 'windows'
+        }
+
+        It 'runs everything on this machine without -wslDistro and names its platform as the host' {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -Json)
+            $script:WslCalls.Count | Should -Be 0
+            $script:HostChecks.Count | Should -Be 0
+            @($script:Calls.Project) | Should -Be @('Sample.UnitTests', 'Sample.IntegrationTests')
+            $expected = if ($IsWindows) { 'windows' } elseif ($IsMacOS) { 'macos' } else { 'linux' }
+            @($doc.data.projects | ForEach-Object host | Select-Object -Unique) | Should -Be @($expected)
+        }
+
+        It 'refuses -wslDistro outside Windows' -Skip:$IsWindows {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -Json)
+            $doc.data.failedStep | Should -Be 'wsl'
+            $doc.data.error | Should -Match 'only on Windows'
         }
     }
 }

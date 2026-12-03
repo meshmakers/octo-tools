@@ -693,12 +693,13 @@ public sealed partial class BuildQueue : IBuildGuard
         $"Unknown job '{id}': the daemon keeps the last {KeepFinishedJobs} finished jobs and the last build and test run of every lane (job_list shows them), " +
         "also across its restarts.";
 
-    /// <summary>A queued or running test run of the same owner for the same environment or lane, repo, projects, filter and mode.</summary>
+    /// <summary>A queued or running test run of the same owner for the same environment or lane, repo, projects, filter, mode and testHost.</summary>
     private BuildJob? SameTestRun(BuildRequest request)
     {
         static string Key(BuildRequest r) => string.Join('\n', r.Owner.Trim().ToLowerInvariant(), r.Environment ?? "", r.Checkout?.Trim() ?? "",
             r.Repo?.Trim().ToLowerInvariant() ?? "", string.Join(',', r.Projects.Select(p => p.Trim().ToLowerInvariant()).Where(p => p.Length > 0).Order()),
-            r.Filter?.Trim() ?? "", r.RerunFailed, r.IncludeSlow, r.Configuration ?? "");
+            r.Filter?.Trim() ?? "", r.RerunFailed, r.IncludeSlow, r.Configuration ?? "",
+            string.IsNullOrWhiteSpace(r.TestHost) ? "auto" : r.TestHost.Trim().ToLowerInvariant());
 
         var key = Key(request);
         return _jobs.Values.Where(j => j.Request.Kind == BuildKind.Test && j.State is "queued" or "running" && Key(j.Request) == key)
@@ -1268,7 +1269,10 @@ public sealed partial class BuildQueue : IBuildGuard
             // No exit marker: the wrapper was killed, or a daemon version without markers started the build. What the
             // build itself wrote decides - its 'done' event and, when it got that far, its -Json document.
             var known = events.Done != null || data != null;
-            success = known && (events.Done?.Success ?? true) && (data == null || jsonSuccess);
+            // A test run that put a project into WSL proves what it tested (tests.wsl: distro, projects, head) only in
+            // its -Json document; from the events alone it is no success (AB#10442: never a WSL run without tests.wsl).
+            var wslWithoutDocument = WslRunWithoutDocument(step.Spec.Kind, data, events);
+            success = known && (events.Done?.Success ?? true) && (data == null || jsonSuccess) && !wslWithoutDocument;
             var source = "the process left no exit code; result from " + (events.Done != null && data != null ? "its build events and -Json document" :
                 events.Done != null ? "its build events" : "its -Json document");
             if (!known)
@@ -1280,6 +1284,11 @@ public sealed partial class BuildQueue : IBuildGuard
             else if (success)
             {
                 summary = $"{events.Repos.Count(r => r.State == "done")} repo(s) built ({source})";
+            }
+            else if (wslWithoutDocument && events.Done?.Success != false)
+            {
+                failedStep = "wsl";
+                summary = "the test run ended without its -Json document (no exit marker): its WSL projects have no tests.wsl (distro, projects, tested head), so the run counts as failed; run it again";
             }
             else
             {
@@ -1559,7 +1568,7 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
                 Round(BuildPlanner.Num(entry["durationSeconds"])), failed, failedCount > failed.Count ? failedCount - failed.Count : null,
                 errors.Count > 0 ? errors : null, BuildPlanner.Str(entry["buildReason"]), BuildPlanner.Bool(entry["docker"]), BuildPlanner.Str(entry["note"]),
                 BuildPlanner.Str(entry["runner"]), passed, passed == null ? null : BuildPlanner.Bool(entry["passedTruncated"]) == true ? true : null,
-                ExcludedCategories: excluded.Count > 0 ? excluded : null));
+                ExcludedCategories: excluded.Count > 0 ? excluded : null, Host: BuildPlanner.Str(entry["host"])));
         }
 
         foreach (var run in events.Repos.Where(r => !result.Any(p => string.Equals(p.Project, r.Repo, StringComparison.OrdinalIgnoreCase))))
@@ -1625,7 +1634,7 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
             _ => run.State
         };
         return new BuildTestProject(run.Repo, state, run.Total, run.Passed, run.Failed, run.Skipped, Round(run.Seconds), [], (run.Failed ?? 0) > 0 ? run.Failed : null,
-            null, run.BuildReason, run.Docker, Runner: run.Runner);
+            null, run.BuildReason, run.Docker, Runner: run.Runner, Host: run.Host);
     }
 
     /// <summary>
@@ -1965,6 +1974,31 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
                (BuildPlanner.Str(catalogs["detail"]) is { Length: > 0 } detail ? $" - {SecretMask.MaskValue(detail)}" : "");
     }
 
+    /// <summary>
+    ///     A test run whose events show a project that ran in WSL (host wsl:...) but that left no -Json document: its
+    ///     tests.wsl (distro, projects, tested head) is missing, so it never counts as a success (AB#10442).
+    /// </summary>
+    internal static bool WslRunWithoutDocument(BuildKind kind, JsonObject? data, StepEvents events) =>
+        data == null && kind == BuildKind.Test &&
+        events.Repos.Any(r => r.Host?.StartsWith("wsl:", StringComparison.Ordinal) == true && r.State is not ("pending" or "skipped"));
+
+    /// <summary>The WSL part of a test run from the cmdlet's -Json document (data.wsl); null for a run without WSL projects.</summary>
+    internal static BuildTestWsl? WslOf(JsonObject? data)
+    {
+        if (data?["wsl"] is not JsonObject wsl || BuildPlanner.Str(wsl["distro"]) is not { } distro)
+        {
+            return null;
+        }
+
+        var projects = (wsl["projects"] as JsonArray ?? []).Select(BuildPlanner.Str).OfType<string>().ToList();
+        if (projects.Count == 0)
+        {
+            return null; // no project went to WSL: a Windows run
+        }
+
+        return new BuildTestWsl(distro, projects, BuildPlanner.Str(wsl["head"]), BuildPlanner.Str(wsl["workPath"]), Round(BuildPlanner.Num(wsl["snapshotSeconds"])));
+    }
+
     /// <summary>The cmdlet's docker block, compact; null when the run needed no Docker or the octo-tools has no check.</summary>
     internal static BuildTestDocker? DockerOf(JsonObject? data)
     {
@@ -2039,7 +2073,8 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
         return new BuildTests(projects.Sum(p => p.Total ?? 0), projects.Sum(p => p.Passed ?? 0), projects.Sum(p => p.Failed ?? 0), projects.Sum(p => p.Skipped ?? 0),
             lockWait, shown,
             Docker: snapshot.Results.Select(r => DockerOf(r["data"] as JsonObject ?? r)).LastOrDefault(d => d != null),
-            Selection: Selection(job.Request, job.Planned.Capabilities?.Tests.IncludeSlow == true));
+            Selection: Selection(job.Request, job.Planned.Capabilities?.Tests.IncludeSlow == true),
+            Wsl: snapshot.Results.Select(r => WslOf(r["data"] as JsonObject ?? r)).LastOrDefault(w => w != null));
     }
 
     /// <summary>

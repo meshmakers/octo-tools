@@ -51,6 +51,12 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "Also run the slow tests (trait Category=Performance or Category=Stress: wall-clock budget and memory-pressure tests, e.g. " +
         "DownsamplingManyIdsPerformanceTests, about 17 min) that a run without filter and rerunFailed leaves out by default. Needs octo-tools AB#9829.";
 
+    private const string TestHostDescription =
+        "Where the projects listed in tests.wsl of devstack.yaml run (Windows workstations): auto (default: in the WSL distro when tests.wsl is enabled " +
+        "and lists the repository - a snapshot of the repository's HEAD, so the work tree must be clean; job_status names each project's host and " +
+        "tests.wsl.head), windows (every project on Windows, for comparison or as fallback) or wsl (the listed projects in WSL also while tests.wsl is off). " +
+        "setup_check lists the WSL prerequisites.";
+
     private const string RerunFailedDescription =
         "Run only the tests that failed in the last result of each selected project (projects without failed tests are skipped).";
 
@@ -79,13 +85,14 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         [Description(DockerMemoryDescription)] string? dockerMemory = null,
         [Description(StackTools.SessionDescription)] string? session = null,
         [Description(IncludeSlowDescription)] bool includeSlow = false,
+        [Description(TestHostDescription)] string? testHost = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Long(operations, "lane_test", TestTarget($"lane {lane}", repo, project, filter, rerunFailed), owner, async token =>
+        ToolGuard.Long(operations, "lane_test", TestTarget($"lane {lane}", repo, project, filter, rerunFailed, testHost), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await queue.EnqueueAsync(Request(owner, repo, string.IsNullOrWhiteSpace(lane) ? throw new ArgumentException("lane is required (lane_list).") : lane.Trim(),
-                null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory), token);
-        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow });
+                null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost), token);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost });
 
     [McpServerTool(Name = "base_test")]
     [Description("Runs the tests of one repository of the base lane (or of another base lane folder) with Invoke-OctoTestRun as a queued job. " +
@@ -112,18 +119,19 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         [Description(DockerMemoryDescription)] string? dockerMemory = null,
         [Description(StackTools.SessionDescription)] string? session = null,
         [Description(IncludeSlowDescription)] bool includeSlow = false,
+        [Description(TestHostDescription)] string? testHost = null,
         CancellationToken cancellationToken = default) =>
-        ToolGuard.Long(operations, "base_test", TestTarget($"base lane {baseLane ?? "(default)"}", repo, project, filter, rerunFailed), owner, async token =>
+        ToolGuard.Long(operations, "base_test", TestTarget($"base lane {baseLane ?? "(default)"}", repo, project, filter, rerunFailed, testHost), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, null);
             return await queue.EnqueueAsync(Request(owner, repo, null, baseLane, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck,
-                minDockerFreeMemoryGiB, dockerCpus, dockerMemory), token);
-        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow });
+                minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost), token);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost });
 
     /// <summary>The target of a test run's operation: what makes two runs the same (a repeat joins, another selection does not).</summary>
-    private static string TestTarget(string where, string repo, List<string>? project, string? filter, bool rerunFailed) =>
+    private static string TestTarget(string where, string repo, List<string>? project, string? filter, bool rerunFailed, string? testHost) =>
         $"{where} {repo}" + (project is { Count: > 0 } ? $" [{string.Join(", ", project.Order(StringComparer.OrdinalIgnoreCase))}]" : "") +
-        (filter != null ? $" filter {filter}" : "") + (rerunFailed ? " rerunFailed" : "");
+        (filter != null ? $" filter {filter}" : "") + (rerunFailed ? " rerunFailed" : "") + (string.IsNullOrWhiteSpace(testHost) ? "" : $" testHost {testHost.Trim()}");
 
     private const string DockerMemoryDescription =
         "Opt-in memory limit for every container the tests start, e.g. '4g'; the cmdlet sets none by default ('0' sets none too). Unsafe for " +
@@ -131,7 +139,8 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "OOM-killed (exit 137).";
 
     private static BuildRequest Request(string owner, string repo, string? lane, string? baseLane, List<string>? project, string? filter, bool rerunFailed,
-        bool includeSlow, string? configuration, bool includePassed, int? maxPassed, string? dockerCheck, double? minDockerFreeMemoryGiB, double? dockerCpus, string? dockerMemory) =>
+        bool includeSlow, string? configuration, bool includePassed, int? maxPassed, string? dockerCheck, double? minDockerFreeMemoryGiB, double? dockerCpus, string? dockerMemory,
+        string? testHost) =>
         new()
         {
             Owner = owner,
@@ -149,7 +158,8 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
             DockerCheck = dockerCheck,
             MinDockerFreeMemoryGiB = minDockerFreeMemoryGiB,
             DockerCpus = dockerCpus,
-            DockerMemory = dockerMemory
+            DockerMemory = dockerMemory,
+            TestHost = string.IsNullOrWhiteSpace(testHost) ? null : testHost.Trim()
         };
 
     [McpServerTool(Name = "test_lock", ReadOnly = true)]

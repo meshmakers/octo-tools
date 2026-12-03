@@ -2939,13 +2939,48 @@ function Remove-OctoEnvironment {
         if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $false -ExitCode 1 -Extra @{ environment = $env; error = $message; repos = $states; foreignCheckouts = @($foreign) }) }
         else { Write-Error $message }
     }
+    $wslLeftover = $false
+    # -Json is for callers without a terminal: never wait for a confirmation there (-Confirm, or a $ConfirmPreference
+    # that makes this cmdlet ask); -WhatIf -Json stays a dry run.
+    if ($Json -and -not $WhatIfPreference -and "$ConfirmPreference" -in @('Low', 'Medium')) {
+        & $fail "Remove-OctoEnvironment -Json does not prompt: drop -Confirm (or `$ConfirmPreference = '$ConfirmPreference')." @(); return
+    }
     try {
         $environmentPath = Get-OctoEnvironmentPath -env $env
         $manifest = Read-OctoEnvironmentManifest -env $env
-        if ($null -eq $manifest) { throw "Environment $env does not exist (no $(Get-OctoEnvironmentManifestPath -environmentPath $environmentPath))." }
-        $basePath = Get-OctoEnvironmentBasePath -base ([string]$manifest['base'])
+        # A removal whose WSL clean-up failed left only .octo/wsl.json: running the removal again finishes that part.
+        $wslLeftover = $null -eq $manifest -and (Get-Command Read-OctoWslLaneFolders -ErrorAction SilentlyContinue) -and
+            @(Read-OctoWslLaneFolders -lanePath $environmentPath).Count -gt 0
+        if ($null -eq $manifest -and -not $wslLeftover) { throw "Environment $env does not exist (no $(Get-OctoEnvironmentManifestPath -environmentPath $environmentPath))." }
+        if (-not $wslLeftover) { $basePath = Get-OctoEnvironmentBasePath -base ([string]$manifest['base']) }
     }
     catch { & $fail $_.Exception.Message @(); return }
+    if ($wslLeftover) {
+        if (-not $PSCmdlet.ShouldProcess($environmentPath, "Remove the WSL work folders environment $env left")) {
+            $global:LASTEXITCODE = 0
+            $pending = @(Read-OctoWslLaneFolders -lanePath $environmentPath | ForEach-Object { "$($_.distro):$($_.folder)" })
+            if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironment' -Data ([ordered]@{ success = $true; exitCode = 0; dryRun = $true; environment = $env; path = $environmentPath; repos = @(); wslFolders = $pending; wslOnly = $true }) }
+            else { foreach ($entry in $pending) { Write-Host "  would remove the WSL work folder $entry" } }
+            return
+        }
+        $wsl = Remove-OctoWslLaneFolder -lanePath $environmentPath
+        $wslErrors = @($wsl.Errors)
+        foreach ($problem in $wslErrors) { Write-Warning $problem }
+        if ($wslErrors.Count -eq 0) {
+            foreach ($folder in @((Join-Path $environmentPath '.octo'), $environmentPath)) {
+                if ((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -Force).Count -eq 0) { Remove-Item -LiteralPath $folder -Force }
+            }
+        }
+        $success = $wslErrors.Count -eq 0
+        $global:LASTEXITCODE = if ($success) { 0 } else { 1 }
+        $leftOver = @(if (Test-Path -LiteralPath $environmentPath) { Get-ChildItem -LiteralPath $environmentPath -Force | ForEach-Object Name })
+        if ($Json) {
+            Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = @(); leftOver = $leftOver; errors = @(); wslFolders = @($wsl.Removed); wslErrors = $wslErrors; wslOnly = $true })
+            return
+        }
+        if ($success) { Write-Host "Removed the WSL work folders environment $env had left ($environmentPath)." -ForegroundColor Green }
+        return
+    }
 
     # In-place worktrees (Add-OctoEnvironmentRepo -path -inPlace) are not the environment's: never checked, never removed.
     $owned = @($manifest['repos'] | Where-Object { -not (Test-OctoEnvironmentRepoInPlace -repo $_ -environmentPath $environmentPath) })
@@ -3085,10 +3120,22 @@ function Remove-OctoEnvironment {
     }
     $leftOver = @()
     $keptMarker = $null
+    $wslFolders = @()
+    $wslErrors = @()
     if ($errors.Count -eq 0) {
+        # The work folders the lane's WSL test runs left in their distros (.octo/wsl.json); a failure there is a warning
+        # only, and the marker then stays: Remove-OctoEnvironment run again for the same name finishes the WSL part.
+        if (Get-Command Remove-OctoWslLaneFolder -ErrorAction SilentlyContinue) {
+            $wsl = Remove-OctoWslLaneFolder -lanePath $environmentPath
+            $wslFolders = @($wsl.Removed)
+            $wslErrors = @($wsl.Errors)
+            foreach ($problem in $wslErrors) { Write-Warning $problem }
+        }
         # Only what the environment owns; anything else somebody put there stays, the folder goes only when empty.
         # (Claims are not here: they live in the base lane, branches/main/.octo/claims/<repo>.md.)
-        foreach ($item in @('nuget', '.nuget-packages', 'logFiles', 'Octo.User.props', '.octo/sync', '.octo/build-stamps', '.octo/local-catalog', '.octo/local-blueprint-catalog', '.octo/environment.json')) {
+        $owned = @('nuget', '.nuget-packages', 'logFiles', 'Octo.User.props', '.octo/sync', '.octo/build-stamps', '.octo/local-catalog', '.octo/local-blueprint-catalog', '.octo/wsl.json', '.octo/environment.json')
+        if ($wslErrors.Count -gt 0) { $owned = @($owned | Where-Object { $_ -ne '.octo/wsl.json' }) }
+        foreach ($item in $owned) {
             $itemPath = Join-Path $environmentPath $item
             if (Test-Path -LiteralPath $itemPath) { Remove-Item -LiteralPath $itemPath -Recurse -Force }
         }
@@ -3110,7 +3157,7 @@ function Remove-OctoEnvironment {
     $success = $errors.Count -eq 0
     $global:LASTEXITCODE = if ($success) { 0 } else { 1 }
     if ($Json) {
-        Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; leftOver = $leftOver; leftovers = $leftovers; errors = $errors; kill = $kill; foreignCheckouts = @($foreign); keptUnpushedMarker = $keptMarker })
+        Write-OctoJson -Command 'Remove-OctoEnvironment' -Data (New-OctoActionResult -Success $success -ExitCode $global:LASTEXITCODE -Extra @{ environment = $env; path = $environmentPath; repos = $states; keptInPlace = $keptInPlace; leftOver = $leftOver; leftovers = $leftovers; errors = $errors; kill = $kill; foreignCheckouts = @($foreign); keptUnpushedMarker = $keptMarker; wslFolders = @($wslFolders); wslErrors = @($wslErrors) })
         return
     }
     if ($success) { Write-Host "Removed environment $env ($environmentPath); feature branches are kept." -ForegroundColor Green }

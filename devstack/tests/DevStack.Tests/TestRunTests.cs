@@ -51,6 +51,20 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
+    public void An_adopted_checkout_keeps_the_repository_name_of_the_manifest_for_the_wsl_selection()
+    {
+        const string adopted = @"C:\worktrees\asset-fix";
+        var manifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["octo-construction-kit-engine-mongodb"] = adopted };
+
+        var checkout = BuildPlanner.TestCheckoutOf(manifest, _checkout.Lane, "construction-kit-engine-mongodb");
+
+        checkout.Should().Be(("octo-construction-kit-engine-mongodb", adopted), "the folder name asset-fix is no repository name");
+        BuildPlanner.WslArguments(new DevStackConfig { Tests = new TestsConfig { Wsl = new WslTestsConfig { Enabled = true } } }, checkout!.Value.Name,
+                "construction-kit-engine-mongodb", null, true, true, "octo-tools").Arguments
+            .Should().Equal("-wslDistro 'Ubuntu-24.04'", "-wslProject 'docker'");
+    }
+
+    [Fact]
     public async Task A_test_run_whose_repo_is_only_a_part_of_a_name_warns_that_it_stops_nothing()
     {
         var queue = Create();
@@ -238,6 +252,57 @@ public sealed class TestRunTests : IDisposable
         done.Env.Should().Be("ab1-one");
         done.Outcome!.Summary.Should().Be("3 test(s) passed in 1 project(s)");
         done.Tests!.Projects.Single().Should().BeEquivalentTo(new { Project = "A.Tests", State = "passed", Total = 3, Seconds = 4.2 });
+    }
+
+    [Fact]
+    public async Task A_run_with_wsl_projects_names_each_projects_host_and_the_commit_wsl_tested()
+    {
+        _fake.Build = (body, _, _) =>
+        {
+            Event(body, "plan", "\"repo\":\"octo-a\",\"environment\":null,\"projects\":[{\"project\":\"A.Tests\",\"runner\":\"vstest\",\"host\":\"windows\",\"docker\":false,\"noBuild\":true,\"skip\":false}," +
+                                "{\"project\":\"A.IntegrationTests\",\"runner\":\"vstest\",\"host\":\"wsl:Ubuntu-24.04\",\"docker\":true,\"noBuild\":false,\"skip\":false}],\"count\":2");
+            return Task.FromResult(FakePwsh.Ok("Invoke-OctoTestRun",
+                """{"success":true,"exitCode":0,"repo":"octo-a","totals":{"total":5,"passed":5,"failed":0,"skipped":0}""" +
+                ""","wsl":{"distro":"Ubuntu-24.04","projects":["A.IntegrationTests"],"head":"0123456789abcdef0123456789abcdef01234567","workPath":"/home/dev/.octo-devstack/wsl/main-1/octo-a","snapshotSeconds":2.04}""" +
+                ""","projects":[{"project":"A.Tests","state":"passed","success":true,"runner":"vstest","host":"windows","total":2,"passed":2,"failed":0,"skipped":0,"failedTests":[]},""" +
+                """{"project":"A.IntegrationTests","state":"passed","success":true,"runner":"vstest","host":"wsl:Ubuntu-24.04","docker":true,"total":3,"passed":3,"failed":0,"skipped":0,"failedTests":[]}]}"""));
+        };
+        var queue = Create();
+
+        var done = await WaitAsync(queue, (await queue.EnqueueAsync(Tests("octo-a"), Ct)).Id);
+
+        done.State.Should().Be("succeeded");
+        done.Tests!.Projects.Single(p => p.Project == "A.Tests").Host.Should().Be("windows");
+        done.Tests.Projects.Single(p => p.Project == "A.IntegrationTests").Host.Should().Be("wsl:Ubuntu-24.04");
+        done.Tests.Wsl.Should().BeEquivalentTo(new BuildTestWsl("Ubuntu-24.04", ["A.IntegrationTests"], "0123456789abcdef0123456789abcdef01234567",
+            "/home/dev/.octo-devstack/wsl/main-1/octo-a", 2.0));
+    }
+
+    [Fact]
+    public async Task A_run_the_wsl_host_refused_fails_with_the_reason()
+    {
+        _fake.Build = (_, _, _) => Task.FromResult(FakePwsh.Ok("Invoke-OctoTestRun",
+            """{"success":false,"exitCode":1,"error":"The WSL test host Ubuntu-24.04 is not ready for A.IntegrationTests: mongodump: mongodump is not on the login PATH - fix: install it","failedStep":"wsl","repo":"octo-a","totals":{"total":0,"passed":0,"failed":0,"skipped":0},"wsl":{"distro":"Ubuntu-24.04","projects":["A.IntegrationTests"]},"projects":[]}""",
+            exitCode: 1));
+        var queue = Create();
+
+        var done = await WaitAsync(queue, (await queue.EnqueueAsync(Tests("octo-a"), Ct)).Id);
+
+        done.State.Should().Be("failed");
+        done.Outcome!.FailedStep.Should().Be("wsl");
+        done.Outcome.Summary.Should().Contain("mongodump is not on the login PATH");
+    }
+
+    [Fact]
+    public async Task The_test_host_reaches_the_cmdlet_only_on_request_and_is_part_of_the_run()
+    {
+        var queue = Create();
+
+        await WaitAsync(queue, (await queue.EnqueueAsync(Tests("octo-a") with { TestHost = "windows" }, Ct)).Id);
+
+        _fake.BuildCalls.Last().Should().StartWith("Invoke-OctoTestRun -branch 'branches/main' -repo 'octo-a' -Json", "windows adds nothing");
+        var refused = () => queue.EnqueueAsync(Tests("octo-a") with { TestHost = "mars" }, Ct);
+        (await refused.Should().ThrowAsync<ArgumentException>()).WithMessage("*none of auto, windows, wsl*");
     }
 
     // ---------- usual durations ----------
@@ -1226,6 +1291,10 @@ public sealed class TestRunTests : IDisposable
         var other = await queue.EnqueueAsync(Request("s2"), Ct);
         var filtered = await queue.EnqueueAsync(Request(filter: "Billing"), Ct);
         new[] { other.Id, filtered.Id }.Should().OnlyHaveUniqueItems().And.NotContain(first.Id);
+        // testHost is part of the run: windows is another run than the default (auto); AUTO written out is the default.
+        (await queue.EnqueueAsync(Request() with { TestHost = " AUTO " }, Ct)).Id.Should().Be(first.Id);
+        var onWindows = await queue.EnqueueAsync(Request() with { TestHost = "windows" }, Ct);
+        onWindows.Id.Should().NotBe(first.Id);
         // rerunFailed waits for no run of the repository: the running one decides which tests failed (AB#9808).
         var rerun = () => queue.EnqueueAsync(Request() with { RerunFailed = true }, Ct);
         (await rerun.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain($"test run {first.Id} of octo-a is running");
@@ -1233,7 +1302,7 @@ public sealed class TestRunTests : IDisposable
         (await queue.EnqueueAsync(Request("s2"), Ct)).Id.Should().Be(other.Id);
 
         release.SetResult();
-        foreach (var id in new[] { first.Id, other.Id, filtered.Id })
+        foreach (var id in new[] { first.Id, other.Id, filtered.Id, onWindows.Id })
         {
             await WaitAsync(queue, id);
         }
@@ -1244,7 +1313,7 @@ public sealed class TestRunTests : IDisposable
         await WaitAsync(queue, fresh.Id);
         lock (started)
         {
-            started.Should().HaveCount(4);
+            started.Should().HaveCount(5, "first, other, filtered, the windows run and the fresh one");
         }
     }
 

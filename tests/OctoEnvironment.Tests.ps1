@@ -158,6 +158,55 @@ Describe 'Remove-OctoEnvironment' {
     It 'has no -force switch' {
         (Get-Command Remove-OctoEnvironment).Parameters.Keys | Should -Not -Contain 'force'
     }
+
+    Context 'with WSL work folders of the lane' {
+        BeforeAll { Import-Module (Join-Path $PSScriptRoot '../modules/OctoWslTestHost.psm1') -Force }
+
+        It 'keeps the WSL marker when a WSL folder cannot be removed, and a second removal finishes the WSL part' {
+            $lane = Join-Path $ws.Root 'wt-env-r'
+            Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey (Get-OctoWslLaneKey -environment 'env-r' -lanePath $lane)
+            Mock -ModuleName OctoEnvironment Remove-OctoWslLaneFolder { [pscustomobject]@{ Removed = @(); Errors = @('WSL folder x in Ubuntu-24.04 not removed (exit 1): busy') } }
+            $doc = Get-Doc (Remove-OctoEnvironment -env 'env-r' -Json)
+            $doc.data.success | Should -BeTrue
+            @($doc.data.wslErrors) | Should -HaveCount 1
+            Test-Path $wt | Should -BeFalse
+            Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeTrue
+
+            # -WhatIf on the WSL-only removal deletes nothing and names the pending folders.
+            Mock -ModuleName OctoEnvironment Remove-OctoWslLaneFolder { throw 'not called under -WhatIf' }
+            $doc = Get-Doc (Remove-OctoEnvironment -env 'env-r' -WhatIf -Json)
+            $doc.data.dryRun | Should -BeTrue
+            $doc.data.wslOnly | Should -BeTrue
+            @($doc.data.wslFolders) | Should -HaveCount 1
+            Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeTrue
+            # -Json never waits for a confirmation: -Confirm is refused before anything is removed.
+            $doc = Get-Doc (Remove-OctoEnvironment -env 'env-r' -Confirm -Json)
+            $doc.data.success | Should -BeFalse
+            $doc.data.error | Should -Match 'does not prompt'
+            Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeTrue
+
+            Mock -ModuleName OctoEnvironment Remove-OctoWslLaneFolder {
+                Remove-Item -LiteralPath (Join-Path $lanePath '.octo/wsl.json') -Force
+                [pscustomobject]@{ Removed = @('Ubuntu-24.04:~/.octo-devstack/wsl/x'); Errors = @() }
+            }
+            $doc = Get-Doc (Remove-OctoEnvironment -env 'env-r' -Json)
+            $doc.data.success | Should -BeTrue
+            $doc.data.wslOnly | Should -BeTrue
+            @($doc.data.wslFolders) | Should -Be @('Ubuntu-24.04:~/.octo-devstack/wsl/x')
+            Test-Path $lane | Should -BeFalse
+        }
+
+        It 'removes the WSL marker with the lane after a clean WSL removal' {
+            $lane = Join-Path $ws.Root 'wt-env-r'
+            Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey (Get-OctoWslLaneKey -environment 'env-r' -lanePath $lane)
+            Mock -ModuleName OctoEnvironment Remove-OctoWslLaneFolder { [pscustomobject]@{ Removed = @('Ubuntu-24.04:~/.octo-devstack/wsl/y'); Errors = @() } }
+            $doc = Get-Doc (Remove-OctoEnvironment -env 'env-r' -Json)
+            $doc.data.success | Should -BeTrue
+            @($doc.data.wslErrors).Count | Should -Be 0
+            @($doc.data.wslFolders) | Should -Be @('Ubuntu-24.04:~/.octo-devstack/wsl/y')
+            Test-Path $lane | Should -BeFalse
+        }
+    }
 }
 
 Describe 'Sync-OctoEnvironment (PrivateFeed rules)' {
