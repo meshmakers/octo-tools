@@ -204,6 +204,79 @@ Describe 'The snapshot script' {
     }
 }
 
+Describe 'Shell scripts reach WSL with LF (AB#10493)' {
+    It 'holds the snapshot script without CR, whatever the line endings of the checkout' {
+        $script = InModuleScope OctoWslTestHost { $script:WslSnapshotScript }
+        $script | Should -Not -Match "`r"
+        $script | Should -Match '^set -euo pipefail\n'
+    }
+
+    It 'strips CR from the script after bash -<flags>c and leaves every other argument as it is' -ForEach @(
+        @{ flag = '-lc' }, @{ flag = '-c' }
+    ) {
+        $in = @('-d', 'Ubuntu-24.04', '--cd', '/work', '-e', 'bash', $flag, "set -euo pipefail`r`necho ok`r`n", 'octo-wsl', "value`r", '-e')
+        $out = ConvertTo-OctoWslArguments -arguments $in
+        $out | Should -HaveCount $in.Count
+        $out[7] | Should -BeExactly "set -euo pipefail`necho ok`n"
+        $out[0..6] | Should -Be $in[0..6]
+        $out[8..10] | Should -Be $in[8..10]
+    }
+
+    It 'changes nothing without a shell script' -ForEach @(
+        @{ in = @('-l', '-q') },
+        @{ in = @('-d', 'Ubuntu-24.04', '-e', 'docker', 'info', "a`r") },
+        @{ in = @('-d', 'Ubuntu-24.04', '-e', 'bash', "script.sh`r") }
+    ) {
+        $out = ConvertTo-OctoWslArguments -arguments $in
+        $out | Should -BeExactly $in
+    }
+
+    It 'hands wsl.exe the script without CR' -Skip:(-not $IsWindows) {
+        $script:SeenArguments = $null
+        Mock -ModuleName OctoWslTestHost wsl.exe { $script:SeenArguments = @($args); $global:LASTEXITCODE = 0 }
+        $null = Invoke-OctoWslExe -arguments @('-d', 'Ubuntu-24.04', '-e', 'bash', '-lc', "set -euo pipefail`r`necho ok`r`n", 'octo-wsl', 'x')
+        $script:SeenArguments | Should -HaveCount 8
+        $script:SeenArguments[5] | Should -BeExactly "set -euo pipefail`necho ok`n"
+        ($script:SeenArguments -join '') | Should -Not -Match "`r"
+    }
+
+    It 'hands wsl.exe a snapshot script read from a CRLF checkout without CR' -Skip:(-not $IsWindows) {
+        $repo = Join-Path $TestDrive 'crlf-repo'
+        New-Item -ItemType Directory -Force -Path $repo | Out-Null
+        & git -C $repo init -q 2>&1 | Out-Null
+        & git -C $repo config user.email 'test@example.invalid'
+        & git -C $repo config user.name 'test'
+        Set-Content -Path (Join-Path $repo 'a.txt') -Value 'a'
+        & git -C $repo add -A 2>&1 | Out-Null
+        & git -C $repo commit -q -m init 2>&1 | Out-Null
+        $lane = Join-Path $TestDrive 'crlf-lane'
+        foreach ($folder in @('nuget', '.nuget-packages', '.octo/local-catalog')) { New-Item -ItemType Directory -Force -Path (Join-Path $lane $folder) | Out-Null }
+        $original = InModuleScope OctoWslTestHost { $script:WslSnapshotScript }
+        try {
+            # What a here-string of a CRLF work tree holds.
+            InModuleScope OctoWslTestHost -Parameters @{ s = ($original -replace "`n", "`r`n") } { param($s) $script:WslSnapshotScript = $s }
+            $script:SeenArguments = $null
+            Mock -ModuleName OctoWslTestHost wsl.exe { $script:SeenArguments = @($args); $global:LASTEXITCODE = 0; 'WSL_WORK=/home/dev/w/repo' }
+            $result = Sync-OctoWslSnapshot -distro 'Ubuntu-24.04' -repo 'repo' -laneKey 'lane-12345678' -repositoryPath $repo -laneFeed (Join-Path $lane 'nuget') -laneCache (Join-Path $lane '.nuget-packages') -laneCatalog (Join-Path $lane '.octo/local-catalog') -scratchFolder (Join-Path $TestDrive 'crlf-scratch')
+            $result.Success | Should -BeTrue
+            $script:SeenArguments[3..4] | Should -Be @('bash', '-lc')
+            $script:SeenArguments[5] | Should -Not -Match "`r"
+            $script:SeenArguments[5] | Should -BeExactly $original
+        }
+        finally {
+            InModuleScope OctoWslTestHost -Parameters @{ s = $original } { param($s) $script:WslSnapshotScript = $s }
+        }
+    }
+
+    It 'runs the normalised CRLF script in bash' -Skip:(-not (Get-Command bash -ErrorAction SilentlyContinue) -or ($IsWindows -and (Get-Command bash).Source -like "$env:SystemRoot*")) {
+        $in = @('-e', 'bash', '-c', "set -euo pipefail`r`necho `"ok `$1`"`r`n", 'octo-test', 'x')
+        $out = ConvertTo-OctoWslArguments -arguments $in
+        $text = & bash -c $out[3] $out[4] $out[5] 2>&1
+        $LASTEXITCODE | Should -Be 0
+        $text | Should -Be 'ok x'
+    }
+}
+
 Describe 'Get-OctoWslRepositoryState' {
     It 'counts a new, not ignored file as a change also with status.showUntrackedFiles=no' {
         $repo = Join-Path $TestDrive 'state-repo'

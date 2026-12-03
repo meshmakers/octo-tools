@@ -11,14 +11,32 @@ $script:DefaultWslDistro = 'Ubuntu-24.04'
 $script:DefaultSdkMajor = '10'
 $script:MongoToolsVersion = '100.20.1'
 
+# The wsl.exe arguments with every shell script text in LF form: the argument after `-c` (or a flag group ending in c,
+# such as `-lc`) of the shell that `-e`/`--exec` starts. A script written in this module reaches it with CRLF when
+# octo-tools is checked out with core.autocrlf=true (a here-string keeps the line endings of the file), and bash then
+# reads `pipefail\r` (AB#10493). The arguments after the script ($0, $1, ...) are values and pass unchanged.
+function ConvertTo-OctoWslArguments {
+    param([Parameter(Mandatory = $true)] [AllowEmptyString()] [AllowEmptyCollection()] [string[]]$arguments)
+    $result = [string[]]@($arguments)
+    $exec = [Array]::FindIndex($result, [Predicate[string]] { param($a) $a -eq '-e' -or $a -eq '--exec' })
+    if ($exec -lt 0 -or $exec + 1 -ge $result.Count -or ($result[$exec + 1] -replace '^.*/', '') -notmatch '^(ba|da|z)?sh$') { return , $result }
+    for ($i = $exec + 2; $i -lt $result.Count - 1; $i++) {
+        if ($result[$i] -notmatch '^-[A-Za-z]+$') { break }
+        if ($result[$i] -cmatch '^-[A-Za-z]*c$') { $result[$i + 1] = $result[$i + 1] -replace "`r", ''; break }
+    }
+    return , $result
+}
+
 # The one place that starts wsl.exe. Returns { ExitCode; Output } with the output as UTF-8 text (WSL_UTF8=1 makes
 # wsl.exe's own messages UTF-8 too; without it they are UTF-16). $null output on a missing wsl.exe. WSLENV is emptied
 # for the call, so no Windows variable crosses into the distro: the run passes the values it needs by name (env).
+# A shell script among the arguments goes in LF form (ConvertTo-OctoWslArguments), whatever the checkout's line endings.
 function Invoke-OctoWslExe {
     param(
         [Parameter(Mandatory = $true)] [AllowEmptyString()] [string[]]$arguments,
         [string]$logFile = ''
     )
+    $arguments = ConvertTo-OctoWslArguments -arguments $arguments
     $saved = $env:WSL_UTF8
     $savedWslEnv = $env:WSLENV
     $env:WSL_UTF8 = '1'
@@ -335,6 +353,8 @@ if [ ! -f "$root/Octo.User.props" ] || [ "$(cat "$root/Octo.User.props")" != "$p
 find "$root/.nuget-packages" -mindepth 2 -maxdepth 2 -type d -name '999.0.0' -exec rm -rf {} +
 echo "WSL_WORK=$root/$repo"
 '@
+# The here-string keeps the line endings of this file: LF also in a CRLF checkout (AB#10493).
+$script:WslSnapshotScript = $script:WslSnapshotScript -replace "`r", ''
 
 function Get-OctoInheritedGlobalJson {
     # The global.json a repository inherits from a folder above it ($null: none, or the repository has its own).
@@ -521,6 +541,6 @@ function Get-OctoWslDotnetArguments {
     return @('-d', $distro, '--cd', $workingDirectory, '-e', 'bash', '-lc', $script, 'octo-wsl', [string]$assignments.Count) + $assignments + $arguments
 }
 
-Export-ModuleMember -Function Test-OctoWslTestHost, ConvertTo-OctoWslPath, ConvertTo-OctoBashLiteral, Get-OctoWslSdkRequirement, Test-OctoWslSdkMatch, Invoke-OctoWslExe, Get-OctoWslDistros, Test-OctoWslAvailable, Get-OctoWslSetupHint,
+Export-ModuleMember -Function Test-OctoWslTestHost, ConvertTo-OctoWslPath, ConvertTo-OctoBashLiteral, Get-OctoWslSdkRequirement, Test-OctoWslSdkMatch, Invoke-OctoWslExe, ConvertTo-OctoWslArguments, Get-OctoWslDistros, Test-OctoWslAvailable, Get-OctoWslSetupHint,
     Get-OctoWslLaneKey, Get-OctoWslWorkRoot, ConvertTo-OctoWslRepoPath, Get-OctoWslRepositoryState, Sync-OctoWslSnapshot, Get-OctoWslDotnetArguments,
     Get-OctoWslMarkerPath, Register-OctoWslLaneFolder, Read-OctoWslLaneFolders, Remove-OctoWslLaneFolder
