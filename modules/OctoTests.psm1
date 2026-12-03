@@ -1452,11 +1452,13 @@ function Get-OctoWslRunEnvironment {
     <#
         The environment of `dotnet test` in WSL: none of the Windows session's variables (RestoreSources and the lane's
         cache are Windows paths; the lane's Octo.User.props in WSL names the feed), only the container limits of the run,
-        the WSL package cache of the lane and the quiet dotnet switches.
+        the WSL package cache of the lane and the quiet dotnet switches. OctoRefreshRemoteCatalogs=false: the CK
+        compiles in WSL read the remote catalog caches the snapshot copied from Windows (as a Windows run of the build
+        cmdlets does, OctoCkCatalogRefresh.psm1) instead of refreshing them over the network.
     #>
     param([Parameter(Mandatory = $true)] [string]$workPath, [System.Collections.IDictionary]$runEnvironment = @{})
     $root = $workPath.Substring(0, $workPath.LastIndexOf('/'))
-    $environment = [ordered]@{ DOTNET_CLI_TELEMETRY_OPTOUT = '1'; DOTNET_NOLOGO = '1'; MSBUILDDISABLENODEREUSE = '1'; NUGET_PACKAGES = "$root/.nuget-packages/" }
+    $environment = [ordered]@{ DOTNET_CLI_TELEMETRY_OPTOUT = '1'; DOTNET_NOLOGO = '1'; MSBUILDDISABLENODEREUSE = '1'; NUGET_PACKAGES = "$root/.nuget-packages/"; OctoRefreshRemoteCatalogs = 'false' }
     foreach ($name in @($runEnvironment.Keys | Where-Object { $_ -like 'OCTO_TEST_CONTAINER_*' })) { $environment[$name] = [string]$runEnvironment[$name] }
     return $environment
 }

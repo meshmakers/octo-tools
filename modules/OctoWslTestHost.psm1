@@ -267,12 +267,14 @@ function Get-OctoWslWorkRoot {
 # The snapshot script: unpacks the archive of the repository's HEAD into a stage folder and syncs it into the work folder
 # by content (--checksum, no times kept: an unchanged file keeps its old timestamp, a changed one gets the current
 # time, so the incremental build in WSL sees exactly the changed files), keeps bin/ and obj/, copies the lane's CK
-# catalog, writes the lane's Octo.User.props (offline restore: the lane feed and the lane's package cache, both read
+# catalog, links <root>/nuget to the lane feed, writes the lane's Octo.User.props (offline restore: the lane feed and the lane's package cache, both read
 # through /mnt) and purges the 999.0.0 packages of the WSL package cache, so the lane's current packages are taken.
-# $1 work root below $HOME, $2 repository, $3 archive (/mnt path), $4 lane feed, $5 lane package cache, $6 lane CK catalog.
+# $1 work root below $HOME, $2 repository, $3 archive (/mnt path), $4 lane feed, $5 lane package cache, $6 lane CK catalog,
+# $7 the Windows user's remote CK catalog caches (~/.octo/ck-catalog/cache): copied to the same place in WSL, so the CK
+# compiles there resolve from them without the network (the run passes OctoRefreshRemoteCatalogs=false).
 $script:WslSnapshotScript = @'
 set -euo pipefail
-root="$HOME/$1"; repo="$2"; archive="$3"; feed="$4"; cache="$5"; catalog="$6"
+root="$HOME/$1"; repo="$2"; archive="$3"; feed="$4"; cache="$5"; catalog="$6"; ckcache="${7:-}"
 mkdir -p "$root/$repo" "$root/.nuget-packages" "$root/.octo/local-catalog"
 stage="$root/.stage-$repo"
 rm -rf "$stage"; mkdir -p "$stage"
@@ -280,9 +282,18 @@ tar -xf "$archive" -C "$stage"
 rsync -rlpD --checksum --delete --exclude='bin/' --exclude='obj/' --exclude='TestResults/' "$stage/" "$root/$repo/"
 rm -rf "$stage"
 if [ -d "$catalog" ]; then rsync -rlpD --checksum --delete "$catalog/" "$root/.octo/local-catalog/"; fi
+# The local catalog's cache names Windows paths: the first compile rebuilds it from the catalog folder.
+rm -rf "$root/.octo/local-catalog/cache"
+if [ -n "$ckcache" ] && [ -d "$ckcache" ]; then
+  mkdir -p "$HOME/.octo/ck-catalog/cache"
+  for f in "$ckcache"/*-github-catalog-cache.json; do [ -f "$f" ] && cp -f "$f" "$HOME/.octo/ck-catalog/cache/"; done
+fi
+# The repositories read <root>/nuget (the lane feed next to them, DebugL): a link to the lane's feed.
+if [ -e "$root/nuget" ] && [ ! -L "$root/nuget" ]; then rm -rf "$root/nuget"; fi
+ln -sfn "$feed" "$root/nuget"
 props="<Project>
   <PropertyGroup>
-    <OctoNugetPrivateServer>$feed;$cache</OctoNugetPrivateServer>
+    <RestoreSources>$feed;$cache</RestoreSources>
     <RestorePackagesPath>$root/.nuget-packages/</RestorePackagesPath>
     <OctoLocalCatalogRootPath>$root/.octo/local-catalog</OctoLocalCatalogRootPath>
   </PropertyGroup>
@@ -351,6 +362,9 @@ function Sync-OctoWslSnapshot {
             $arguments = @('-d', $distro, '-e', 'bash', '-lc', $script:WslSnapshotScript, 'octo-wsl-snapshot',
                 (Get-OctoWslWorkRoot -laneKey $laneKey), $repo, (ConvertTo-OctoWslPath $archive), (ConvertTo-OctoWslPath $laneFeed),
                 (ConvertTo-OctoWslPath $laneCache), (ConvertTo-OctoWslPath $laneCatalog))
+            # The remote CK catalog caches of the Windows user (the engine's user-level cache, refreshed by lane_build).
+            $ckCache = if ($env:OCTO_CK_CACHE_DIRECTORY) { $env:OCTO_CK_CACHE_DIRECTORY } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) '.octo/ck-catalog/cache' }
+            $arguments += if (Test-Path -LiteralPath $ckCache -PathType Container) { ConvertTo-OctoWslPath $ckCache } else { '' }
         }
         catch { $result.Error = $_.Exception.Message; return (& $finish) }
         $answer = Invoke-OctoWslExe -arguments $arguments

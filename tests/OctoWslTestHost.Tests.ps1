@@ -243,8 +243,8 @@ Describe 'Sync-OctoWslSnapshot' {
         $result.Head | Should -Be ((& git -C $repo rev-parse HEAD) | Select-Object -First 1)
         $seen = @(Get-Content -LiteralPath (Join-Path $TestDrive 'seen.args'))
         $seen[0..4] | Should -Be @('-d', 'Ubuntu-24.04', '-e', 'bash', '-lc')
-        $seen[-6..-5] | Should -Be @('.octo-devstack/wsl/lane-12345678', 'repo')
-        $seen[-3] | Should -Be (ConvertTo-OctoWslPath (Join-Path $script:Lane 'nuget'))
+        $seen[-7..-6] | Should -Be @('.octo-devstack/wsl/lane-12345678', 'repo')
+        $seen[-4] | Should -Be (ConvertTo-OctoWslPath (Join-Path $script:Lane 'nuget'))
         # The archive is gone afterwards; its content has the LF stored in git, not the CRLF of the work tree.
         @(Get-ChildItem -LiteralPath (Join-Path $TestDrive 'scratch') -Filter '*.tar').Count | Should -Be 0
         $extract = Join-Path $TestDrive 'extract'

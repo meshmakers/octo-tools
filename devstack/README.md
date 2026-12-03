@@ -866,7 +866,8 @@ How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`
   stays incremental. Nothing is written back into the Windows work tree.
 - **Build and packages**: `dotnet test` builds the project in WSL (the Windows build output is not used). Restore is
   offline: the lane's `Octo.User.props` in WSL names the lane feed and the lane's package cache, both read through
-  `/mnt/<drive>`; no feed credentials enter WSL. The WSL package cache is per lane; its `999.0.0` packages are dropped
+  `/mnt/<drive>`; no feed credentials enter WSL. The CK compiles read the remote CK catalog caches copied from
+  Windows (refreshed by `lane_build`) and never the network (`OctoRefreshRemoteCatalogs=false`). The WSL package cache is per lane; its `999.0.0` packages are dropped
   before each run, so the lane's current packages are taken. Run `lane_build` first: a package the lane cache lacks fails
   the restore.
 - **Docker**: the test containers start from inside WSL through Docker Desktop's WSL integration (the same engine). The
