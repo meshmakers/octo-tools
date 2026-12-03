@@ -1269,7 +1269,10 @@ public sealed partial class BuildQueue : IBuildGuard
             // No exit marker: the wrapper was killed, or a daemon version without markers started the build. What the
             // build itself wrote decides - its 'done' event and, when it got that far, its -Json document.
             var known = events.Done != null || data != null;
-            success = known && (events.Done?.Success ?? true) && (data == null || jsonSuccess);
+            // A test run that put a project into WSL proves what it tested (tests.wsl: distro, projects, head) only in
+            // its -Json document; from the events alone it is no success (AB#10442: never a WSL run without tests.wsl).
+            var wslWithoutDocument = WslRunWithoutDocument(step.Spec.Kind, data, events);
+            success = known && (events.Done?.Success ?? true) && (data == null || jsonSuccess) && !wslWithoutDocument;
             var source = "the process left no exit code; result from " + (events.Done != null && data != null ? "its build events and -Json document" :
                 events.Done != null ? "its build events" : "its -Json document");
             if (!known)
@@ -1281,6 +1284,11 @@ public sealed partial class BuildQueue : IBuildGuard
             else if (success)
             {
                 summary = $"{events.Repos.Count(r => r.State == "done")} repo(s) built ({source})";
+            }
+            else if (wslWithoutDocument && events.Done?.Success != false)
+            {
+                failedStep = "wsl";
+                summary = "the test run ended without its -Json document (no exit marker): its WSL projects have no tests.wsl (distro, projects, tested head), so the run counts as failed; run it again";
             }
             else
             {
@@ -1965,6 +1973,14 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
                                                                                  (BuildPlanner.Str(catalogs["repo"]) is { Length: > 0 } repo ? $", triggered by {repo})" : ")") : "") +
                (BuildPlanner.Str(catalogs["detail"]) is { Length: > 0 } detail ? $" - {SecretMask.MaskValue(detail)}" : "");
     }
+
+    /// <summary>
+    ///     A test run whose events show a project that ran in WSL (host wsl:...) but that left no -Json document: its
+    ///     tests.wsl (distro, projects, tested head) is missing, so it never counts as a success (AB#10442).
+    /// </summary>
+    internal static bool WslRunWithoutDocument(BuildKind kind, JsonObject? data, StepEvents events) =>
+        data == null && kind == BuildKind.Test &&
+        events.Repos.Any(r => r.Host?.StartsWith("wsl:", StringComparison.Ordinal) == true && r.State is not ("pending" or "skipped"));
 
     /// <summary>The WSL part of a test run from the cmdlet's -Json document (data.wsl); null for a run without WSL projects.</summary>
     internal static BuildTestWsl? WslOf(JsonObject? data)

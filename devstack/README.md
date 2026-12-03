@@ -878,7 +878,9 @@ How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`
 - **Result**: the trx files are written into the run folder on Windows (`logFiles/test-results/...`) and read as usual;
   the console output goes into the project's `dotnet-test.log`. `job_status` names each project's `host`
   (`windows`, `wsl:<distro>`, or `linux`/`macos` off Windows) and `tests.wsl` (distro, projects, `head` - the commit WSL tested -, `workPath`,
-  `snapshotSeconds`). A missing prerequisite, a dirty work tree or an unknown project name fails the run with the reason
+  `snapshotSeconds`). Contract for records: every project of the run has a `host`, and a run in which a project ran in
+  WSL always has `tests.wsl` - the cmdlet writes it whenever a runnable project has a `wsl:` host, also when the run
+  fails; a run whose result document is missing (wrapper killed) is never a success when a WSL project ran. A missing prerequisite, a dirty work tree or an unknown project name fails the run with the reason
   (`failedStep: wsl`); a failed test, a crashed run (`error`) and a project that runs no test (`noTests`) fail it as on
   Windows.
 - **Clean-up**: the lane records its WSL folders in `.octo/wsl.json`; `lane_remove` deletes them in the distro (only folders

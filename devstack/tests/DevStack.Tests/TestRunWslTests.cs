@@ -142,4 +142,30 @@ public sealed class TestRunWslTests
         BuildQueue.WslOf(System.Text.Json.Nodes.JsonNode.Parse("""{"wsl":{"distro":"Ubuntu-24.04","projects":[],"head":null}}""")!.AsObject())
             .Should().BeNull("a run in which no project went to WSL is a Windows run");
     }
+
+    [Fact]
+    public void A_test_run_that_ran_a_project_in_WSL_and_left_no_result_document_is_never_a_success()
+    {
+        // The step's events without the -Json document (wrapper killed, no exit marker): tests.wsl would be missing.
+        static string Line(string name, string fields) =>
+            $$"""{"schemaVersion":1,"ts":"2026-12-03T10:00:00Z","command":"Invoke-OctoTestRun","event":"{{name}}",{{fields}}}""";
+        var plan = Line("plan", "\"repo\":\"octo-a\",\"projects\":[{\"project\":\"A.Tests\",\"runner\":\"vstest\",\"host\":\"windows\"}," +
+                                "{\"project\":\"A.IntegrationTests\",\"runner\":\"vstest\",\"host\":\"wsl:Ubuntu-24.04\",\"docker\":true}],\"count\":2");
+        var windowsDone = Line("testProjectDone", "\"project\":\"A.Tests\",\"success\":true,\"state\":\"passed\",\"total\":2,\"passed\":2,\"failed\":0,\"skipped\":0");
+        var wslDone = Line("testProjectDone", "\"project\":\"A.IntegrationTests\",\"success\":true,\"state\":\"passed\",\"total\":3,\"passed\":3,\"failed\":0,\"skipped\":0");
+        var done = Line("done", "\"success\":true,\"failedRepo\":null,\"failedStep\":null,\"elapsedSeconds\":13");
+
+        var ranInWsl = BuildEventReader.Parse(string.Join('\n', plan, windowsDone, wslDone, done), []);
+        BuildQueue.WslRunWithoutDocument(BuildKind.Test, null, ranInWsl).Should().BeTrue();
+        BuildQueue.WslRunWithoutDocument(BuildKind.Test, new System.Text.Json.Nodes.JsonObject(), ranInWsl)
+            .Should().BeFalse("with its document the run is judged by it, and WslOf reads tests.wsl from there");
+
+        var wslSkipped = BuildEventReader.Parse(string.Join('\n', plan, windowsDone, done), []);
+        BuildQueue.WslRunWithoutDocument(BuildKind.Test, null, wslSkipped).Should().BeFalse("the WSL project never started: nothing ran in WSL");
+
+        var windowsOnly = BuildEventReader.Parse(string.Join('\n', Line("plan", "\"repo\":\"octo-a\",\"projects\":[{\"project\":\"A.Tests\",\"runner\":\"vstest\",\"host\":\"windows\"}],\"count\":1"),
+            windowsDone, done), []);
+        BuildQueue.WslRunWithoutDocument(BuildKind.Test, null, windowsOnly).Should().BeFalse();
+        BuildQueue.WslRunWithoutDocument(BuildKind.Env, null, ranInWsl).Should().BeFalse("only test runs have a WSL part");
+    }
 }
