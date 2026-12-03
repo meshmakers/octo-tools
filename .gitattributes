@@ -1,2 +1,6 @@
 # Compiled CK model fixtures are compared by SHA-256: keep their bytes (no EOL conversion).
 tests/fixtures/ck-sync/*.json -text
+
+# Bash scripts embedded in PowerShell here-strings go to WSL as they are in the work tree: check them out with LF.
+# The module also strips CR before every wsl.exe call (AB#10493); this rule keeps the file itself LF.
+modules/OctoWslTestHost.psm1 text eol=lf

@@ -866,7 +866,9 @@ How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`
   run before anything starts (`failedStep: wsl`) - commit first, or run with `testHost: windows`. The snapshot is
   `git archive` of `HEAD` (line endings as stored in git, as on CI), synced by content into
   `~/.octo-devstack/wsl/<lane>-<hash>/<repo>` in the distro: unchanged files keep their timestamps, so the build there
-  stays incremental. Nothing is written back into the Windows work tree.
+  stays incremental. Nothing is written back into the Windows work tree. The shell scripts octo-tools hands to WSL go
+  in LF form also when octo-tools itself is checked out with `core.autocrlf=true` (CR is stripped before the `wsl.exe`
+  call, AB#10493).
 - **Build and packages**: `dotnet test` builds the project in WSL (the Windows build output is not used). Restore is
   offline: the lane's `Octo.User.props` in WSL names the lane feed and the lane's package cache, both read through
   `/mnt/<drive>`; no feed credentials enter WSL. The CK compiles read the remote CK catalog caches copied from
