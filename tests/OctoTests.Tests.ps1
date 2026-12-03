@@ -1842,6 +1842,7 @@ Describe 'Invoke-OctoTestRun' {
             @{ behaviour = @{ Trx = $null; ExitCode = 0 }; state = 'noTests' }
             @{ behaviour = @{ Trx = $null; ExitCode = 1 }; state = 'error' }
             @{ behaviour = @{ Trx = 'empty.trx'; ExitCode = 0 }; state = 'noTests' }
+            @{ behaviour = @{ Trx = 'passed.trx'; ExitCode = 1 }; state = 'error' }
         ) {
             $script:Behaviour['Sample.UnitTests'] = @{ Trx = 'passed.trx'; ExitCode = 0 }
             $script:Behaviour['Sample.IntegrationTests'] = $behaviour

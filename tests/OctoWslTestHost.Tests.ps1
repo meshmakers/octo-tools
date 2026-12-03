@@ -104,6 +104,11 @@ Describe 'Test-OctoWslTestHost' {
         $report = Test-OctoWslTestHost -PassThru
         (Get-Item $report 'dotnet').state | Should -Be 'missing'
         (Get-Item $report 'dotnet').detail | Should -Match '9\.0\.300 .* does not match 10'
+
+        Set-WslAnswers @{ dotnet = [pscustomobject]@{ ExitCode = 0; Output = '10.0.300 [/home/dev/.dotnet/sdk]' } }
+        (Get-Item (Test-OctoWslTestHost -sdkVersion '10.0.404' -PassThru) 'dotnet').state | Should -Be 'missing'
+        (Get-Item (Test-OctoWslTestHost -sdkVersion '10.0.100' -PassThru) 'dotnet').state | Should -Be 'missing'
+        (Get-Item (Test-OctoWslTestHost -sdkVersion '10.0.100' -sdkRollForward 'latestFeature' -PassThru) 'dotnet').state | Should -Be 'ok'
     }
 
     It 'says not available on a machine without WSL and asks nothing' {
@@ -178,13 +183,18 @@ Describe 'Test-OctoWslSdkMatch' {
         @{ rollForward = 'major'; installed = @('9.0.300 [/x]'); required = '10.0.100'; expected = $false }
         @{ rollForward = 'disable'; installed = @('10.0.101 [/x]'); required = '10.0.100'; expected = $false }
         @{ rollForward = 'disable'; installed = @('10.0.100 [/x]'); required = '10.0.100'; expected = $true }
+        @{ rollForward = ''; installed = @('10.0.100-rc.2.25502.107 [/x]'); required = '10.0.100-rc.2.25502.107'; expected = $true }
+        @{ rollForward = ''; installed = @('10.0.100 [/x]'); required = '10.0.100-rc.2.25502.107'; expected = $true }
+        @{ rollForward = ''; installed = @('10.0.100-preview.7.1 [/x]'); required = '10.0.100-rc.2.25502.107'; expected = $false }
+        @{ rollForward = ''; installed = @('10.0.100-rc.2.25502.107 [/x]'); required = '10.0.100'; expected = $false }
+        @{ rollForward = 'disable'; installed = @('10.0.100 [/x]'); required = '10.0.100-rc.2.25502.107'; expected = $false }
     ) {
         Test-OctoWslSdkMatch -installed $installed -required $required -rollForward $rollForward | Should -Be $expected
     }
 }
 
 Describe 'The snapshot script' {
-    It 'writes the paths of Octo.User.props as XML text' -Skip:(-not (Get-Command bash -ErrorAction SilentlyContinue)) {
+    It 'writes the paths of Octo.User.props as XML text' -Skip:(-not (Get-Command bash -ErrorAction SilentlyContinue) -or ($IsWindows -and (Get-Command bash).Source -like "$env:SystemRoot*")) {
         $script = InModuleScope OctoWslTestHost { $script:WslSnapshotScript }
         $xmlLine = @($script -split "`n" | Where-Object { $_ -like 'xml() *' })
         $xmlLine | Should -HaveCount 1
@@ -315,14 +325,28 @@ Describe 'Sync-OctoWslSnapshot' {
         $result.Head | Should -Be ((& git -C $repo rev-parse HEAD) | Select-Object -First 1)
         $seen = @(Get-Content -LiteralPath (Join-Path $TestDrive 'seen.args'))
         $seen[0..4] | Should -Be @('-d', 'Ubuntu-24.04', '-e', 'bash', '-lc')
-        $seen[-7..-6] | Should -Be @('.octo-devstack/wsl/lane-12345678', 'repo')
-        $seen[-4] | Should -Be (ConvertTo-OctoWslPath (Join-Path $script:Lane 'nuget'))
+        $seen[-8..-7] | Should -Be @('.octo-devstack/wsl/lane-12345678', 'repo')
+        $seen[-5] | Should -Be (ConvertTo-OctoWslPath (Join-Path $script:Lane 'nuget'))
+        # No global.json above the repository: an empty last argument (wsl.exe takes empty arguments).
+        $seen[-1] | Should -BeNullOrEmpty
         # The archive is gone afterwards; its content has the LF stored in git, not the CRLF of the work tree.
         @(Get-ChildItem -LiteralPath (Join-Path $TestDrive 'scratch') -Filter '*.tar').Count | Should -Be 0
         $extract = Join-Path $TestDrive 'extract'
         New-Item -ItemType Directory -Force -Path $extract | Out-Null
         & (Join-Path $env:SystemRoot 'System32/tar.exe') -xf (Join-Path $TestDrive 'seen.tar') -C $extract
         [IO.File]::ReadAllText((Join-Path $extract 'a.txt')) | Should -Be "line1`nline2"
+    }
+
+    It 'hands WSL the global.json the repository inherits from the lane, and none when the repository has its own' {
+        $lane = Join-Path $TestDrive 'inherit-lane'
+        $repo = Join-Path $lane 'repo'
+        New-Item -ItemType Directory -Force -Path $repo | Out-Null
+        Set-Content -Path (Join-Path $lane 'global.json') -Value '{ "test": { "runner": "Microsoft.Testing.Platform" } }'
+        InModuleScope OctoWslTestHost -Parameters @{ r = $repo } { param($r) Get-OctoInheritedGlobalJson -repositoryPath $r } | Should -Be (Join-Path $lane 'global.json')
+        Set-Content -Path (Join-Path $repo 'global.json') -Value '{ }'
+        InModuleScope OctoWslTestHost -Parameters @{ r = $repo } { param($r) Get-OctoInheritedGlobalJson -repositoryPath $r } | Should -BeNullOrEmpty
+        $script = InModuleScope OctoWslTestHost { $script:WslSnapshotScript }
+        $script | Should -Match ([regex]::Escape('then cp -f "$parentjson" "$root/global.json"; else rm -f "$root/global.json"; fi'))
     }
 
     It 'reports a failing WSL step with its last lines' -Skip:(-not $IsWindows) {
@@ -372,6 +396,8 @@ Describe 'The WSL work folders of a lane' {
             $result.Errors -join ' ' | Should -Match ("refused to delete the WSL folder of lane key '" + [regex]::Escape($key) + "': it is not a folder of this lane")
         }
         $result.Errors -join ' ' | Should -Match 'not removed \(exit 1\): Permission denied'
+        # The distro list failed too (mock): the error names the way out.
+        $result.Errors -join ' ' | Should -Match 'gone for good, delete .*wsl.json'
         Test-Path $marker | Should -BeTrue
         @($script:Removals) | Should -Be @($own)
     }

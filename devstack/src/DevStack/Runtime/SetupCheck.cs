@@ -146,8 +146,8 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
         var paths = string.Join(", ", (repositoryPaths ?? []).Select(Common.PwshRunner.Quote));
         return "if (-not (Get-Command Test-OctoWslTestHost -ErrorAction SilentlyContinue)) { " +
                $"Write-Output ('{Common.PwshRunner.Marker}' + '{{\"missingCmdlet\":true}}'); return }}\n" +
-               $"$__sdk = @(@({paths}) | ForEach-Object {{ Get-OctoWslSdkRequirement -repositoryPath $_ }} | Where-Object {{ $_.Source -ne 'default' -and $_.Version -as [version] }} | " +
-               "Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1)\n" +
+               $"$__sdk = @(@({paths}) | ForEach-Object {{ Get-OctoWslSdkRequirement -repositoryPath $_ }} | Where-Object {{ $_.Source -ne 'default' -and (($_.Version -split '-')[0] -as [version]) }} | " +
+               "Sort-Object { [version]($_.Version -split '-')[0] }, { -not $_.Version.Contains('-') } -Descending | Select-Object -First 1)\n" +
                "$__args = @{}; if ($__sdk.Count -gt 0) { $__args.sdkVersion = $__sdk[0].Version; $__args.sdkRollForward = [string]$__sdk[0].RollForward }\n" +
                $"$__report = Test-OctoWslTestHost -distro {Common.PwshRunner.Quote(distro)} @__args -PassThru\n" +
                $"Write-Output ('{Common.PwshRunner.Marker}' + ($__report | ConvertTo-Json -Depth 6 -Compress))";
@@ -165,15 +165,13 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
             return [];
         }
 
-        if (!System.IO.Path.IsPathRooted(lane))
+        try
         {
-            var root = ServicePlanner.RootPath(config);
-            if (root.Length == 0)
-            {
-                return [];
-            }
-
-            lane = System.IO.Path.Combine(root, lane);
+            lane = ServicePlanner.ResolveFolder(lane, ServicePlanner.RootPath(config), null, "base lane");
+        }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException or IOException)
+        {
+            return [];
         }
 
         var repos = config.Tests?.Wsl?.Repos ?? ConfigStore.BuiltIn.Tests.Wsl.Repos ?? new Dictionary<string, List<string>>();

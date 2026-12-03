@@ -693,12 +693,13 @@ public sealed partial class BuildQueue : IBuildGuard
         $"Unknown job '{id}': the daemon keeps the last {KeepFinishedJobs} finished jobs and the last build and test run of every lane (job_list shows them), " +
         "also across its restarts.";
 
-    /// <summary>A queued or running test run of the same owner for the same environment or lane, repo, projects, filter and mode.</summary>
+    /// <summary>A queued or running test run of the same owner for the same environment or lane, repo, projects, filter, mode and testHost.</summary>
     private BuildJob? SameTestRun(BuildRequest request)
     {
         static string Key(BuildRequest r) => string.Join('\n', r.Owner.Trim().ToLowerInvariant(), r.Environment ?? "", r.Checkout?.Trim() ?? "",
             r.Repo?.Trim().ToLowerInvariant() ?? "", string.Join(',', r.Projects.Select(p => p.Trim().ToLowerInvariant()).Where(p => p.Length > 0).Order()),
-            r.Filter?.Trim() ?? "", r.RerunFailed, r.IncludeSlow, r.Configuration ?? "");
+            r.Filter?.Trim() ?? "", r.RerunFailed, r.IncludeSlow, r.Configuration ?? "",
+            string.IsNullOrWhiteSpace(r.TestHost) ? "auto" : r.TestHost.Trim().ToLowerInvariant());
 
         var key = Key(request);
         return _jobs.Values.Where(j => j.Request.Kind == BuildKind.Test && j.State is "queued" or "running" && Key(j.Request) == key)

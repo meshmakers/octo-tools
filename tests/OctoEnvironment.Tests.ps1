@@ -179,6 +179,11 @@ Describe 'Remove-OctoEnvironment' {
             $doc.data.wslOnly | Should -BeTrue
             @($doc.data.wslFolders) | Should -HaveCount 1
             Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeTrue
+            # -Json never waits for a confirmation: -Confirm is refused before anything is removed.
+            $doc = Get-Doc (Remove-OctoEnvironment -env 'env-r' -Confirm -Json)
+            $doc.data.success | Should -BeFalse
+            $doc.data.error | Should -Match 'does not prompt'
+            Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeTrue
 
             Mock -ModuleName OctoEnvironment Remove-OctoWslLaneFolder {
                 Remove-Item -LiteralPath (Join-Path $lanePath '.octo/wsl.json') -Force

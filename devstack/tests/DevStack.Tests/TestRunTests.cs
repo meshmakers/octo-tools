@@ -1291,6 +1291,10 @@ public sealed class TestRunTests : IDisposable
         var other = await queue.EnqueueAsync(Request("s2"), Ct);
         var filtered = await queue.EnqueueAsync(Request(filter: "Billing"), Ct);
         new[] { other.Id, filtered.Id }.Should().OnlyHaveUniqueItems().And.NotContain(first.Id);
+        // testHost is part of the run: windows is another run than the default (auto); AUTO written out is the default.
+        (await queue.EnqueueAsync(Request() with { TestHost = " AUTO " }, Ct)).Id.Should().Be(first.Id);
+        var onWindows = await queue.EnqueueAsync(Request() with { TestHost = "windows" }, Ct);
+        onWindows.Id.Should().NotBe(first.Id);
         // rerunFailed waits for no run of the repository: the running one decides which tests failed (AB#9808).
         var rerun = () => queue.EnqueueAsync(Request() with { RerunFailed = true }, Ct);
         (await rerun.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain($"test run {first.Id} of octo-a is running");
@@ -1298,7 +1302,7 @@ public sealed class TestRunTests : IDisposable
         (await queue.EnqueueAsync(Request("s2"), Ct)).Id.Should().Be(other.Id);
 
         release.SetResult();
-        foreach (var id in new[] { first.Id, other.Id, filtered.Id })
+        foreach (var id in new[] { first.Id, other.Id, filtered.Id, onWindows.Id })
         {
             await WaitAsync(queue, id);
         }
@@ -1309,7 +1313,7 @@ public sealed class TestRunTests : IDisposable
         await WaitAsync(queue, fresh.Id);
         lock (started)
         {
-            started.Should().HaveCount(4);
+            started.Should().HaveCount(5, "first, other, filtered, the windows run and the fresh one");
         }
     }
 

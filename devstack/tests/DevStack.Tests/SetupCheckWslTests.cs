@@ -13,6 +13,7 @@ public sealed class SetupCheckWslTests : IDisposable
 {
     private readonly TestCheckout _checkout = new();
     private readonly List<string> _askedDistros = [];
+    private IReadOnlyList<string> _askedPaths = [];
 
     public void Dispose() => _checkout.Dispose();
 
@@ -47,9 +48,10 @@ public sealed class SetupCheckWslTests : IDisposable
         (_, _) => Task.FromResult<BuildVariablesSeen?>(null),
         _ => "/opt/octo-cli/octo-cli",
         _ => true,
-        (_, distro, _) =>
+        (_, distro, paths) =>
         {
             _askedDistros.Add(distro);
+            _askedPaths = paths;
             return Task.FromResult(report == null ? null : JsonNode.Parse(report));
         });
 
@@ -181,6 +183,15 @@ public sealed class SetupCheckWslTests : IDisposable
         var body = SetupCheck.WslTestHostBody("Ubuntu-24.04", ["D:/src/branches/main/octo-construction-kit-engine-mongodb", "D:/it's/repo"]);
         body.Should().Contain("@(@('D:/src/branches/main/octo-construction-kit-engine-mongodb', 'D:/it''s/repo') | ForEach-Object { Get-OctoWslSdkRequirement -repositoryPath $_ }");
         body.Should().Contain("$__args.sdkVersion = $__sdk[0].Version; $__args.sdkRollForward = [string]$__sdk[0].RollForward");
+    }
+
+    [Fact]
+    public async Task The_check_gets_the_base_lane_folders_of_the_wsl_repositories()
+    {
+        var repo = Path.Combine(_checkout.Lane, "octo-construction-kit-engine-mongodb");
+        Directory.CreateDirectory(repo);
+        await new SetupCheck(Store(Enabled), Probes("windows", Ready)).RunAsync();
+        _askedPaths.Should().Contain(repo, "the built-in tests.wsl list names the repository, and setup_check checks its global.json");
     }
 
     [Fact]

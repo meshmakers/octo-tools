@@ -2940,6 +2940,11 @@ function Remove-OctoEnvironment {
         else { Write-Error $message }
     }
     $wslLeftover = $false
+    # -Json is for callers without a terminal: never wait for a confirmation there (-Confirm, or a $ConfirmPreference
+    # that makes this cmdlet ask); -WhatIf -Json stays a dry run.
+    if ($Json -and -not $WhatIfPreference -and "$ConfirmPreference" -in @('Low', 'Medium')) {
+        & $fail "Remove-OctoEnvironment -Json does not prompt: drop -Confirm (or `$ConfirmPreference = '$ConfirmPreference')." @(); return
+    }
     try {
         $environmentPath = Get-OctoEnvironmentPath -env $env
         $manifest = Read-OctoEnvironmentManifest -env $env

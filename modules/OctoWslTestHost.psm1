@@ -16,7 +16,7 @@ $script:MongoToolsVersion = '100.20.1'
 # for the call, so no Windows variable crosses into the distro: the run passes the values it needs by name (env).
 function Invoke-OctoWslExe {
     param(
-        [Parameter(Mandatory = $true)] [string[]]$arguments,
+        [Parameter(Mandatory = $true)] [AllowEmptyString()] [string[]]$arguments,
         [string]$logFile = ''
     )
     $saved = $env:WSL_UTF8
@@ -108,19 +108,26 @@ function Test-OctoWslSdkMatch {
         minor/latestMinor the same major, major/latestMajor any, disable exactly that version.
     #>
     param([string[]]$installed = @(), [Parameter(Mandatory = $true)] [string]$required, [string]$rollForward = '')
-    $parts = $required.Split('.')
+    # A prerelease (10.0.100-rc.2.25502.107): the numbers decide first; on equal numbers a release is above every
+    # prerelease of it, and two prereleases compare by their label.
+    $required = $required.Trim()
+    $needPre = if ($required.Contains('-')) { $required.Substring($required.IndexOf('-') + 1) } else { '' }
+    $parts = $required.Split('-')[0].Split('.')
     $policy = if ([string]::IsNullOrWhiteSpace($rollForward)) { 'patch' } else { $rollForward.Trim().ToLowerInvariant() -replace '^latest', '' }
     foreach ($text in $installed) {
         $version = ($text -split '\s+')[0]
+        $havePre = if ($version.Contains('-')) { $version.Substring($version.IndexOf('-') + 1) } else { '' }
         $have = $version.Split('-')[0].Split('.')
         if ($parts.Count -eq 1) { if ($have[0] -eq $parts[0]) { return $true } else { continue } }
         if ($have.Count -lt 3 -or $parts.Count -lt 3) { continue }
         $h = @([int]$have[0], [int]$have[1], [int]$have[2]); $n = @([int]$parts[0], [int]$parts[1], [int]$parts[2])
-        $atLeast = ($h[0] -gt $n[0]) -or ($h[0] -eq $n[0] -and ($h[1] -gt $n[1] -or ($h[1] -eq $n[1] -and $h[2] -ge $n[2])))
+        $sameCore = $h[0] -eq $n[0] -and $h[1] -eq $n[1] -and $h[2] -eq $n[2]
+        $preAtLeast = if (-not $havePre) { $true } elseif (-not $needPre) { $false } else { [string]::CompareOrdinal($havePre, $needPre) -ge 0 }
+        $atLeast = ($h[0] -gt $n[0]) -or ($h[0] -eq $n[0] -and ($h[1] -gt $n[1] -or ($h[1] -eq $n[1] -and ($h[2] -gt $n[2] -or ($sameCore -and $preAtLeast)))))
         # Feature band: the hundreds of the patch number (10.0.4xx), truncated (10.0.350 is band 3).
         $sameBand = [Math]::Floor($h[2] / 100) -eq [Math]::Floor($n[2] / 100)
         $match = switch ($policy) {
-            'disable' { $h[0] -eq $n[0] -and $h[1] -eq $n[1] -and $h[2] -eq $n[2] }
+            'disable' { $version -eq $required }
             'feature' { $atLeast -and $h[0] -eq $n[0] -and $h[1] -eq $n[1] }
             'minor' { $atLeast -and $h[0] -eq $n[0] }
             'major' { $atLeast }
@@ -292,10 +299,12 @@ function Get-OctoWslWorkRoot {
 # through /mnt) and purges the 999.0.0 packages of the WSL package cache, so the lane's current packages are taken.
 # $1 work root below $HOME, $2 repository, $3 archive (/mnt path), $4 lane feed, $5 lane package cache, $6 lane CK catalog,
 # $7 the Windows user's remote CK catalog caches (~/.octo/ck-catalog/cache): copied to the same place in WSL, so the CK
-# compiles there resolve from them without the network (the run passes OctoRefreshRemoteCatalogs=false).
+# compiles there resolve from them without the network (the run passes OctoRefreshRemoteCatalogs=false); $8 the global.json
+# the repository inherits from a folder above it (lane or workspace; empty: none) - copied to the work root, so the SDK and
+# test runner settings (MTP) are the same in WSL; a global.json of the repository itself stays authoritative.
 $script:WslSnapshotScript = @'
 set -euo pipefail
-root="$HOME/$1"; repo="$2"; archive="$3"; feed="$4"; cache="$5"; catalog="$6"; ckcache="${7:-}"
+root="$HOME/$1"; repo="$2"; archive="$3"; feed="$4"; cache="$5"; catalog="$6"; ckcache="${7:-}"; parentjson="${8:-}"
 mkdir -p "$root/$repo" "$root/.nuget-packages" "$root/.octo/local-catalog"
 stage="$root/.stage-$repo"
 rm -rf "$stage"; mkdir -p "$stage"
@@ -309,6 +318,7 @@ if [ -n "$ckcache" ] && [ -d "$ckcache" ]; then
   mkdir -p "$HOME/.octo/ck-catalog/cache"
   for f in "$ckcache"/*-github-catalog-cache.json; do [ -f "$f" ] && cp -f "$f" "$HOME/.octo/ck-catalog/cache/"; done
 fi
+if [ -n "$parentjson" ] && [ -f "$parentjson" ]; then cp -f "$parentjson" "$root/global.json"; else rm -f "$root/global.json"; fi
 # The repositories read <root>/nuget (the lane feed next to them, DebugL): a link to the lane's feed.
 if [ -e "$root/nuget" ] && [ ! -L "$root/nuget" ]; then rm -rf "$root/nuget"; fi
 ln -sfn "$feed" "$root/nuget"
@@ -325,6 +335,22 @@ if [ ! -f "$root/Octo.User.props" ] || [ "$(cat "$root/Octo.User.props")" != "$p
 find "$root/.nuget-packages" -mindepth 2 -maxdepth 2 -type d -name '999.0.0' -exec rm -rf {} +
 echo "WSL_WORK=$root/$repo"
 '@
+
+function Get-OctoInheritedGlobalJson {
+    # The global.json a repository inherits from a folder above it ($null: none, or the repository has its own).
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)] [string]$repositoryPath)
+    if (Test-Path -LiteralPath (Join-Path $repositoryPath 'global.json') -PathType Leaf) { return $null }
+    $folder = Split-Path -Parent ([IO.Path]::GetFullPath($repositoryPath).TrimEnd('\', '/'))
+    while ($folder) {
+        $file = Join-Path $folder 'global.json'
+        if (Test-Path -LiteralPath $file -PathType Leaf) { return $file }
+        $parent = Split-Path -Parent $folder
+        if (-not $parent -or $parent -eq $folder) { break }
+        $folder = $parent
+    }
+    return $null
+}
 
 function Get-OctoWslRepositoryState {
     <#
@@ -388,6 +414,8 @@ function Sync-OctoWslSnapshot {
             # The remote CK catalog caches of the Windows user (the engine's user-level cache, refreshed by lane_build).
             $ckCache = if ($env:OCTO_CK_CACHE_DIRECTORY) { $env:OCTO_CK_CACHE_DIRECTORY } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) '.octo/ck-catalog/cache' }
             $arguments += if (Test-Path -LiteralPath $ckCache -PathType Container) { ConvertTo-OctoWslPath $ckCache } else { '' }
+            $inherited = Get-OctoInheritedGlobalJson -repositoryPath $repositoryPath
+            $arguments += if ($inherited) { ConvertTo-OctoWslPath $inherited } else { '' }
         }
         catch { $result.Error = $_.Exception.Message; return (& $finish) }
         $answer = Invoke-OctoWslExe -arguments $arguments
@@ -461,7 +489,11 @@ function Remove-OctoWslLaneFolder {
         if ($distros.Count -gt 0 -and $distros -notcontains [string]$entry.distro) { $removed.Add("$($entry.distro):$($entry.folder) (distro no longer registered)"); continue }
         $answer = Invoke-OctoWslExe -arguments @('-d', [string]$entry.distro, '-e', 'bash', '-c', 'rm -rf -- "$HOME/.octo-devstack/wsl/$1"', 'octo-wsl', [string]$entry.laneKey)
         if ($answer.ExitCode -eq 0) { $removed.Add("$($entry.distro):$($entry.folder)") }
-        else { $errors.Add("WSL folder $($entry.folder) in $($entry.distro) not removed (exit $($answer.ExitCode)): $(($answer.Output -split "`n" | Select-Object -First 1))") }
+        else {
+            # wsl -l -q did not answer (WSL uninstalled but its stub left, or no distro left): name the way out too.
+            $hint = if ($distros.Count -eq 0) { "; if WSL or the distro $($entry.distro) is gone for good, delete $(Get-OctoWslMarkerPath -lanePath $lanePath)" } else { '' }
+            $errors.Add("WSL folder $($entry.folder) in $($entry.distro) not removed (exit $($answer.ExitCode)): $(($answer.Output -split "`n" | Select-Object -First 1))$hint")
+        }
     }
     if ($errors.Count -eq 0) { Remove-Item -LiteralPath (Get-OctoWslMarkerPath -lanePath $lanePath) -Force -ErrorAction SilentlyContinue }
     return [pscustomobject]@{ Removed = @($removed); Errors = @($errors) }

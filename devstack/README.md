@@ -884,7 +884,7 @@ How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`
 - **Clean-up**: the lane records its WSL folders in `.octo/wsl.json`; `lane_remove` deletes them in the distro (only folders
   named after this lane's path). A folder that cannot be removed keeps the marker and is named in `wslErrors`;
   `Remove-OctoEnvironment -env <lane>` run again finishes the WSL part (the lane name stays taken until then). Without WSL
-  (wsl.exe missing) that is an error too; a distro that is no longer registered counts as removed. With WSL gone for
+  (wsl.exe missing) that is an error too; a distro `wsl -l -q` no longer lists counts as removed. With WSL gone for
   good, delete `<lane>/.octo/wsl.json` by hand.
 - **Watching it**: `job_stats` keeps the durations per test project (a WSL project's run includes its build in WSL, so
   its first run after a change takes longer), `job_list` the failed jobs; a WSL suite that gets slower or fails more
