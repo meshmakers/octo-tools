@@ -47,7 +47,7 @@ public sealed class SetupCheckWslTests : IDisposable
         (_, _) => Task.FromResult<BuildVariablesSeen?>(null),
         _ => "/opt/octo-cli/octo-cli",
         _ => true,
-        (_, distro) =>
+        (_, distro, _) =>
         {
             _askedDistros.Add(distro);
             return Task.FromResult(report == null ? null : JsonNode.Parse(report));
@@ -170,8 +170,29 @@ public sealed class SetupCheckWslTests : IDisposable
     public void The_check_body_quotes_the_distro_and_asks_octo_tools()
     {
         var body = SetupCheck.WslTestHostBody("Ubu'ntu");
-        body.Should().Contain("Test-OctoWslTestHost -distro 'Ubu''ntu' -PassThru");
+        body.Should().Contain("Test-OctoWslTestHost -distro 'Ubu''ntu' @__args -PassThru");
         body.Should().Contain("{\"missingCmdlet\":true}");
+        body.Should().Contain("@(@() | ForEach-Object", "without repositories the default major is checked");
+    }
+
+    [Fact]
+    public void The_check_body_takes_the_sdk_of_the_listed_repositories_global_json()
+    {
+        var body = SetupCheck.WslTestHostBody("Ubuntu-24.04", ["D:/src/branches/main/octo-construction-kit-engine-mongodb", "D:/it's/repo"]);
+        body.Should().Contain("@(@('D:/src/branches/main/octo-construction-kit-engine-mongodb', 'D:/it''s/repo') | ForEach-Object { Get-OctoWslSdkRequirement -repositoryPath $_ }");
+        body.Should().Contain("$__args.sdkVersion = $__sdk[0].Version; $__args.sdkRollForward = [string]$__sdk[0].RollForward");
+    }
+
+    [Fact]
+    public void The_repositories_of_the_wsl_list_are_found_in_the_base_lane()
+    {
+        var lane = Path.Combine(_checkout.Root, "branches", "main");
+        Directory.CreateDirectory(Path.Combine(lane, "octo-construction-kit-engine-mongodb"));
+        Directory.CreateDirectory(Path.Combine(lane, "octo-asset-repo-services"));
+        var config = new DevStackConfig { DefaultCheckout = lane };
+        config.Tests.Wsl.Repos = new Dictionary<string, List<string>> { ["construction-kit-engine-mongodb"] = ["docker"], ["octo-asset-repo-services"] = [], ["absent"] = ["docker"] };
+
+        SetupCheck.WslRepositoryPaths(config).Should().Equal(Path.Combine(lane, "octo-construction-kit-engine-mongodb"));
     }
 
     [Fact]

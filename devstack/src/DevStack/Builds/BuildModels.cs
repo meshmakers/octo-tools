@@ -218,7 +218,7 @@ public sealed record BuildTestProject(
     // octo-tools AB#9829: the slow test categories the run left out of this project (null when none).
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     IReadOnlyList<string>? ExcludedCategories = null,
-    // Where the project ran: windows, or wsl:<distro> for a project of tests.wsl (null from an octo-tools without WSL runs).
+    // Where the project ran: windows (linux or macos off Windows), or wsl:<distro> for a project of tests.wsl (null from an octo-tools without WSL runs).
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? Host = null);
 

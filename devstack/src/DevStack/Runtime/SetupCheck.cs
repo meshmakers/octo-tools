@@ -29,7 +29,7 @@ public sealed record SetupProbes(
     Func<string, IReadOnlyList<string>, Task<BuildVariablesSeen?>>? BuildVariables = null,
     Func<string, string?>? Which = null,
     Func<string, bool?>? PwshModule = null,
-    Func<string, string, Task<JsonNode?>>? WslTestHost = null);
+    Func<string, string, IReadOnlyList<string>, Task<JsonNode?>>? WslTestHost = null);
 
 /// <summary>
 ///     Which of the asked names a pwsh with the octo-tools profile has set - the environment of the daemon's builds - and
@@ -136,14 +136,66 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
         }
     }
 
-    /// <summary>The body that asks octo-tools' Test-OctoWslTestHost for its report (the one list of WSL prerequisites).</summary>
-    internal static string WslTestHostBody(string distro) =>
-        "if (-not (Get-Command Test-OctoWslTestHost -ErrorAction SilentlyContinue)) { " +
-        $"Write-Output ('{Common.PwshRunner.Marker}' + '{{\"missingCmdlet\":true}}'); return }}\n" +
-        $"$__report = Test-OctoWslTestHost -distro {Common.PwshRunner.Quote(distro)} -PassThru\n" +
-        $"Write-Output ('{Common.PwshRunner.Marker}' + ($__report | ConvertTo-Json -Depth 6 -Compress))";
+    /// <summary>
+    ///     The body that asks octo-tools' Test-OctoWslTestHost for its report (the one list of WSL prerequisites). The SDK it
+    ///     checks is the highest sdk.version (with its rollForward) of the global.json files of <paramref name="repositoryPaths"/>
+    ///     - the repositories tests.wsl lists, in the base lane - as Invoke-OctoTestRun checks it per run; none: the default major.
+    /// </summary>
+    internal static string WslTestHostBody(string distro, IReadOnlyList<string>? repositoryPaths = null)
+    {
+        var paths = string.Join(", ", (repositoryPaths ?? []).Select(Common.PwshRunner.Quote));
+        return "if (-not (Get-Command Test-OctoWslTestHost -ErrorAction SilentlyContinue)) { " +
+               $"Write-Output ('{Common.PwshRunner.Marker}' + '{{\"missingCmdlet\":true}}'); return }}\n" +
+               $"$__sdk = @(@({paths}) | ForEach-Object {{ Get-OctoWslSdkRequirement -repositoryPath $_ }} | Where-Object {{ $_.Source -ne 'default' -and $_.Version -as [version] }} | " +
+               "Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1)\n" +
+               "$__args = @{}; if ($__sdk.Count -gt 0) { $__args.sdkVersion = $__sdk[0].Version; $__args.sdkRollForward = [string]$__sdk[0].RollForward }\n" +
+               $"$__report = Test-OctoWslTestHost -distro {Common.PwshRunner.Quote(distro)} @__args -PassThru\n" +
+               $"Write-Output ('{Common.PwshRunner.Marker}' + ($__report | ConvertTo-Json -Depth 6 -Compress))";
+    }
 
-    private static async Task<JsonNode?> ProbeWslTestHostAsync(string octoToolsPath, string distro)
+    /// <summary>
+    ///     The folders of the base lane that hold a repository tests.wsl lists with at least one project (its name, or the name
+    ///     with or without 'octo-'). Empty when the base lane is unknown.
+    /// </summary>
+    internal static IReadOnlyList<string> WslRepositoryPaths(DevStackConfig config)
+    {
+        var lane = config.DefaultCheckout;
+        if (lane.Length == 0)
+        {
+            return [];
+        }
+
+        if (!System.IO.Path.IsPathRooted(lane))
+        {
+            var root = ServicePlanner.RootPath(config);
+            if (root.Length == 0)
+            {
+                return [];
+            }
+
+            lane = System.IO.Path.Combine(root, lane);
+        }
+
+        var repos = config.Tests?.Wsl?.Repos ?? ConfigStore.BuiltIn.Tests.Wsl.Repos ?? new Dictionary<string, List<string>>();
+        var paths = new List<string>();
+        foreach (var name in repos.Where(r => r.Value is { Count: > 0 }).Select(r => r.Key.Trim()))
+        {
+            var bare = name.StartsWith("octo-", StringComparison.OrdinalIgnoreCase) ? name[5..] : name;
+            foreach (var candidate in new[] { name, bare, "octo-" + bare }.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var path = System.IO.Path.Combine(lane, candidate);
+                if (Directory.Exists(path))
+                {
+                    paths.Add(path);
+                    break;
+                }
+            }
+        }
+
+        return paths;
+    }
+
+    private static async Task<JsonNode?> ProbeWslTestHostAsync(string octoToolsPath, string distro, IReadOnlyList<string> repositoryPaths)
     {
         if (!Directory.Exists(octoToolsPath))
         {
@@ -152,7 +204,7 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
 
         try
         {
-            var result = await Common.PwshRunner.RunAsync(octoToolsPath, WslTestHostBody(distro), null, TimeSpan.FromMinutes(2), CancellationToken.None);
+            var result = await Common.PwshRunner.RunAsync(octoToolsPath, WslTestHostBody(distro, repositoryPaths), null, TimeSpan.FromMinutes(2), CancellationToken.None);
             return Common.PwshRunner.ExtractMarker(result.Output);
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or JsonException)
@@ -178,7 +230,7 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
             return [new SetupItem(WslItem, "info", "not available: integration tests run in WSL only on Windows workstations", null)];
         }
 
-        var report = probes.WslTestHost == null ? null : await probes.WslTestHost(ServicePlanner.OctoToolsPath(config), distro);
+        var report = probes.WslTestHost == null ? null : await probes.WslTestHost(ServicePlanner.OctoToolsPath(config), distro, WslRepositoryPaths(config));
         if (report == null)
         {
             return [new SetupItem(WslItem, wsl.Enabled ? "warn" : "info", $"not checked ({mode}): pwsh with the octo-tools profile did not answer", null)];

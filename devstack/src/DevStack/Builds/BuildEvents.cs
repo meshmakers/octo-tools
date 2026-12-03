@@ -53,7 +53,7 @@ internal sealed class RepoRun
     /// <summary>vstest | mtp | ng, when the plan or testProjectStart event says it.</summary>
     public string? Runner { get; set; }
 
-    /// <summary>Where the test project runs: windows or wsl:&lt;distro&gt; (plan event).</summary>
+    /// <summary>Where the test project runs: windows (linux or macos off Windows) or wsl:&lt;distro&gt; (plan event).</summary>
     public string? Host { get; set; }
 
     /// <summary>The state the cmdlet gave a finished test project (passed, failed, error, noTests, noMatch); null from an older octo-tools.</summary>

@@ -1780,6 +1780,8 @@ Describe 'Invoke-OctoTestRun' {
             $wsl.Environment['OCTO_TEST_CONTAINER_CPUS'] | Should -Be '4'
             $wsl.Environment['NUGET_PACKAGES'] | Should -Be '/home/dev/.octo-devstack/wsl/main-12345678/.nuget-packages/'
             $wsl.Environment.Contains('RestoreSources') | Should -BeFalse
+            # Exactly these keys: a feed credential or another Windows variable added later fails here.
+            @($wsl.Environment.Keys | Sort-Object) | Should -Be @('DOTNET_CLI_TELEMETRY_OPTOUT', 'DOTNET_NOLOGO', 'MSBUILDDISABLENODEREUSE', 'NUGET_PACKAGES', 'OCTO_TEST_CONTAINER_CPUS', 'OctoRefreshRemoteCatalogs')
             $wsl.LockOwner.pid | Should -Be $PID
             $script:HostChecks[0].Distro | Should -Be 'Ubuntu-24.04'
             $script:HostChecks[0].Sdk | Should -Be '10'

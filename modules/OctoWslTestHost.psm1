@@ -435,7 +435,9 @@ function Read-OctoWslLaneFolders {
 function Remove-OctoWslLaneFolder {
     <#
         Deletes the work folders a lane's WSL runs left in their distros (<lane>/.octo/wsl.json) and the marker. Returns
-        { removed: [distro:folder]; errors: [...] }. Nothing to do without the marker or off Windows.
+        { removed: [distro:folder]; errors: [...] }. Nothing to do without the marker. With a marker but no WSL (wsl.exe
+        missing, off Windows) an error, and the marker stays; a distro that is no longer registered took its folders with it
+        (counted as removed).
     #>
     param([Parameter(Mandatory = $true)] [string]$lanePath)
     $removed = [System.Collections.Generic.List[string]]::new()
@@ -445,8 +447,10 @@ function Remove-OctoWslLaneFolder {
     # Folders are pending but WSL cannot be reached: an error, so the marker stays and a later removal finishes the job.
     if (-not (Test-OctoWslAvailable).Available) {
         $pending = @($entries | ForEach-Object { "$($_.distro):$($_.folder)" }) -join ', '
-        return [pscustomobject]@{ Removed = @(); Errors = @("WSL is not available: the work folders $pending were not removed; run the removal again when WSL works") }
+        return [pscustomobject]@{ Removed = @(); Errors = @("WSL is not available: the work folders $pending were not removed; run the removal again when WSL works, or delete $(Get-OctoWslMarkerPath -lanePath $lanePath) if WSL and its distros are gone for good") }
     }
+    # The registered distros; unknown (null or an empty answer) means every entry is tried.
+    $distros = @(Get-OctoWslDistros | Where-Object { $_ })
     # Only this lane's own folders: a key is <name>-<hash of this lane's path>, never '.', '..' or another lane's key.
     $suffix = '-' + ((Get-OctoWslLaneKey -lanePath $lanePath) -split '-')[-1]
     foreach ($entry in $entries) {
@@ -454,6 +458,7 @@ function Remove-OctoWslLaneFolder {
         if ($key -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*-[0-9a-f]{8}$' -or -not $key.EndsWith($suffix, [StringComparison]::Ordinal)) {
             $errors.Add("refused to delete the WSL folder of lane key '$key': it is not a folder of this lane"); continue
         }
+        if ($distros.Count -gt 0 -and $distros -notcontains [string]$entry.distro) { $removed.Add("$($entry.distro):$($entry.folder) (distro no longer registered)"); continue }
         $answer = Invoke-OctoWslExe -arguments @('-d', [string]$entry.distro, '-e', 'bash', '-c', 'rm -rf -- "$HOME/.octo-devstack/wsl/$1"', 'octo-wsl', [string]$entry.laneKey)
         if ($answer.ExitCode -eq 0) { $removed.Add("$($entry.distro):$($entry.folder)") }
         else { $errors.Add("WSL folder $($entry.folder) in $($entry.distro) not removed (exit $($answer.ExitCode)): $(($answer.Output -split "`n" | Select-Object -First 1))") }

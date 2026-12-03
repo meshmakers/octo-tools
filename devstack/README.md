@@ -841,7 +841,8 @@ One-time setup (`setup_check` lists each item as `WSL <name>` with its fix; its 
    it once to create the user.
 2. **dotnet**: the .NET SDK the repositories use (major 10, or `sdk.version` of a `global.json`), installed in the WSL file
    system: `curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0 --install-dir ~/.dotnet`.
-   `~/.dotnet/dotnet` is found without a PATH entry.
+   `~/.dotnet/dotnet` is found without a PATH entry. `setup_check` checks the highest `sdk.version` (with its
+   `rollForward`) of the `global.json` files of the `tests.wsl` repositories in the base lane, as each run does for its own.
 3. **docker**: Docker Desktop, Settings > Resources > WSL integration, enabled for the distro (`docker info` inside WSL
    answers; the same engine as on Windows).
 4. **mongodump**: MongoDB Database Tools 100.20.1 on the login PATH (the backup and restore tests of the MongoDB engine
@@ -882,7 +883,9 @@ How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`
   Windows.
 - **Clean-up**: the lane records its WSL folders in `.octo/wsl.json`; `lane_remove` deletes them in the distro (only folders
   named after this lane's path). A folder that cannot be removed keeps the marker and is named in `wslErrors`;
-  `Remove-OctoEnvironment -env <lane>` run again finishes the WSL part (the lane name stays taken until then).
+  `Remove-OctoEnvironment -env <lane>` run again finishes the WSL part (the lane name stays taken until then). Without WSL
+  (wsl.exe missing) that is an error too; a distro that is no longer registered counts as removed. With WSL gone for
+  good, delete `<lane>/.octo/wsl.json` by hand.
 - **Watching it**: `job_stats` keeps the durations per test project (a WSL project's run includes its build in WSL, so
   its first run after a change takes longer), `job_list` the failed jobs; a WSL suite that gets slower or fails more
   often than its Windows history shows there first. `setup_check` on each workstation catches a setup that broke (a
