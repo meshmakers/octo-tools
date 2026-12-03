@@ -88,7 +88,7 @@ function Get-OctoWslSdkRequirement {
             try {
                 $json = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable -ErrorAction Stop
                 if ($json -is [System.Collections.IDictionary] -and $json['sdk'] -is [System.Collections.IDictionary] -and $json['sdk']['version']) {
-                    return [pscustomobject]@{ Version = [string]$json['sdk']['version']; Source = $file }
+                    return [pscustomobject]@{ Version = [string]$json['sdk']['version']; Source = $file; RollForward = [string]$json['sdk']['rollForward'] }
                 }
             }
             catch { Write-Verbose "Cannot read $file - $($_.Exception.Message)" }
@@ -97,27 +97,36 @@ function Get-OctoWslSdkRequirement {
         if ($parent -eq $folder) { break }
         $folder = $parent
     }
-    return [pscustomobject]@{ Version = $defaultMajor; Source = 'default' }
+    return [pscustomobject]@{ Version = $defaultMajor; Source = 'default'; RollForward = '' }
 }
 
 function Test-OctoWslSdkMatch {
     <#
         Whether one of the installed SDK versions satisfies the requirement: a bare major ('10') needs any SDK of that
-        major; a full version ('10.0.404') an SDK of the same major and feature band at or above it (global.json's
-        default roll forward, latestPatch).
+        major; a full version ('10.0.404') an SDK at or above it within the scope of global.json's sdk.rollForward:
+        patch/latestPatch (the default) the same feature band, feature/latestFeature the same major.minor,
+        minor/latestMinor the same major, major/latestMajor any, disable exactly that version.
     #>
-    param([string[]]$installed = @(), [Parameter(Mandatory = $true)] [string]$required)
+    param([string[]]$installed = @(), [Parameter(Mandatory = $true)] [string]$required, [string]$rollForward = '')
     $parts = $required.Split('.')
+    $policy = if ([string]::IsNullOrWhiteSpace($rollForward)) { 'patch' } else { $rollForward.Trim().ToLowerInvariant() -replace '^latest', '' }
     foreach ($text in $installed) {
         $version = ($text -split '\s+')[0]
         $have = $version.Split('-')[0].Split('.')
-        if ($have[0] -ne $parts[0]) { continue }
-        if ($parts.Count -eq 1) { return $true }
+        if ($parts.Count -eq 1) { if ($have[0] -eq $parts[0]) { return $true } else { continue } }
         if ($have.Count -lt 3 -or $parts.Count -lt 3) { continue }
-        if ($have[1] -ne $parts[1]) { continue }
-        # Feature band: the hundreds of the patch number (10.0.4xx).
-        $haveBand = [int]([int]$have[2] / 100); $needBand = [int]([int]$parts[2] / 100)
-        if ($haveBand -eq $needBand -and [int]$have[2] -ge [int]$parts[2]) { return $true }
+        $h = @([int]$have[0], [int]$have[1], [int]$have[2]); $n = @([int]$parts[0], [int]$parts[1], [int]$parts[2])
+        $atLeast = ($h[0] -gt $n[0]) -or ($h[0] -eq $n[0] -and ($h[1] -gt $n[1] -or ($h[1] -eq $n[1] -and $h[2] -ge $n[2])))
+        # Feature band: the hundreds of the patch number (10.0.4xx), truncated (10.0.350 is band 3).
+        $sameBand = [Math]::Floor($h[2] / 100) -eq [Math]::Floor($n[2] / 100)
+        $match = switch ($policy) {
+            'disable' { $h[0] -eq $n[0] -and $h[1] -eq $n[1] -and $h[2] -eq $n[2] }
+            'feature' { $atLeast -and $h[0] -eq $n[0] -and $h[1] -eq $n[1] }
+            'minor' { $atLeast -and $h[0] -eq $n[0] }
+            'major' { $atLeast }
+            default { $atLeast -and $h[0] -eq $n[0] -and $h[1] -eq $n[1] -and $sameBand }
+        }
+        if ($match) { return $true }
     }
     return $false
 }
@@ -148,6 +157,8 @@ function Test-OctoWslTestHost {
         The WSL distro (default Ubuntu-24.04; octo-devstack passes tests.wsl.distro).
     .PARAMETER sdkVersion
         The .NET SDK required: a major ('10', the default) or a version from global.json ('10.0.404').
+    .PARAMETER sdkRollForward
+        sdk.rollForward of that global.json (patch when empty): how far above sdkVersion an installed SDK may be.
     .OUTPUTS
         Human lines by default; -PassThru returns { available, ok, distro, sdkVersion, reason, items: [{ name,
         state: ok|missing|notAvailable, detail, fix }] }, -Json writes the same in the standard envelope.
@@ -157,6 +168,7 @@ function Test-OctoWslTestHost {
     param(
         [string]$distro = $script:DefaultWslDistro,
         [string]$sdkVersion = $script:DefaultSdkMajor,
+        [string]$sdkRollForward = '',
         [switch]$PassThru,
         [switch]$Json
     )
@@ -206,7 +218,7 @@ function Test-OctoWslTestHost {
             $sdks = Invoke-OctoWslExe -arguments @('-d', $distro, '-e', 'bash', '-lc', "$script:DotnetLocator; `"`$d`" --list-sdks")
             $installed = @(if ($sdks.ExitCode -eq 0) { $sdks.Output -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+\.\d+\.\d+' } })
             if ($installed.Count -eq 0) { & $add 'dotnet' 'missing' "no .NET SDK in $distro (neither ~/.dotnet/dotnet nor dotnet on the login PATH)" }
-            elseif (Test-OctoWslSdkMatch -installed $installed -required $sdkVersion) { & $add 'dotnet' 'ok' ".NET SDK $(($installed | ForEach-Object { ($_ -split '\s+')[0] }) -join ', ') (needs $sdkVersion)" }
+            elseif (Test-OctoWslSdkMatch -installed $installed -required $sdkVersion -rollForward $sdkRollForward) { & $add 'dotnet' 'ok' ".NET SDK $(($installed | ForEach-Object { ($_ -split '\s+')[0] }) -join ', ') (needs $sdkVersion)" }
             else { & $add 'dotnet' 'missing' ".NET SDK $(($installed | ForEach-Object { ($_ -split '\s+')[0] }) -join ', ') in $distro does not match $sdkVersion" }
 
             $docker = Invoke-OctoWslExe -arguments @('-d', $distro, '-e', 'docker', 'info', '--format', '{{.ServerVersion}} {{.OperatingSystem}}')
@@ -300,11 +312,13 @@ fi
 # The repositories read <root>/nuget (the lane feed next to them, DebugL): a link to the lane's feed.
 if [ -e "$root/nuget" ] && [ ! -L "$root/nuget" ]; then rm -rf "$root/nuget"; fi
 ln -sfn "$feed" "$root/nuget"
+# Paths as XML text (a Windows folder may hold & < >).
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 props="<Project>
   <PropertyGroup>
-    <RestoreSources>$feed;$cache</RestoreSources>
-    <RestorePackagesPath>$root/.nuget-packages/</RestorePackagesPath>
-    <OctoLocalCatalogRootPath>$root/.octo/local-catalog</OctoLocalCatalogRootPath>
+    <RestoreSources>$(xml "$feed;$cache")</RestoreSources>
+    <RestorePackagesPath>$(xml "$root/.nuget-packages/")</RestorePackagesPath>
+    <OctoLocalCatalogRootPath>$(xml "$root/.octo/local-catalog")</OctoLocalCatalogRootPath>
   </PropertyGroup>
 </Project>"
 if [ ! -f "$root/Octo.User.props" ] || [ "$(cat "$root/Octo.User.props")" != "$props" ]; then printf '%s' "$props" > "$root/Octo.User.props"; fi
@@ -321,7 +335,7 @@ function Get-OctoWslRepositoryState {
     $output = @(& git -C $repositoryPath rev-parse HEAD 2>&1)
     $head = [string]($output | Select-Object -First 1)
     if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Head = $null; Clean = $false; Changes = @(); Submodules = $false; Error = "git rev-parse HEAD failed in ${repositoryPath}: $head" } }
-    $status = @(& git -C $repositoryPath status --porcelain 2>&1 | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    $status = @(& git -C $repositoryPath status --porcelain --untracked-files=normal 2>&1 | ForEach-Object { [string]$_ } | Where-Object { $_ })
     if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Head = [string]$head; Clean = $false; Changes = @(); Submodules = $false; Error = "git status failed in ${repositoryPath}: $($status -join ' ')" } }
     return [pscustomobject]@{
         Head       = ([string]$head).Trim()
@@ -427,7 +441,12 @@ function Remove-OctoWslLaneFolder {
     $removed = [System.Collections.Generic.List[string]]::new()
     $errors = [System.Collections.Generic.List[string]]::new()
     $entries = @(Read-OctoWslLaneFolders -lanePath $lanePath)
-    if ($entries.Count -eq 0 -or -not (Test-OctoWslAvailable).Available) { return [pscustomobject]@{ Removed = @(); Errors = @() } }
+    if ($entries.Count -eq 0) { return [pscustomobject]@{ Removed = @(); Errors = @() } }
+    # Folders are pending but WSL cannot be reached: an error, so the marker stays and a later removal finishes the job.
+    if (-not (Test-OctoWslAvailable).Available) {
+        $pending = @($entries | ForEach-Object { "$($_.distro):$($_.folder)" }) -join ', '
+        return [pscustomobject]@{ Removed = @(); Errors = @("WSL is not available: the work folders $pending were not removed; run the removal again when WSL works") }
+    }
     # Only this lane's own folders: a key is <name>-<hash of this lane's path>, never '.', '..' or another lane's key.
     $suffix = '-' + ((Get-OctoWslLaneKey -lanePath $lanePath) -split '-')[-1]
     foreach ($entry in $entries) {

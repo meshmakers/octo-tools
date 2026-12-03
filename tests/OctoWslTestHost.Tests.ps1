@@ -161,8 +161,51 @@ Describe 'Test-OctoWslSdkMatch' {
         @{ installed = @('10.0.404 [/x]'); required = '10.0.405'; expected = $false }
         @{ installed = @('10.0.300 [/x]'); required = '10.0.404'; expected = $false }
         @{ installed = @('9.0.300 [/x]', '10.0.101 [/x]'); required = '10.0.100'; expected = $true }
+        @{ installed = @('10.0.400 [/x]'); required = '10.0.350'; expected = $false }
+        @{ installed = @('10.0.399 [/x]'); required = '10.0.350'; expected = $true }
     ) {
         Test-OctoWslSdkMatch -installed $installed -required $required | Should -Be $expected
+    }
+
+    It 'honours sdk.rollForward <rollForward>: <installed> for <required> is <expected>' -TestCases @(
+        @{ rollForward = 'latestFeature'; installed = @('10.0.200 [/x]'); required = '10.0.100'; expected = $true }
+        @{ rollForward = 'feature'; installed = @('10.1.100 [/x]'); required = '10.0.100'; expected = $false }
+        @{ rollForward = 'latestPatch'; installed = @('10.0.200 [/x]'); required = '10.0.100'; expected = $false }
+        @{ rollForward = ''; installed = @('10.0.200 [/x]'); required = '10.0.100'; expected = $false }
+        @{ rollForward = 'latestMinor'; installed = @('10.1.100 [/x]'); required = '10.0.100'; expected = $true }
+        @{ rollForward = 'minor'; installed = @('11.0.100 [/x]'); required = '10.0.100'; expected = $false }
+        @{ rollForward = 'latestMajor'; installed = @('11.0.100 [/x]'); required = '10.0.100'; expected = $true }
+        @{ rollForward = 'major'; installed = @('9.0.300 [/x]'); required = '10.0.100'; expected = $false }
+        @{ rollForward = 'disable'; installed = @('10.0.101 [/x]'); required = '10.0.100'; expected = $false }
+        @{ rollForward = 'disable'; installed = @('10.0.100 [/x]'); required = '10.0.100'; expected = $true }
+    ) {
+        Test-OctoWslSdkMatch -installed $installed -required $required -rollForward $rollForward | Should -Be $expected
+    }
+}
+
+Describe 'The snapshot script' {
+    It 'writes the paths of Octo.User.props as XML text' -Skip:(-not (Get-Command bash -ErrorAction SilentlyContinue)) {
+        $script = InModuleScope OctoWslTestHost { $script:WslSnapshotScript }
+        $xmlLine = @($script -split "`n" | Where-Object { $_ -like 'xml() *' })
+        $xmlLine | Should -HaveCount 1
+        $script | Should -Match ([regex]::Escape('<RestoreSources>$(xml "$feed;$cache")</RestoreSources>'))
+        $out = & bash -c ($xmlLine[0] + '; xml "$1"') octo-test '/mnt/c/R&D/<x>;/b'
+        $out | Should -Be '/mnt/c/R&amp;D/&lt;x&gt;;/b'
+    }
+}
+
+Describe 'Get-OctoWslRepositoryState' {
+    It 'counts a new, not ignored file as a change also with status.showUntrackedFiles=no' {
+        $repo = Join-Path $TestDrive 'state-repo'
+        New-Item -ItemType Directory -Force -Path $repo | Out-Null
+        & git -C $repo init -q
+        & git -C $repo -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+        & git -C $repo config status.showUntrackedFiles no
+        (InModuleScope OctoWslTestHost -Parameters @{ r = $repo } { param($r) Get-OctoWslRepositoryState -repositoryPath $r }).Clean | Should -BeTrue
+        Set-Content -Path (Join-Path $repo 'A.Tests.cs') -Value 'class A {}'
+        $state = InModuleScope OctoWslTestHost -Parameters @{ r = $repo } { param($r) Get-OctoWslRepositoryState -repositoryPath $r }
+        $state.Clean | Should -BeFalse
+        $state.Changes | Should -Contain '?? A.Tests.cs'
     }
 }
 
@@ -177,6 +220,9 @@ Describe 'Get-OctoWslSdkRequirement' {
         $requirement = Get-OctoWslSdkRequirement -repositoryPath $repo
         $requirement.Version | Should -Be '10.0.404'
         $requirement.Source | Should -Be (Join-Path $TestDrive 'lane/global.json')
+        $requirement.RollForward | Should -Be ''
+        Set-Content -Path (Join-Path $TestDrive 'lane/global.json') -Value '{ "sdk": { "version": "10.0.100", "rollForward": "latestFeature" } }'
+        (Get-OctoWslSdkRequirement -repositoryPath $repo).RollForward | Should -Be 'latestFeature'
     }
 }
 
@@ -330,7 +376,21 @@ Describe 'The WSL work folders of a lane' {
         @($script:Removals) | Should -Be @($own)
     }
 
+    It 'reports an error and keeps the marker when folders are pending but WSL is not available' {
+        $lane = Join-Path $TestDrive 'wt-nowsl'
+        $key = Get-OctoWslLaneKey -environment 'nowsl' -lanePath $lane
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey $key
+        Mock -ModuleName OctoWslTestHost Test-OctoWslAvailable { [pscustomobject]@{ Available = $false; Reason = 'wsl.exe missing' } }
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { throw 'not called' }
+        $result = Remove-OctoWslLaneFolder -lanePath $lane
+        @($result.Removed).Count | Should -Be 0
+        @($result.Errors) | Should -HaveCount 1
+        $result.Errors[0] | Should -Match 'WSL is not available: the work folders Ubuntu-24.04:.* were not removed'
+        Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeTrue
+    }
+
     It 'does nothing without a marker' {
+        Mock -ModuleName OctoWslTestHost Test-OctoWslAvailable { throw 'not asked' }
         Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { throw 'not called' }
         $result = Remove-OctoWslLaneFolder -lanePath (Join-Path $TestDrive 'wt-none')
         @($result.Removed).Count | Should -Be 0

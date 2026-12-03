@@ -1717,7 +1717,9 @@ function Format-OctoTestDuration {
     The Category trait values a plain run leaves out (default Performance, Stress). @() leaves out nothing.
 
 .PARAMETER build
-    Auto (default): --no-build when the build is current. Always: build. Never: --no-build.
+    Auto (default): --no-build when the build is current. Always: build. Never: --no-build. It governs the build of the
+    Windows work tree only: a project that runs in WSL (-wslDistro) is always built there, from its own snapshot of HEAD,
+    which never touches the Windows outputs (the daemon starts a run next to a lane build with -build Never).
 
 .PARAMETER dockerLock
     Auto (default): lock for projects with a Testcontainers reference. Always: for every project. Never: no lock.
@@ -1927,7 +1929,7 @@ function Invoke-OctoTestRun {
             BuildReason = $buildState.Reason
             Docker      = [bool]$docker
             DockerReason = switch ($dockerLock) { 'Always' { '-dockerLock Always' } 'Never' { '-dockerLock Never' } default { $entry.DockerReason } }
-            TestHost    = 'windows'
+            TestHost    = if ($IsWindows) { 'windows' } elseif ($IsMacOS) { 'macos' } else { 'linux' }
         }
     }
     # -wslDistro: the selected .NET projects run in WSL (a snapshot of HEAD, built there); the rest stays on Windows.
@@ -2011,7 +2013,7 @@ function Invoke-OctoTestRun {
                 noMatch      = $_.NoMatch
             }
         })
-    $wslRunnable = @($runnable | Where-Object { $_.TestHost -ne 'windows' })
+    $wslRunnable = @($runnable | Where-Object { $_.TestHost -like 'wsl:*' })
     # The WSL part of the run: the distro, the projects, and (once synced) the commit it tested. A run where no project
     # goes to WSL (e.g. -wslProject docker for a repository without container projects) is a Windows run: no wsl block.
     $wslState = if ($wslDistro -and $wslRunnable.Count -gt 0) {
@@ -2051,7 +2053,7 @@ function Invoke-OctoTestRun {
         if ($lockNeeded) { Write-Host "  Machine-wide test lock: $lockFile (wait up to $lockTimeoutSeconds s)" -ForegroundColor DarkGray }
         foreach ($item in $plan) {
             Write-Host ''
-            Write-Host "  $($item.Project.Name)$(if ($item.Docker) { '  [docker: ' + $item.DockerReason + ']' })$(if ($item.TestHost -ne 'windows') { '  [' + $item.TestHost + ']' })" -ForegroundColor Green
+            Write-Host "  $($item.Project.Name)$(if ($item.Docker) { '  [docker: ' + $item.DockerReason + ']' })$(if ($item.TestHost -like 'wsl:*') { '  [' + $item.TestHost + ']' })" -ForegroundColor Green
             if ($item.Skip) { Write-Host "    skipped: $($item.Skip)" -ForegroundColor Yellow; continue }
             if ($item.NoMatch) { Write-Host "    not run: $($item.NoMatch)" -ForegroundColor Yellow; continue }
             Write-Host "    $(if ($item.NoBuild) { '--no-build' } else { 'builds first' }): $($item.BuildReason)"
@@ -2074,7 +2076,7 @@ function Invoke-OctoTestRun {
     if ($wslRunnable.Count -gt 0) {
         $requirement = Get-OctoWslSdkRequirement -repositoryPath $target.RepoPath
         $wslState.sdk = $requirement.Version
-        $hostCheck = Test-OctoWslTestHost -distro $wslDistro -sdkVersion $requirement.Version -PassThru
+        $hostCheck = Test-OctoWslTestHost -distro $wslDistro -sdkVersion $requirement.Version -sdkRollForward $requirement.RollForward -PassThru
         if (-not $hostCheck.ok) {
             $missing = @($hostCheck.items | Where-Object { $_.state -ne 'ok' } | ForEach-Object { "$($_.name): $($_.detail)$(if ($_.fix) { " - fix: $($_.fix)" })" })
             & $fail "The WSL test host $wslDistro is not ready for $(@($wslRunnable | ForEach-Object { $_.Project.Name }) -join ', '): $($missing -join '; ') (setup_check / Test-OctoWslTestHost list the one-time setup)" 'wsl'
@@ -2084,15 +2086,16 @@ function Invoke-OctoTestRun {
         elseif ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES }
         else { Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.nuget/packages' }
         $wslState.laneKey = Get-OctoWslLaneKey -environment ([string]$target.Environment) -lanePath $target.LanePath
+        # So the lane's removal deletes the work folder in the distro too - recorded before the snapshot, so a snapshot
+        # that fails half-way (folders made, rsync failed) is still found by the removal.
+        try { Register-OctoWslLaneFolder -lanePath $target.LanePath -distro $wslDistro -laneKey $wslState.laneKey }
+        catch { Write-Warning "Cannot record the WSL work folder of $($target.LanePath): $($_.Exception.Message)" }
         $snapshot = Sync-OctoWslSnapshot -distro $wslDistro -repositoryPath $target.RepoPath -repo $repo -laneKey $wslState.laneKey -laneFeed $laneSettings.laneFeed `
             -laneCache $wslCache -laneCatalog (Join-Path $target.LanePath '.octo/local-catalog') -scratchFolder (Join-Path $resultsRoot 'wsl-snapshot')
         $wslState.head = $snapshot.Head
         $wslState.snapshotSeconds = $snapshot.Seconds
         if (-not $snapshot.Success) { & $fail "WSL run of ${repo}: $($snapshot.Error)" 'wsl'; return }
         $wslState.workPath = $snapshot.WorkPath
-        # So the lane's removal deletes the work folder in the distro too.
-        try { Register-OctoWslLaneFolder -lanePath $target.LanePath -distro $wslDistro -laneKey $wslState.laneKey }
-        catch { Write-Warning "Cannot record the WSL work folder of $($target.LanePath): $($_.Exception.Message)" }
         & $emit 'wslSnapshot' ([ordered]@{ repo = $repo; distro = $wslDistro; head = $snapshot.Head; workPath = $snapshot.WorkPath; seconds = $snapshot.Seconds })
         if (-not $Json) { Write-Host "  WSL $($wslDistro): HEAD $($snapshot.Head) of $repo in $($snapshot.WorkPath) ($($snapshot.Seconds) s)" -ForegroundColor DarkGray }
     }
@@ -2297,7 +2300,7 @@ function Invoke-OctoTestRun {
             }
             $mtp = $item.Runner -eq 'mtp'
             # WSL: the same dotnet test call on the snapshot in the distro; results land in the run folder through /mnt.
-            $inWsl = $item.TestHost -ne 'windows'
+            $inWsl = $item.TestHost -like 'wsl:*'
             $projectPathForRun = $item.Project.Path
             $resultsPathForRun = $runPath
             $propertyArgsForRun = $propertyArgs

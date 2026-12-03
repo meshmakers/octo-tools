@@ -675,10 +675,13 @@ internal sealed class BuildPlanner(
         }
 
         // The cmdlet resolves the name itself; the folder tells which services the run stops, and what the evidence covers.
-        var folder = TestFolderOf(scope?.Environment.RepoPaths(), lane, repo);
+        // The repository name selects the WSL projects: the manifest key of the lane (an adopted checkout keeps its name there,
+        // whatever its folder is called), the folder name in the base lane; the folder stays the evidence and the service check.
+        var checkout = TestCheckoutOf(scope?.Environment.RepoPaths(), lane, repo);
+        var folder = checkout?.Folder;
         var slot = scope?.Slot ?? SlotInfo.DefaultName;
         var warnings = new List<string>();
-        var wsl = WslArguments(config, folder == null ? null : System.IO.Path.GetFileName(folder), repo, request.TestHost, OperatingSystem.IsWindows(), caps.Tests.Wsl, octoTools);
+        var wsl = WslArguments(config, checkout?.Name, repo, request.TestHost, OperatingSystem.IsWindows(), caps.Tests.Wsl, octoTools);
         parts.AddRange(wsl.Arguments);
         if (wsl.Note != null)
         {
@@ -735,7 +738,14 @@ internal sealed class BuildPlanner(
     ///     that matches one repository only; the daemon does not guess that (its guess could name another folder than the one
     ///     the cmdlet tests): null then, so the run stops no service and its evidence names no repository.
     /// </summary>
-    internal static string? TestFolderOf(IReadOnlyDictionary<string, string>? laneRepos, string checkout, string repo)
+    internal static string? TestFolderOf(IReadOnlyDictionary<string, string>? laneRepos, string checkout, string repo) =>
+        TestCheckoutOf(laneRepos, checkout, repo)?.Folder;
+
+    /// <summary>
+    ///     Like <see cref="TestFolderOf"/>, with the repository name that matched: the key of the lane's manifest (an adopted
+    ///     checkout keeps the repository name there, its folder may be named otherwise), else the folder name.
+    /// </summary>
+    internal static (string Name, string Folder)? TestCheckoutOf(IReadOnlyDictionary<string, string>? laneRepos, string checkout, string repo)
     {
         IReadOnlyDictionary<string, string> candidates;
         try
@@ -753,7 +763,7 @@ internal sealed class BuildPlanner(
         {
             if (candidates.TryGetValue(name, out var exact))
             {
-                return exact;
+                return (candidates.Keys.First(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)), exact);
             }
         }
 

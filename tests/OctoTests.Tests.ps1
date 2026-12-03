@@ -1825,11 +1825,15 @@ Describe 'Invoke-OctoTestRun' {
 
         It 'fails with the reason when the snapshot cannot be made (a dirty work tree)' -Skip:(-not $IsWindows) {
             Mock -ModuleName OctoTests Sync-OctoWslSnapshot { [pscustomobject]@{ Success = $false; Error = 'the work tree of octo-sample-services is not clean (?? x.cs)'; Head = $script:WslHead; WorkPath = $null; Seconds = 0.1 } }
+            $script:Registered = [System.Collections.Generic.List[string]]::new()
+            Mock -ModuleName OctoTests Register-OctoWslLaneFolder { $script:Registered.Add("${distro}:$laneKey") }
             $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -Json)
             $doc.data.failedStep | Should -Be 'wsl'
             $doc.data.error | Should -Match 'not clean'
             $doc.data.wsl.head | Should -Be $script:WslHead
             $script:Calls.Count + $script:WslCalls.Count | Should -Be 0
+            # The work folder is recorded before the snapshot, so the lane's removal finds what a half-made snapshot left.
+            @($script:Registered) | Should -Be @("Ubuntu-24.04:$($doc.data.wsl.laneKey)")
         }
 
         It 'counts a WSL project that runs no test as a failure, and a failing wsl call without results as an error' -Skip:(-not $IsWindows) -TestCases @(
@@ -1869,11 +1873,13 @@ Describe 'Invoke-OctoTestRun' {
             ($doc.data.projects | Where-Object project -EQ 'Sample.UnitTests').host | Should -Be 'windows'
         }
 
-        It 'runs everything on Windows without -wslDistro' {
-            $null = Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -Json
+        It 'runs everything on this machine without -wslDistro and names its platform as the host' {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -Json)
             $script:WslCalls.Count | Should -Be 0
             $script:HostChecks.Count | Should -Be 0
             @($script:Calls.Project) | Should -Be @('Sample.UnitTests', 'Sample.IntegrationTests')
+            $expected = if ($IsWindows) { 'windows' } elseif ($IsMacOS) { 'macos' } else { 'linux' }
+            @($doc.data.projects | ForEach-Object host | Select-Object -Unique) | Should -Be @($expected)
         }
 
         It 'refuses -wslDistro outside Windows' -Skip:$IsWindows {

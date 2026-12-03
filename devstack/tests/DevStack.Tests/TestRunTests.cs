@@ -51,6 +51,20 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
+    public void An_adopted_checkout_keeps_the_repository_name_of_the_manifest_for_the_wsl_selection()
+    {
+        const string adopted = @"C:\worktrees\asset-fix";
+        var manifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["octo-construction-kit-engine-mongodb"] = adopted };
+
+        var checkout = BuildPlanner.TestCheckoutOf(manifest, _checkout.Lane, "construction-kit-engine-mongodb");
+
+        checkout.Should().Be(("octo-construction-kit-engine-mongodb", adopted), "the folder name asset-fix is no repository name");
+        BuildPlanner.WslArguments(new DevStackConfig { Tests = new TestsConfig { Wsl = new WslTestsConfig { Enabled = true } } }, checkout!.Value.Name,
+                "construction-kit-engine-mongodb", null, true, true, "octo-tools").Arguments
+            .Should().Equal("-wslDistro 'Ubuntu-24.04'", "-wslProject 'docker'");
+    }
+
+    [Fact]
     public async Task A_test_run_whose_repo_is_only_a_part_of_a_name_warns_that_it_stops_nothing()
     {
         var queue = Create();

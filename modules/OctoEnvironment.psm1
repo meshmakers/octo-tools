@@ -2951,6 +2951,13 @@ function Remove-OctoEnvironment {
     }
     catch { & $fail $_.Exception.Message @(); return }
     if ($wslLeftover) {
+        if (-not $PSCmdlet.ShouldProcess($environmentPath, "Remove the WSL work folders environment $env left")) {
+            $global:LASTEXITCODE = 0
+            $pending = @(Read-OctoWslLaneFolders -lanePath $environmentPath | ForEach-Object { "$($_.distro):$($_.folder)" })
+            if ($Json) { Write-OctoJson -Command 'Remove-OctoEnvironment' -Data ([ordered]@{ success = $true; exitCode = 0; dryRun = $true; environment = $env; path = $environmentPath; repos = @(); wslFolders = $pending; wslOnly = $true }) }
+            else { foreach ($entry in $pending) { Write-Host "  would remove the WSL work folder $entry" } }
+            return
+        }
         $wsl = Remove-OctoWslLaneFolder -lanePath $environmentPath
         $wslErrors = @($wsl.Errors)
         foreach ($problem in $wslErrors) { Write-Warning $problem }

@@ -172,6 +172,14 @@ Describe 'Remove-OctoEnvironment' {
             Test-Path $wt | Should -BeFalse
             Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeTrue
 
+            # -WhatIf on the WSL-only removal deletes nothing and names the pending folders.
+            Mock -ModuleName OctoEnvironment Remove-OctoWslLaneFolder { throw 'not called under -WhatIf' }
+            $doc = Get-Doc (Remove-OctoEnvironment -env 'env-r' -WhatIf -Json)
+            $doc.data.dryRun | Should -BeTrue
+            $doc.data.wslOnly | Should -BeTrue
+            @($doc.data.wslFolders) | Should -HaveCount 1
+            Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeTrue
+
             Mock -ModuleName OctoEnvironment Remove-OctoWslLaneFolder {
                 Remove-Item -LiteralPath (Join-Path $lanePath '.octo/wsl.json') -Force
                 [pscustomobject]@{ Removed = @('Ubuntu-24.04:~/.octo-devstack/wsl/x'); Errors = @() }

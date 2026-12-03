@@ -102,8 +102,8 @@ public sealed class TestRunWslTests
     {
         BuildPlanner.WslArguments(Config(true), "octo-construction-kit-engine-mongodb", "construction-kit-engine-mongodb", null, true, true, Tools).Arguments
             .Should().Equal("-wslDistro 'Ubuntu-24.04'", "-wslProject 'docker'");
-        BuildPlanner.WslArguments(Config(true, new Dictionary<string, List<string>>()), "octo-construction-kit-engine", "x", null, true, true, Tools).Arguments
-            .Should().BeEmpty("an empty list in the file is the developer's choice");
+        BuildPlanner.WslArguments(Config(true, new Dictionary<string, List<string>>()), "octo-construction-kit-engine-mongodb", "construction-kit-engine-mongodb", null, true, true, Tools).Arguments
+            .Should().BeEmpty("an empty list in the file is the developer's choice, also for a repository of the built-in list");
     }
 
     [Fact]

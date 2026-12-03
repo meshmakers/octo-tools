@@ -876,7 +876,7 @@ How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`
   machine-wide test lock, the Docker capacity check and the container CPU limits work as for a Windows run.
 - **Result**: the trx files are written into the run folder on Windows (`logFiles/test-results/...`) and read as usual;
   the console output goes into the project's `dotnet-test.log`. `job_status` names each project's `host`
-  (`windows` or `wsl:<distro>`) and `tests.wsl` (distro, projects, `head` - the commit WSL tested -, `workPath`,
+  (`windows`, `wsl:<distro>`, or `linux`/`macos` off Windows) and `tests.wsl` (distro, projects, `head` - the commit WSL tested -, `workPath`,
   `snapshotSeconds`). A missing prerequisite, a dirty work tree or an unknown project name fails the run with the reason
   (`failedStep: wsl`); a failed test, a crashed run (`error`) and a project that runs no test (`noTests`) fail it as on
   Windows.
