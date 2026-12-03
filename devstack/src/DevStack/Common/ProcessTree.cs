@@ -152,17 +152,33 @@ public static class ProcessTree
             return null;
         }
 
+        var names = new Dictionary<int, string?>();
+        string? NameOf(int pid)
+        {
+            if (!names.TryGetValue(pid, out var name))
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    name = p.ProcessName;
+                }
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                    name = null; // gone or not readable: its processor time cannot be read either
+                }
+
+                names[pid] = name;
+            }
+
+            return name;
+        }
+
         var total = TimeSpan.Zero;
-        foreach (var pid in DescendantsWithDepth(root, Links()).Where(d => d.Depth >= skipLevels).Select(d => d.Pid))
+        foreach (var pid in CountedProcesses(root, Links(), skipLevels, NameOf, excludedNames))
         {
             try
             {
                 using var p = Process.GetProcessById(pid);
-                if (excludedNames != null && excludedNames.Contains(p.ProcessName))
-                {
-                    continue;
-                }
-
                 total += p.TotalProcessorTime;
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
@@ -173,6 +189,20 @@ public static class ProcessTree
 
         return total;
     }
+
+    /// <summary>
+    ///     The processes of <see cref="CpuTime"/>: the root and its descendants from level <paramref name="skipLevels"/> on
+    ///     (0 = the root), without those whose name (<paramref name="nameOf"/>, without extension) is in
+    ///     <paramref name="excludedNames"/> - only the processes themselves, what runs below them still counts. A name that
+    ///     cannot be read (null) excludes nothing.
+    /// </summary>
+    internal static List<int> CountedProcesses(int root, IEnumerable<(int Pid, int ParentPid)> links, int skipLevels, Func<int, string?> nameOf,
+        IReadOnlySet<string>? excludedNames) =>
+        DescendantsWithDepth(root, links)
+            .Where(d => d.Depth >= skipLevels)
+            .Select(d => d.Pid)
+            .Where(pid => excludedNames == null || nameOf(pid) is not { } name || !excludedNames.Contains(name))
+            .ToList();
 
     /// <summary>
     ///     Every (pid, parent pid) link of the machine, one snapshot. Windows: only real parent links (see

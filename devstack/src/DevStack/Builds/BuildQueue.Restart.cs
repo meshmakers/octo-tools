@@ -562,7 +562,10 @@ public sealed partial class BuildQueue
     ///     The processes whose processor time is no sign of a working test (AB#9812): the docker CLI that the cmdlet's container
     ///     limiter starts every second, and the console hosts.
     /// </summary>
-    private static readonly IReadOnlySet<string> NoTestWork = new HashSet<string>(["docker", "conhost"], StringComparer.OrdinalIgnoreCase);
+    internal static readonly IReadOnlySet<string> NoTestWork = new HashSet<string>(["docker", "conhost"], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The level below a test step's root from which its processes count as test processes (see <see cref="StepCpu"/>).</summary>
+    internal const int TestSkipLevels = 2;
 
     /// <summary>
     ///     The processor time of a test step's test processes: the processes below its root (<paramref name="pid"/>, null when
@@ -574,7 +577,7 @@ public sealed partial class BuildQueue
     /// </summary>
     private TimeSpan? StepCpu(StepRun step, int? pid, ref BackgroundProbe? wslProbe)
     {
-        var tree = pid is { } root ? ProcessTree.CpuTime(root, skipLevels: 2, NoTestWork) : null;
+        var tree = pid is { } root ? ProcessTree.CpuTime(root, TestSkipLevels, NoTestWork) : null;
         var events = step.Read(false);
         TimeSpan? wsl = null;
         if (events.WslDistro is { } distro && events.WslWorkPath is { } workPath &&

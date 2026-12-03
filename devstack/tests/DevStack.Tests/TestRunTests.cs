@@ -939,7 +939,7 @@ public sealed class TestRunTests : IDisposable
     ///     script: on a loaded machine pwsh may take longer to start than the idle limit, and that start is not what these
     ///     tests are about.
     /// </summary>
-    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null, bool lightRootWork = false)
+    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null, bool rootBusy = false)
         : IBuildLauncher
     {
         public List<int> Pids { get; } = [];
@@ -967,14 +967,15 @@ public sealed class TestRunTests : IDisposable
 
             var json = FakePwsh.Ok("Invoke-OctoTestRun", Passed).Output.Trim();
             var steps = (int)Math.Ceiling(seconds / 0.2);
-            // busy: silent, but a child process (as the test host is) works until the time is up (AB#9812). lightRootWork: the
-            // root does light periodic work, as the cmdlet's docker limiter does in a hung run - no sign of a working test.
+            // busy: silent, but a child process (as the test host is) works until the time is up (AB#9812). rootBusy: the pwsh
+            // of the step itself (the level of the cmdlet's pwsh with its docker limiter) burns processor time the whole time
+            // and starts no child - work far above any busy threshold, but at a level the watchdog must leave out.
             var secondsText = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var burn = $"$end = [DateTime]::UtcNow.AddSeconds({secondsText}); $n = 0; while ([DateTime]::UtcNow -lt $end) {{ $n++ }}";
             var wait = busy
                 ? $"& ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -NoProfile -NonInteractive -Command {TestProcess.PwshLiteral(burn)}"
-                : lightRootWork
-                    ? $"for ($i = 0; $i -lt {steps}; $i++) {{ $null = Get-Command pwsh -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 200 }}"
+                : rootBusy
+                    ? burn
                     : $"for ($i = 0; $i -lt {steps}; $i++) {{ Start-Sleep -Milliseconds 200 }}";
             var script = string.Join("; ", [
                 $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(plan)} + [char]10)",
@@ -1102,19 +1103,37 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
-    public async Task A_hung_run_whose_root_does_light_periodic_work_is_still_terminated()
+    public async Task A_hung_run_whose_cmdlet_pwsh_burns_processor_time_is_still_terminated()
     {
         // The pwsh of Invoke-OctoTestRun runs the docker limiter every second also while the test host hangs: its processor
-        // time is no sign of a working test (Kassandra, AB#9812).
-        var launcher = new QuietTestLauncher(_checkout.Lane, 20, writeTestLog: false, lightRootWork: true);
+        // time is no sign of a working test (Kassandra, AB#9812). Here that pwsh burns far more than busyCpu per sample, so
+        // the run stays alive if the watchdog counted the first level below the launcher's wrapper (skipLevels < 2).
+        var launcher = new QuietTestLauncher(_checkout.Lane, 20, writeTestLog: false, rootBusy: true);
         var queue = Create(launcher: launcher, idleTimeout: TimeSpan.FromSeconds(3), busyCpu: TimeSpan.FromMilliseconds(100),
             cpuSampleInterval: TimeSpan.FromMilliseconds(250));
 
         var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
         var done = await WaitAsync(queue, job.Id);
 
-        done.State.Should().Be("failed", "the root's own work does not keep a hung run alive");
+        done.State.Should().Be("failed", "the cmdlet pwsh's own work does not keep a hung run alive ({0})", done.Outcome?.Summary);
         done.Outcome!.FailedStep.Should().Be("timeout");
+    }
+
+    [Fact]
+    public void The_watchdog_counts_test_processes_from_the_second_level_without_docker_and_conhost()
+    {
+        // The tree of a test step: the launcher's wrapper (1), the cmdlet's pwsh (2), below it dotnet test (3) with its test
+        // host (4), a docker call of the limiter (5) with a child of its own (6), and a console host (7) (Kassandra, AB#9812).
+        (int Pid, int ParentPid)[] links = [(2, 1), (3, 2), (4, 3), (5, 2), (6, 5), (7, 2)];
+        var names = new Dictionary<int, string> { [1] = "cmd", [2] = "pwsh", [3] = "dotnet", [4] = "testhost", [5] = "docker", [6] = "com.docker.cli", [7] = "Conhost" };
+
+        var counted = ProcessTree.CountedProcesses(1, links, BuildQueue.TestSkipLevels, pid => names.GetValueOrDefault(pid), BuildQueue.NoTestWork);
+
+        counted.Should().BeEquivalentTo([3, 4, 6],
+            "the wrapper and the cmdlet's pwsh are left out by level, docker and conhost by name (case-insensitive) - only the processes themselves");
+        ProcessTree.CountedProcesses(1, links, 0, pid => names.GetValueOrDefault(pid), null).Should().BeEquivalentTo([1, 2, 3, 4, 5, 6, 7]);
+        ProcessTree.CountedProcesses(1, links, 2, _ => null, BuildQueue.NoTestWork).Should().BeEquivalentTo([3, 4, 5, 6, 7],
+            "a process whose name cannot be read is counted");
     }
 
     [Fact]
@@ -1213,11 +1232,14 @@ public sealed class TestRunTests : IDisposable
         var folder = Directory.CreateTempSubdirectory("wslcpu").FullName;
         try
         {
-            using var worker = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "end=$(($(date +%s) + 3)); while [ $(date +%s) -lt $end ]; do :; done"])
+            using var worker = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c",
+                    // mostly shell arithmetic, rarely a date process: the processor time stays with the shell itself
+                    "end=$(($(date +%s) + 3)); while :; do i=0; while [ $i -lt 20000 ]; do i=$((i + 1)); done; [ $(date +%s) -ge $end ] && break; done"])
                 { WorkingDirectory = folder })!;
             Thread.Sleep(1500);
-            var below = WslCpu.Read("sh", [], folder, TimeSpan.FromSeconds(10));
-            var elsewhere = WslCpu.Read("sh", [], folder + "-none", TimeSpan.FromSeconds(10));
+            // env stands where wsl.exe -d <distro> -e stands in production: Read appends "sh -s -- <workPath>" itself.
+            var below = WslCpu.Read("env", [], folder, TimeSpan.FromSeconds(10));
+            var elsewhere = WslCpu.Read("env", [], folder + "-none", TimeSpan.FromSeconds(10));
             worker.WaitForExit();
 
             below.Should().BeGreaterThan(TimeSpan.FromMilliseconds(500), "the busy shell works in the folder");
