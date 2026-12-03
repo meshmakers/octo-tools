@@ -11,13 +11,19 @@ namespace Meshmakers.Octo.DevStack.Builds;
 ///     limiter) never adds up to activity over time. A hung run (a deadlock, a wait that never ends) is still ended when
 ///     nothing else moved for the idle time.
 /// </summary>
-internal sealed class BusyActivity(Func<TimeSpan?> cpu, TimeSpan threshold, TimeSpan interval)
+internal sealed class BusyActivity(Func<CpuSample?> cpu, TimeSpan threshold, TimeSpan interval)
 {
     private readonly Lock _sync = new();
     private DateTimeOffset _sampledAt = DateTimeOffset.MinValue;
-    private TimeSpan? _mark;
+    private CpuSample? _mark;
     private DateTimeOffset _markAt = DateTimeOffset.MinValue;
     private DateTimeOffset? _busyAt;
+
+    /// <summary>A reading of one source only (no change of sources possible).</summary>
+    public BusyActivity(Func<TimeSpan?> cpu, TimeSpan threshold, TimeSpan interval)
+        : this(() => cpu() is { } total ? new CpuSample(total, "") : null, threshold, interval)
+    {
+    }
 
     /// <summary>The processor time at the last mark (for the outcome of a terminated step).</summary>
     public TimeSpan? Mark
@@ -26,15 +32,17 @@ internal sealed class BusyActivity(Func<TimeSpan?> cpu, TimeSpan threshold, Time
         {
             lock (_sync)
             {
-                return _mark;
+                return _mark?.Total;
             }
         }
     }
 
     /// <summary>
     ///     The last moment the processes counted as busy, sampling again when <paramref name="interval"/> passed since the last
-    ///     sample. A sample that cannot be read keeps the earlier value; a smaller value than the mark (a busy child ended) is
-    ///     the new mark and no activity.
+    ///     sample. A sample that cannot be read keeps the earlier value and drops the mark, so the next readable sample is a
+    ///     new mark and the growth over two intervals never counts as one; a smaller value than the mark (a busy child ended)
+    ///     and a sample of other sources than the mark (the WSL processes joined or left the sum) are the new mark and no
+    ///     activity.
     /// </summary>
     public DateTimeOffset? LastBusy(DateTimeOffset now)
     {
@@ -46,7 +54,7 @@ internal sealed class BusyActivity(Func<TimeSpan?> cpu, TimeSpan threshold, Time
             }
 
             _sampledAt = now;
-            TimeSpan? value;
+            CpuSample? value;
             try
             {
                 value = cpu();
@@ -58,13 +66,14 @@ internal sealed class BusyActivity(Func<TimeSpan?> cpu, TimeSpan threshold, Time
 
             if (value is not { } current)
             {
+                _mark = null;
                 return _busyAt;
             }
 
             // Every sample is the next mark: only what was used within one interval counts. A mark older than two intervals
             // (the run printed meanwhile, nothing was sampled) is a new start, never activity.
-            var fresh = _mark is { } mark && current >= mark && now - _markAt <= interval + interval;
-            if (fresh && current - _mark!.Value >= threshold)
+            var fresh = _mark is { } mark && current.Sources == mark.Sources && current.Total >= mark.Total && now - _markAt <= interval + interval;
+            if (fresh && current.Total - _mark!.Value.Total >= threshold)
             {
                 _busyAt = now;
             }
@@ -75,6 +84,12 @@ internal sealed class BusyActivity(Func<TimeSpan?> cpu, TimeSpan threshold, Time
         }
     }
 }
+
+/// <summary>
+///     One reading of the watchdog (AB#9812): the processor time summed over its sources, and which sources it sums (e.g.
+///     "tree" or "tree+wsl") - a sum over other sources than the mark is a new mark, not growth.
+/// </summary>
+internal readonly record struct CpuSample(TimeSpan Total, string Sources);
 
 /// <summary>
 ///     The processor time of the processes of a WSL test run (AB#9812): the dotnet test, MSBuild and test host processes of the

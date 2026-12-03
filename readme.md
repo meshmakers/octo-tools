@@ -215,7 +215,7 @@ them.
 ```powershell
 # All test projects of a repository in a feature environment (or a lane: -branch branches/main);
 # leaves out the slow tests (Category Performance and Stress), as CI does, and the load-sensitive ones (Category LoadSensitive),
-# as the repositories' local full suite does
+# as the repositories' local full suite does (VSTest and xunit.v3 projects; TUnit, frontend and Pester projects run unchanged)
 Invoke-OctoTestRun -env enum-null -repo construction-kit-engine
 
 # The same with the slow tests (wall-clock budget and memory-pressure tests)
@@ -709,9 +709,9 @@ processes, with one merged result that fails when any file fails (exit code 1):
 ./tests/Invoke-ParallelPester.ps1 -ThrottleLimit 4   # fewer processes on a busy machine
 ```
 
-**Supported platforms**: Windows (also with a German locale and a checkout with `core.autocrlf=true`), macOS and
-Linux (the `pester` workflow of GitHub). The whole suite passes on each; a test that cannot run on a platform skips
-with an explicit condition and a reason. Patterns for Windows (AB#10490): compare text files with `\r\n` normalized
+**Supported platforms**: Windows (also with a German locale and a checkout with `core.autocrlf=true`) and Linux (the
+`pester` workflow of GitHub, `ubuntu-latest`); the whole suite passes on both. macOS is meant to work but no workflow
+runs it, so it is not verified. A test that cannot run on a platform skips with an explicit condition and a reason. Patterns for Windows (AB#10490): compare text files with `\r\n` normalized
 (a CRLF checkout of an LF file), clear the read-only attribute of git objects in a file-level `TestDrive` in
 `AfterAll` (`Clear-TestDriveReadOnly`), and mock the module's wrapper of an external tool (`Invoke-OctoNpm`,
 `Invoke-OctoDotnetTest`) instead of the tool itself - on Windows `npm` is `npm.ps1`, which a mock named `npm` does not

@@ -1172,7 +1172,7 @@ public sealed class TestRunTests : IDisposable
     {
         var values = new Queue<TimeSpan?>([
             TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(11.5), TimeSpan.FromSeconds(13), TimeSpan.FromSeconds(15.5), null,
-            TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(9)
+            TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(9)
         ]);
         var busy = new BusyActivity(() => values.Dequeue(), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(30));
         var t0 = new DateTimeOffset(2026, 12, 3, 20, 0, 0, TimeSpan.Zero);
@@ -1183,9 +1183,32 @@ public sealed class TestRunTests : IDisposable
         busy.LastBusy(t0.AddSeconds(60)).Should().BeNull("again 1.5 s: light work never adds up over intervals (3 s since the first mark)");
         busy.LastBusy(t0.AddSeconds(90)).Should().Be(t0.AddSeconds(90), "2.5 s within one interval: busy");
         busy.LastBusy(t0.AddSeconds(120)).Should().Be(t0.AddSeconds(90), "an unreadable sample keeps the last value");
-        busy.LastBusy(t0.AddSeconds(150)).Should().Be(t0.AddSeconds(90), "less than the mark (a busy child ended) is the new mark, no activity");
-        busy.LastBusy(t0.AddSeconds(300)).Should().Be(t0.AddSeconds(90), "a mark older than two intervals is a new start, not activity");
-        busy.LastBusy(t0.AddSeconds(330)).Should().Be(t0.AddSeconds(330), "5 s within one interval: busy");
+        busy.LastBusy(t0.AddSeconds(150)).Should().Be(t0.AddSeconds(90),
+            "after an unreadable sample the next one is a new mark: 4.5 s over two intervals is not one busy interval (CodeRabbit, PR #105)");
+        busy.LastBusy(t0.AddSeconds(180)).Should().Be(t0.AddSeconds(90), "less than the mark (a busy child ended) is the new mark, no activity");
+        busy.LastBusy(t0.AddSeconds(330)).Should().Be(t0.AddSeconds(90), "a mark older than two intervals is a new start, not activity");
+        busy.LastBusy(t0.AddSeconds(360)).Should().Be(t0.AddSeconds(360), "5 s within one interval: busy");
+    }
+
+    [Fact]
+    public void Busy_activity_takes_a_sample_of_other_sources_as_a_new_mark()
+    {
+        // A hung WSL project (AB#9812 reviews): the probe's first value adds the snapshot processes' whole processor time so
+        // far to the sum - that jump is no work within the interval. A constant WSL value afterwards is no activity either.
+        var values = new Queue<CpuSample?>([
+            new CpuSample(TimeSpan.FromSeconds(10), "tree"), new CpuSample(TimeSpan.FromSeconds(310), "tree+wsl"),
+            new CpuSample(TimeSpan.FromSeconds(310.5), "tree+wsl"), new CpuSample(TimeSpan.FromSeconds(311), "tree"),
+            new CpuSample(TimeSpan.FromSeconds(14), "tree")
+        ]);
+        var busy = new BusyActivity(() => values.Dequeue(), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(30));
+        var t0 = new DateTimeOffset(2026, 12, 3, 20, 0, 0, TimeSpan.Zero);
+
+        busy.LastBusy(t0).Should().BeNull("the first sample is the mark");
+        busy.LastBusy(t0.AddSeconds(30)).Should().BeNull("the WSL processes joined the sum: a new mark, not 300 s of work");
+        busy.LastBusy(t0.AddSeconds(60)).Should().BeNull("0.5 s within one interval, same sources: below the threshold");
+        busy.LastBusy(t0.AddSeconds(90)).Should().BeNull("the WSL processes left the sum: a new mark");
+        busy.LastBusy(t0.AddSeconds(120)).Should().BeNull("a smaller value than the mark is a new mark");
+        busy.Mark.Should().Be(TimeSpan.FromSeconds(14));
     }
 
     [Fact]

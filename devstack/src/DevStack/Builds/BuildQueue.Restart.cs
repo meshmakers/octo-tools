@@ -575,7 +575,7 @@ public sealed partial class BuildQueue
     ///     WSL, the processes of the run's WSL snapshot, read in the background (<see cref="BackgroundProbe"/>). Null when
     ///     neither can be read.
     /// </summary>
-    private TimeSpan? StepCpu(StepRun step, int? pid, ref BackgroundProbe? wslProbe)
+    private CpuSample? StepCpu(StepRun step, int? pid, ref BackgroundProbe? wslProbe)
     {
         var tree = pid is { } root ? ProcessTree.CpuTime(root, TestSkipLevels, NoTestWork) : null;
         var events = step.Read(false);
@@ -587,7 +587,11 @@ public sealed partial class BuildQueue
             wsl = wslProbe.Value();
         }
 
-        return tree == null && wsl == null ? null : (tree ?? TimeSpan.Zero) + (wsl ?? TimeSpan.Zero);
+        // The sources go with the sum: when the WSL processes join it (the probe's first value) or leave it, their whole
+        // processor time so far would look like growth - BusyActivity takes such a sample as a new mark instead.
+        return tree == null && wsl == null
+            ? null
+            : new CpuSample((tree ?? TimeSpan.Zero) + (wsl ?? TimeSpan.Zero), (tree != null ? "tree" : "") + (wsl != null ? "+wsl" : ""));
     }
 
     /// <summary>
