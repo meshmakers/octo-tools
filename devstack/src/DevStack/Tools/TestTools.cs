@@ -13,7 +13,8 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
     private const string RunDetails =
         "All test projects of the repository or the ones in 'project', optionally with a 'filter', or only the tests that failed last time " +
         "(rerunFailed=true). Slow tests (octo-tools AB#9829): a run without filter and rerunFailed leaves out the tests with trait " +
-        "Category=Performance or Category=Stress, as CI does (they run in the performance pipelines) - includeSlow=true runs them too; a " +
+        "Category=Performance or Category=Stress, as CI does (they run in the performance pipelines), and Category=LoadSensitive, as the " +
+        "repositories' local full suite does (wall-clock tests that fail on a busy machine, AB#10482) - includeSlow=true runs them too; a " +
         "filter or rerunFailed runs what it names. Frontend tests too: an Angular workspace of the repository with a 'test' script is a test project named after " +
         "its folder; it runs ng test headless, 'filter' is then a regular expression over suite and test names, and a failed test is named " +
         "'<spec file> :: <test name>'. Pester too: tests/*.Tests.ps1 is the test project 'Pester', which runs whole files - its 'filter' " +
@@ -48,7 +49,7 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "Pester (project 'Pester') a file selection: test file names or paths, ',' between them, '*' as wildcard, e.g. 'StartOctoJobHost'.";
 
     private const string IncludeSlowDescription =
-        "Also run the slow tests (trait Category=Performance or Category=Stress: wall-clock budget and memory-pressure tests, e.g. " +
+        "Also run the slow tests (trait Category=Performance, Category=Stress or Category=LoadSensitive: wall-clock budget, memory-pressure and load-sensitive tests, e.g. " +
         "DownsamplingManyIdsPerformanceTests, about 17 min) that a run without filter and rerunFailed leaves out by default. Needs octo-tools AB#9829.";
 
     private const string TestHostDescription =
@@ -56,6 +57,15 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "and lists the repository - a snapshot of the repository's HEAD, so the work tree must be clean; job_status names each project's host and " +
         "tests.wsl.head), windows (every project on Windows, for comparison or as fallback) or wsl (the listed projects in WSL also while tests.wsl is off). " +
         "setup_check lists the WSL prerequisites.";
+
+    /// <summary>The upper bound of idleTimeoutMinutes: a test run's overall timeout (3 h).</summary>
+    internal const int MaxIdleTimeoutMinutes = 180;
+
+    private const string IdleTimeoutDescription =
+        "Idle limit of this run in minutes (1-180; default tests.idleTimeoutMinutes of devstack.yaml, else 20): the idle watchdog ends a run as hung " +
+        "when for that long it printed nothing, wrote no test log and its processes used no processor time - its own process tree and, for projects " +
+        "in WSL, the processes of its WSL snapshot (AB#9812). A silent but busy run (one long test, a slow fixture) is never ended by it; raise the " +
+        "limit for a test that waits silently longer (e.g. on a container). The outcome of a terminated run names the test project that ran.";
 
     private const string RerunFailedDescription =
         "Run only the tests that failed in the last result of each selected project (projects without failed tests are skipped).";
@@ -86,13 +96,14 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         [Description(StackTools.SessionDescription)] string? session = null,
         [Description(IncludeSlowDescription)] bool includeSlow = false,
         [Description(TestHostDescription)] string? testHost = null,
+        [Description(IdleTimeoutDescription)] int? idleTimeoutMinutes = null,
         CancellationToken cancellationToken = default) =>
         ToolGuard.Long(operations, "lane_test", TestTarget($"lane {lane}", repo, project, filter, rerunFailed, testHost), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await queue.EnqueueAsync(Request(owner, repo, string.IsNullOrWhiteSpace(lane) ? throw new ArgumentException("lane is required (lane_list).") : lane.Trim(),
-                null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost), token);
-        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost });
+                null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost, idleTimeoutMinutes), token);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost, idleTimeoutMinutes });
 
     [McpServerTool(Name = "base_test")]
     [Description("Runs the tests of one repository of the base lane (or of another base lane folder) with Invoke-OctoTestRun as a queued job. " +
@@ -120,13 +131,14 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         [Description(StackTools.SessionDescription)] string? session = null,
         [Description(IncludeSlowDescription)] bool includeSlow = false,
         [Description(TestHostDescription)] string? testHost = null,
+        [Description(IdleTimeoutDescription)] int? idleTimeoutMinutes = null,
         CancellationToken cancellationToken = default) =>
         ToolGuard.Long(operations, "base_test", TestTarget($"base lane {baseLane ?? "(default)"}", repo, project, filter, rerunFailed, testHost), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, null);
             return await queue.EnqueueAsync(Request(owner, repo, null, baseLane, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck,
-                minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost), token);
-        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost });
+                minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost, idleTimeoutMinutes), token);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost, idleTimeoutMinutes });
 
     /// <summary>The target of a test run's operation: what makes two runs the same (a repeat joins, another selection does not).</summary>
     private static string TestTarget(string where, string repo, List<string>? project, string? filter, bool rerunFailed, string? testHost) =>
@@ -140,9 +152,15 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
 
     private static BuildRequest Request(string owner, string repo, string? lane, string? baseLane, List<string>? project, string? filter, bool rerunFailed,
         bool includeSlow, string? configuration, bool includePassed, int? maxPassed, string? dockerCheck, double? minDockerFreeMemoryGiB, double? dockerCpus, string? dockerMemory,
-        string? testHost) =>
+        string? testHost, int? idleTimeoutMinutes = null) =>
         new()
         {
+            IdleTimeoutMinutes = idleTimeoutMinutes switch
+            {
+                null => null,
+                >= 1 and <= MaxIdleTimeoutMinutes => idleTimeoutMinutes,
+                _ => throw new ArgumentException($"idleTimeoutMinutes must be between 1 and {MaxIdleTimeoutMinutes} (the whole test run may take 180 min).")
+            },
             Owner = owner,
             Kind = BuildKind.Test,
             Repo = repo,

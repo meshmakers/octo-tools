@@ -1206,7 +1206,7 @@ public sealed partial class BuildQueue : IBuildGuard
         {
             LogFile = job.LogFile,
             Timeout = step.Spec.Timeout,
-            IdleTimeout = _options.IdleTimeout,
+            IdleTimeout = IdleTimeoutOf(job, step),
             Environment = step.Spec.Environment,
             LastActivity = fresh =>
             {
@@ -2127,7 +2127,7 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
             return $"{scope}: every test" + (request.IncludeSlow ? ", including the slow categories (includeSlow)" : "");
         }
 
-        return $"{scope}: every test; .NET test projects without the slow categories Performance and Stress (includeSlow=true runs them)";
+        return $"{scope}: every test; .NET test projects without the slow categories Performance, Stress and LoadSensitive (includeSlow=true runs them)";
     }
 
     /// <summary>Every repo of the job in plan order (then the ones only its events name), with the step it belongs to.</summary>

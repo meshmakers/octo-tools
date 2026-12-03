@@ -139,6 +139,34 @@ public static class ProcessTree
     public static List<int> Descendants(int root) => DescendantsOf(root, Links());
 
     /// <summary>
+    ///     The processor time the process and its living descendants used so far (AB#9812: the idle watchdog's look at a silent
+    ///     but busy test run). Null when the root is gone; a descendant that cannot be read (exited, other user) adds nothing.
+    /// </summary>
+    public static TimeSpan? CpuTime(int root)
+    {
+        if (!IsAlive(root))
+        {
+            return null;
+        }
+
+        var total = TimeSpan.Zero;
+        foreach (var pid in Descendants(root))
+        {
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                total += p.TotalProcessorTime;
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                // Gone or not readable: counts nothing.
+            }
+        }
+
+        return total;
+    }
+
+    /// <summary>
     ///     Every (pid, parent pid) link of the machine, one snapshot. Windows: only real parent links (see
     ///     <see cref="IsRealParent"/>), without conhost.exe - it belongs to the service's console and ends with it.
     /// </summary>

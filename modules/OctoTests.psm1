@@ -1665,8 +1665,9 @@ function Format-OctoTestDuration {
     filter, a project that runs no test fails the run (state noTests): it is never reported green.
 
     Slow tests (AB#9829): a run without -filter and -rerunFailed leaves out the tests whose Category trait is one of
-    -slowCategories (default Performance and Stress - the wall-clock budget and memory-pressure tests CI leaves out
-    as well and runs in its own performance pipeline), like CI's --filter "Category!=Performance&Category!=Stress".
+    -slowCategories (default Performance, Stress and LoadSensitive - the wall-clock budget and memory-pressure tests CI
+    leaves out as well and runs in its own performance pipeline, and the tests whose result depends on the load of the
+    machine, which the repositories' local full suite leaves out with --filter "Category!=LoadSensitive", AB#10482).
     VSTest projects get that filter, xunit.v3 on Microsoft.Testing.Platform --filter-not-trait Category=<name>;
     TUnit, frontend and Pester projects run unchanged (a TUnit project notes it). -includeSlow runs them too; a
     -filter or -rerunFailed runs exactly what it names, without this exclusion. The result lists the categories
@@ -1714,7 +1715,7 @@ function Format-OctoTestDuration {
     Also run the tests of -slowCategories, which a run without -filter and -rerunFailed leaves out by default.
 
 .PARAMETER slowCategories
-    The Category trait values a plain run leaves out (default Performance, Stress). @() leaves out nothing.
+    The Category trait values a plain run leaves out (default Performance, Stress, LoadSensitive). @() leaves out nothing.
 
 .PARAMETER build
     Auto (default): --no-build when the build is current. Always: build. Never: --no-build. It governs the build of the
@@ -1785,7 +1786,7 @@ function Invoke-OctoTestRun {
         [string]$filter = '',
         [switch]$rerunFailed,
         [switch]$includeSlow,
-        [string[]]$slowCategories = @('Performance', 'Stress'),
+        [string[]]$slowCategories = @('Performance', 'Stress', 'LoadSensitive'),
         [ValidateSet('Auto', 'Always', 'Never')] [string]$build = 'Auto',
         [ValidateSet('Auto', 'Always', 'Never')] [string]$dockerLock = 'Auto',
         [int]$lockTimeoutSeconds = 1800,

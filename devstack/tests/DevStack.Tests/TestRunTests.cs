@@ -79,7 +79,8 @@ public sealed class TestRunTests : IDisposable
     private StackSupervisor Supervisor => _supervisors[^1];
 
     private BuildQueue Create(FakePwsh? fake = null, Func<ConfigStore, DockerVm>? docker = null, TimeSpan? probeRetry = null,
-        IBuildLauncher? launcher = null, TimeSpan? idleTimeout = null, TimeSpan? testLogScanInterval = null)
+        IBuildLauncher? launcher = null, TimeSpan? idleTimeout = null, TimeSpan? testLogScanInterval = null, TimeSpan? busyCpu = null,
+        TimeSpan? cpuSampleInterval = null, Func<string, string, TimeSpan?>? wslCpu = null)
     {
         _checkout.Repo("octo-a");
         _checkout.Repo("octo-b");
@@ -110,7 +111,9 @@ public sealed class TestRunTests : IDisposable
             {
                 PollInterval = TimeSpan.FromMilliseconds(30), Docker = docker?.Invoke(store), EarlyRecheck = TimeSpan.FromMilliseconds(40),
                 EarlyProbeRetry = probeRetry ?? TimeSpan.FromSeconds(60), IdleTimeout = idleTimeout ?? TimeSpan.FromMinutes(20),
-                TestLogScanInterval = testLogScanInterval ?? TimeSpan.FromMilliseconds(50)
+                TestLogScanInterval = testLogScanInterval ?? TimeSpan.FromMilliseconds(50),
+                BusyCpu = busyCpu ?? TimeSpan.FromSeconds(2), CpuSampleInterval = cpuSampleInterval ?? TimeSpan.FromSeconds(30),
+                WslCpu = wslCpu ?? ((_, _) => null)
             }, () => Task.FromResult(ExternalSnapshot.Empty), launcher: launcher);
     }
 
@@ -847,7 +850,7 @@ public sealed class TestRunTests : IDisposable
     public void The_selection_of_a_test_run_says_what_it_runs()
     {
         BuildQueue.Selection(new BuildRequest { Owner = "s", Kind = BuildKind.Test, Repo = "octo-a" })
-            .Should().Be("every test project: every test; .NET test projects without the slow categories Performance and Stress (includeSlow=true runs them)");
+            .Should().Be("every test project: every test; .NET test projects without the slow categories Performance, Stress and LoadSensitive (includeSlow=true runs them)");
         BuildQueue.Selection(new BuildRequest { Owner = "s", Kind = BuildKind.Test, Repo = "octo-a", IncludeSlow = true })
             .Should().Be("every test project: every test, including the slow categories (includeSlow)");
         // an octo-tools from before AB#9829 leaves nothing out
@@ -936,7 +939,7 @@ public sealed class TestRunTests : IDisposable
     ///     script: on a loaded machine pwsh may take longer to start than the idle limit, and that start is not what these
     ///     tests are about.
     /// </summary>
-    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog) : IBuildLauncher
+    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null) : IBuildLauncher
     {
         public List<int> Pids { get; } = [];
 
@@ -947,13 +950,31 @@ public sealed class TestRunTests : IDisposable
         {
             var events = FakePwsh.EventsFile(launch.Body) ?? throw new InvalidOperationException("the step has no -EventsFile");
             var run = Path.Combine(lane, "logFiles", "test-results", "octo-a", "A.Tests", "20261119-140000-000-1");
-            var plan = $$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","command":"Invoke-OctoTestRun","event":"plan","repo":"octo-a","environment":null,"projects":[{"project":"A.Tests","docker":false,"noBuild":true,"skip":false}],"count":1}""";
+            var hostField = host == null ? "" : $",\"host\":\"{host}\"";
+            var plan = $$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","command":"Invoke-OctoTestRun","event":"plan","repo":"octo-a","environment":null,"projects":[{"project":"A.Tests","docker":false,"noBuild":true,"skip":false{{hostField}}}],"count":1}""";
+            // With a host the run also says which project runs (and for WSL where its snapshot is), as Invoke-OctoTestRun does.
+            var started = new List<string>();
+            if (host != null)
+            {
+                if (host.StartsWith("wsl:", StringComparison.Ordinal))
+                {
+                    started.Add($$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","event":"wslSnapshot","repo":"octo-a","distro":"Ubuntu-24.04","workPath":"/home/u/.octo-devstack/wsl/x/octo-a","seconds":1}""");
+                }
+
+                started.Add($$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","event":"testProjectStart","project":"A.Tests","docker":false,"noBuild":true}""");
+            }
+
             var json = FakePwsh.Ok("Invoke-OctoTestRun", Passed).Output.Trim();
             var steps = (int)Math.Ceiling(seconds / 0.2);
+            // busy: silent, but the process works (AB#9812) - a loop until the time is up instead of sleeping.
+            var wait = busy
+                ? $"$end = [DateTime]::UtcNow.AddSeconds({seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}); $n = 0; while ([DateTime]::UtcNow -lt $end) {{ $n++ }}"
+                : $"for ($i = 0; $i -lt {steps}; $i++) {{ Start-Sleep -Milliseconds 200 }}";
             var script = string.Join("; ", [
                 $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(plan)} + [char]10)",
+                ..started.Select(e => $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(e)} + [char]10)"),
                 $"[void][IO.Directory]::CreateDirectory({TestProcess.PwshLiteral(run)})",
-                $"for ($i = 0; $i -lt {steps}; $i++) {{ Start-Sleep -Milliseconds 200 }}",
+                wait,
                 ..json.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => $"[Console]::Out.WriteLine({TestProcess.PwshLiteral(l.TrimEnd('\r'))})"),
                 "exit 0"
             ]);
@@ -1036,8 +1057,132 @@ public sealed class TestRunTests : IDisposable
         done.State.Should().Be("failed");
         done.Outcome!.FailedStep.Should().Be("timeout");
         done.Outcome.Summary.Should().Be(
-            $"no output, no test event and no write to the test logs under {Path.Combine(_checkout.Lane, "logFiles", "test-results", "octo-a")} " +
-            "for 0 min; the test run was terminated", "the idle limit of this test is 1 s, printed in whole minutes");
+            $"no output, no test event, no write to the test logs under {Path.Combine(_checkout.Lane, "logFiles", "test-results", "octo-a")} " +
+            "and no processor time of the test processes for 0 min (idleTimeoutMinutes of lane_test/base_test or tests.idleTimeoutMinutes " +
+            "raises the limit); the test run was terminated", "the idle limit of this test is 1 s, printed in whole minutes");
+    }
+
+    // ---------- idle watchdog: busy but silent runs (AB#9812) ----------
+
+    [Fact]
+    public async Task A_silent_test_run_whose_process_keeps_working_outlives_the_idle_timeout()
+    {
+        // Nothing is printed and no test log is written for 8 s; 2 s of quiet are allowed - but the process works all the time.
+        var launcher = new QuietTestLauncher(_checkout.Lane, 8, writeTestLog: false, busy: true);
+        var queue = Create(launcher: launcher, idleTimeout: TimeSpan.FromSeconds(2), busyCpu: TimeSpan.FromMilliseconds(100),
+            cpuSampleInterval: TimeSpan.FromMilliseconds(250));
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be("succeeded", "a silent run whose processes use processor time is alive ({0})", done.Outcome?.Summary);
+    }
+
+    [Fact]
+    public async Task A_silent_test_run_that_uses_no_processor_time_is_still_terminated_and_names_the_running_project()
+    {
+        // The same watchdog settings, but the process sleeps: a hang. The outcome names the project that ran.
+        var launcher = new QuietTestLauncher(_checkout.Lane, 20, writeTestLog: false, host: "windows");
+        var queue = Create(launcher: launcher, idleTimeout: TimeSpan.FromSeconds(3), busyCpu: TimeSpan.FromMilliseconds(500),
+            cpuSampleInterval: TimeSpan.FromMilliseconds(250));
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be("failed", "a sleeping process is no work: the watchdog still ends a hung run");
+        done.Outcome!.FailedStep.Should().Be("timeout");
+        done.Outcome.Summary.Should().Contain("no processor time of the test processes").And.EndWith("the test run was terminated (A.Tests terminated while it ran)",
+            "the outcome names the test project that ran when the watchdog fired");
+    }
+
+    [Fact]
+    public async Task A_silent_wsl_project_counts_the_processor_time_of_its_snapshot_processes()
+    {
+        // The Windows side of a WSL run (pwsh, wsl.exe) sleeps; the processes in the distro work: their processor time grows.
+        var calls = new List<(string Distro, string WorkPath)>();
+        var cpu = TimeSpan.Zero;
+        TimeSpan? Wsl(string distro, string workPath)
+        {
+            lock (calls)
+            {
+                calls.Add((distro, workPath));
+                cpu += TimeSpan.FromSeconds(1);
+                return cpu;
+            }
+        }
+
+        var launcher = new QuietTestLauncher(_checkout.Lane, 8, writeTestLog: false, host: "wsl:Ubuntu-24.04");
+        var queue = Create(launcher: launcher, idleTimeout: TimeSpan.FromSeconds(2), busyCpu: TimeSpan.FromMilliseconds(500),
+            cpuSampleInterval: TimeSpan.FromMilliseconds(250), wslCpu: Wsl);
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be("succeeded", "the WSL processes of the run worked ({0})", done.Outcome?.Summary);
+        lock (calls)
+        {
+            calls.Should().NotBeEmpty().And.OnlyContain(c => c.Distro == "Ubuntu-24.04" && c.WorkPath == "/home/u/.octo-devstack/wsl/x/octo-a",
+                "the distro and work folder come from the run's wslSnapshot event");
+        }
+    }
+
+    [Fact]
+    public void Busy_activity_marks_a_moment_only_when_enough_processor_time_was_used_since_the_last_mark()
+    {
+        var values = new Queue<TimeSpan?>([TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10.5), TimeSpan.FromSeconds(12.5), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)]);
+        var busy = new BusyActivity(() => values.Dequeue(), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(30));
+        var t0 = new DateTimeOffset(2026, 12, 3, 20, 0, 0, TimeSpan.Zero);
+
+        busy.LastBusy(t0).Should().BeNull("the first sample is the mark");
+        busy.LastBusy(t0.AddSeconds(10)).Should().BeNull("within the sample interval nothing is read");
+        busy.LastBusy(t0.AddSeconds(30)).Should().BeNull("0.5 s since the mark is below the threshold");
+        busy.LastBusy(t0.AddSeconds(60)).Should().Be(t0.AddSeconds(60), "2.5 s since the mark: busy");
+        busy.LastBusy(t0.AddSeconds(90)).Should().Be(t0.AddSeconds(60), "an unreadable sample keeps the last value");
+        busy.LastBusy(t0.AddSeconds(120)).Should().Be(t0.AddSeconds(60), "less than the mark (a busy child ended) is the new mark, no activity");
+        busy.LastBusy(t0.AddSeconds(150)).Should().Be(t0.AddSeconds(60), "1 s since the new mark is below the threshold");
+    }
+
+    [Theory]
+    [InlineData("1234 100\n", 12.34)]
+    [InlineData("0 100", 0.0)]
+    [InlineData("", null)]
+    [InlineData("sh: 1: getconf: not found", null)]
+    [InlineData("12 0", null)]
+    public void The_wsl_cpu_answer_is_read_as_processor_time(string output, double? seconds) =>
+        WslCpu.Parse(output).Should().Be(seconds is { } s ? TimeSpan.FromSeconds(s) : null);
+
+    [Fact]
+    public void The_wsl_cpu_script_sums_the_processor_time_of_the_processes_below_the_work_folder()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return; // /proc is read only on Linux (in WSL on a Windows workstation, by the daemon)
+        }
+
+        var folder = Directory.CreateTempSubdirectory("wslcpu").FullName;
+        try
+        {
+            using var worker = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh", ["-c", "end=$(($(date +%s) + 3)); while [ $(date +%s) -lt $end ]; do :; done"])
+                { WorkingDirectory = folder })!;
+            Thread.Sleep(1500);
+            var below = WslCpu.Read("sh", [], folder, TimeSpan.FromSeconds(10));
+            var elsewhere = WslCpu.Read("sh", [], folder + "-none", TimeSpan.FromSeconds(10));
+            worker.WaitForExit();
+
+            below.Should().BeGreaterThan(TimeSpan.FromMilliseconds(500), "the busy shell works in the folder");
+            elsewhere.Should().Be(TimeSpan.Zero, "no process works in a folder that does not exist");
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    [Fact]
+    public void The_cpu_time_of_a_process_tree_includes_its_own_process()
+    {
+        ProcessTree.CpuTime(Environment.ProcessId).Should().BeGreaterThan(TimeSpan.Zero, "this test process has worked");
+        ProcessTree.CpuTime(int.MaxValue - 7).Should().BeNull("a process that does not exist has no processor time");
     }
 
     [Fact]

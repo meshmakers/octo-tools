@@ -214,7 +214,8 @@ them.
 
 ```powershell
 # All test projects of a repository in a feature environment (or a lane: -branch branches/main);
-# leaves out the slow tests (Category Performance and Stress), as CI does
+# leaves out the slow tests (Category Performance and Stress), as CI does, and the load-sensitive ones (Category LoadSensitive),
+# as the repositories' local full suite does
 Invoke-OctoTestRun -env enum-null -repo construction-kit-engine
 
 # The same with the slow tests (wall-clock budget and memory-pressure tests)

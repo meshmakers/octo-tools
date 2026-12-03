@@ -237,8 +237,13 @@ public sealed partial class BuildQueue
         var watchIdle = !job.Legacy || step.Spec.UsesEvents;
         var attachedAt = DateTimeOffset.Now;
         var testLogs = step.Spec.Kind == BuildKind.Test ? new TestLogActivity(() => TestResultsFolder(job, step), started, _options.TestLogScanInterval) : null;
+        var idleTimeout = IdleTimeoutOf(job, step);
 
         bool Alive() => !step.ProcessGone && (process != null ? !process.HasExited : ProcessTree.IsAlive(pid, step.ProcessStart));
+
+        // A silent test run whose processes keep working is alive (AB#9812): its process tree, and the processes of its WSL
+        // snapshot while a WSL project runs.
+        var busy = step.Spec.Kind == BuildKind.Test ? new BusyActivity(() => StepCpu(step, Alive() ? pid : null), _options.BusyCpu, _options.CpuSampleInterval) : null;
 
         StepResult Ended(bool timedOut = false, bool canceled = false, bool idle = false) =>
             new(canceled || timedOut || idle ? -1 : BuildStepFiles.ReadExit(step.ExitFile), BuildStepFiles.ReadFrom(job.LogFile, step.LogOffset), timedOut,
@@ -286,7 +291,7 @@ public sealed partial class BuildQueue
             {
                 DateTimeOffset Output() => new[] { started, attachedAt, BuildStepFiles.LastWrite(job.LogFile) ?? started, BuildStepFiles.LastWrite(step.EventsFile) ?? started }.Max();
                 var last = Output();
-                if (now - last > _options.IdleTimeout && testLogs?.Last() is { } written && written > last)
+                if (now - last > idleTimeout && testLogs?.Last() is { } written && written > last)
                 {
                     // dotnet test and ng write only into the per-project test logs (AB#9417).
                     last = written;
@@ -294,13 +299,19 @@ public sealed partial class BuildQueue
 
                 // The throttled scan can be up to TestLogScanInterval old: before that value terminates the run, scan again.
                 // Output and events written while the scan ran count as well.
-                if (now - last > _options.IdleTimeout && testLogs != null)
+                if (now - last > idleTimeout && testLogs != null)
                 {
                     var fresh = testLogs.Last(force: true);
                     last = new[] { last, fresh ?? last, Output() }.Max();
                 }
 
-                if (now - last > _options.IdleTimeout)
+                // Processor time is read only while the run is quiet, at most every CpuSampleInterval (AB#9812).
+                if (busy != null && now - last > _options.CpuSampleInterval && busy.LastBusy(now) is { } worked && worked > last)
+                {
+                    last = worked;
+                }
+
+                if (now - last > idleTimeout)
                 {
                     await TerminateAsync();
                     return Ended(idle: true);
@@ -520,17 +531,63 @@ public sealed partial class BuildQueue
         }
     }
 
-    /// <summary>What the idle watchdog watched, for the outcome of a step it terminated.</summary>
+    /// <summary>
+    ///     The idle limit of a step (AB#9812): a test run's idleTimeoutMinutes, else tests.idleTimeoutMinutes of devstack.yaml,
+    ///     else <see cref="BuildQueueOptions.IdleTimeout"/>; a build always the latter.
+    /// </summary>
+    private TimeSpan IdleTimeoutOf(BuildJob job, StepRun step)
+    {
+        if (step.Spec.Kind != BuildKind.Test)
+        {
+            return _options.IdleTimeout;
+        }
+
+        int? minutes;
+        try
+        {
+            minutes = job.Request.IdleTimeoutMinutes ?? _store.Load().Tests?.IdleTimeoutMinutes;
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or YamlDotNet.Core.YamlException)
+        {
+            minutes = job.Request.IdleTimeoutMinutes;
+        }
+
+        return minutes is > 0 ? TimeSpan.FromMinutes(minutes.Value) : _options.IdleTimeout;
+    }
+
+    /// <summary>
+    ///     The processor time of a test step's processes: its process tree (<paramref name="pid"/>, null when it is gone) plus,
+    ///     while a project runs in WSL, the processes of the run's WSL snapshot. Null when neither can be read.
+    /// </summary>
+    private TimeSpan? StepCpu(StepRun step, int? pid)
+    {
+        var tree = pid is { } root ? ProcessTree.CpuTime(root) : null;
+        var events = step.Read(false);
+        TimeSpan? wsl = null;
+        if (events.WslDistro is { } distro && events.WslWorkPath is { } workPath &&
+            events.RunningTestProjects.Any(r => r.Host?.StartsWith("wsl:", StringComparison.Ordinal) == true))
+        {
+            wsl = _options.WslCpu(distro, workPath);
+        }
+
+        return tree == null && wsl == null ? null : (tree ?? TimeSpan.Zero) + (wsl ?? TimeSpan.Zero);
+    }
+
+    /// <summary>
+    ///     What the idle watchdog watched, for the outcome of a step it terminated, and how to raise the limit (AB#9812); the
+    ///     outcome names the test project that ran ("X terminated while it ran") on its own.
+    /// </summary>
     private string IdleSummary(BuildJob job, StepRun step)
     {
-        var minutes = _options.IdleTimeout.TotalMinutes.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+        var minutes = IdleTimeoutOf(job, step).TotalMinutes.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
         if (step.Spec.Kind != BuildKind.Test)
         {
             return $"no output and no build event for {minutes} min; the build was terminated";
         }
 
         var folder = TestResultsFolder(job, step) ?? "<lane>/logFiles/test-results/<repo>";
-        return $"no output, no test event and no write to the test logs under {folder} for {minutes} min; the test run was terminated";
+        return $"no output, no test event, no write to the test logs under {folder} and no processor time of the test processes for {minutes} min " +
+               "(idleTimeoutMinutes of lane_test/base_test or tests.idleTimeoutMinutes raises the limit); the test run was terminated";
     }
 
     // ---------- test lock ----------
