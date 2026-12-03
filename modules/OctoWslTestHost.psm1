@@ -12,14 +12,17 @@ $script:DefaultSdkMajor = '10'
 $script:MongoToolsVersion = '100.20.1'
 
 # The one place that starts wsl.exe. Returns { ExitCode; Output } with the output as UTF-8 text (WSL_UTF8=1 makes
-# wsl.exe's own messages UTF-8 too; without it they are UTF-16). $null output on a missing wsl.exe.
+# wsl.exe's own messages UTF-8 too; without it they are UTF-16). $null output on a missing wsl.exe. WSLENV is emptied
+# for the call, so no Windows variable crosses into the distro: the run passes the values it needs by name (env).
 function Invoke-OctoWslExe {
     param(
         [Parameter(Mandatory = $true)] [string[]]$arguments,
         [string]$logFile = ''
     )
     $saved = $env:WSL_UTF8
+    $savedWslEnv = $env:WSLENV
     $env:WSL_UTF8 = '1'
+    $env:WSLENV = ''
     try {
         if ($logFile) {
             & wsl.exe @arguments *>> $logFile
@@ -28,7 +31,10 @@ function Invoke-OctoWslExe {
         $output = & wsl.exe @arguments 2>&1 | ForEach-Object { [string]$_ }
         return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = (($output | Where-Object { $null -ne $_ }) -join "`n") }
     }
-    finally { $env:WSL_UTF8 = $saved }
+    finally {
+        $env:WSL_UTF8 = $saved
+        $env:WSLENV = $savedWslEnv
+    }
 }
 
 function Test-OctoWslAvailable {
@@ -169,13 +175,16 @@ function Test-OctoWslTestHost {
         $reason = $wsl.Reason
         & $add 'wsl' 'notAvailable' "not available: $($wsl.Reason)"
     }
-    else {
-        $distros = Get-OctoWslDistros
-        if ($null -eq $distros) {
-            $reason = 'wsl.exe -l failed: WSL is not set up'
-            & $add 'distro' 'missing' "$reason (no distro list)"
-        }
-        elseif ($distros -notcontains $distro) {
+    $distros = $null
+    if ($available) { $distros = Get-OctoWslDistros }
+    if ($available -and $null -eq $distros) {
+        # Windows ships a wsl.exe stub also without WSL: a failing distro list means WSL is not set up at all.
+        $available = $false
+        $reason = 'WSL is not set up (wsl.exe -l failed, no distro list)'
+        & $add 'wsl' 'notAvailable' "not available: $reason"
+    }
+    elseif ($available) {
+        if ($distros -notcontains $distro) {
             $reason = "distro $distro is not installed"
             & $add 'distro' 'missing' "$distro is not installed (installed: $(if ($distros.Count) { $distros -join ', ' } else { 'none' }))"
         }
@@ -419,8 +428,13 @@ function Remove-OctoWslLaneFolder {
     $errors = [System.Collections.Generic.List[string]]::new()
     $entries = @(Read-OctoWslLaneFolders -lanePath $lanePath)
     if ($entries.Count -eq 0 -or -not (Test-OctoWslAvailable).Available) { return [pscustomobject]@{ Removed = @(); Errors = @() } }
+    # Only this lane's own folders: a key is <name>-<hash of this lane's path>, never '.', '..' or another lane's key.
+    $suffix = '-' + ((Get-OctoWslLaneKey -lanePath $lanePath) -split '-')[-1]
     foreach ($entry in $entries) {
-        if ([string]$entry.laneKey -notmatch '^[A-Za-z0-9._-]+$') { $errors.Add("refused to delete the WSL folder of lane key '$($entry.laneKey)'"); continue }
+        $key = [string]$entry.laneKey
+        if ($key -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*-[0-9a-f]{8}$' -or -not $key.EndsWith($suffix, [StringComparison]::Ordinal)) {
+            $errors.Add("refused to delete the WSL folder of lane key '$key': it is not a folder of this lane"); continue
+        }
         $answer = Invoke-OctoWslExe -arguments @('-d', [string]$entry.distro, '-e', 'bash', '-c', 'rm -rf -- "$HOME/.octo-devstack/wsl/$1"', 'octo-wsl', [string]$entry.laneKey)
         if ($answer.ExitCode -eq 0) { $removed.Add("$($entry.distro):$($entry.folder)") }
         else { $errors.Add("WSL folder $($entry.folder) in $($entry.distro) not removed (exit $($answer.ExitCode)): $(($answer.Output -split "`n" | Select-Object -First 1))") }

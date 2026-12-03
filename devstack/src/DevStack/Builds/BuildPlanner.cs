@@ -522,12 +522,6 @@ internal sealed class BuildPlanner(
     // ---------- kinds ----------
 
     /// <summary>
-    ///     A test run: one Invoke-OctoTestRun call for a repository of an environment or a lane. Nothing is dry-run here; the
-    ///     cmdlet's plan event names the test projects. The services of the target stack (the environment's slot, else the
-    ///     default slot) that run from the tested repository are stopped for the run - that needs the stack's lease, like a
-    ///     build with stopServices - and started again after it (<see cref="BuildQueue"/>).
-    /// </summary>
-    /// <summary>
     ///     The -wslDistro / -wslProject arguments of a test run (tests.wsl): testHost auto takes them from the configuration
     ///     (Windows, tests.wsl enabled, the repository listed), wsl asks for them also while tests.wsl is off, windows leaves
     ///     them out. The repository is matched by its folder name (or the name without 'octo-'). Note: what runs where.
@@ -594,6 +588,12 @@ internal sealed class BuildPlanner(
             "testHost windows runs all on Windows.");
     }
 
+    /// <summary>
+    ///     A test run: one Invoke-OctoTestRun call for a repository of an environment or a lane. Nothing is dry-run here; the
+    ///     cmdlet's plan event names the test projects. The services of the target stack (the environment's slot, else the
+    ///     default slot) that run from the tested repository are stopped for the run - that needs the stack's lease, like a
+    ///     build with stopServices - and started again after it (<see cref="BuildQueue"/>).
+    /// </summary>
     private PlannedBuild PlanTest(DevStackConfig config, string octoTools, BuildCapabilities caps, BuildRequest request, EnvironmentScope? scope)
     {
         if (string.IsNullOrWhiteSpace(request.Repo))

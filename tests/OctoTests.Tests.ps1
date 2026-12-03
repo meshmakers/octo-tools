@@ -1860,6 +1860,15 @@ Describe 'Invoke-OctoTestRun' {
             Should -Invoke -ModuleName OctoTests Sync-OctoWslSnapshot -Times 0
         }
 
+        It 'reports a run in which no project goes to WSL as a Windows run, without a wsl block' -Skip:(-not $IsWindows) {
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo sample-services -project Sample.UnitTests -lockPath $script:LockPath -wslDistro 'Ubuntu-24.04' -wslProject docker -Json)
+            @($script:Calls.Project) | Should -Be @('Sample.UnitTests')
+            $script:WslCalls.Count | Should -Be 0
+            $script:HostChecks.Count | Should -Be 0
+            $doc.data.wsl | Should -BeNullOrEmpty
+            ($doc.data.projects | Where-Object project -EQ 'Sample.UnitTests').host | Should -Be 'windows'
+        }
+
         It 'runs everything on Windows without -wslDistro' {
             $null = Invoke-OctoTestRun -branch branches/main -repo sample-services -lockPath $script:LockPath -Json
             $script:WslCalls.Count | Should -Be 0

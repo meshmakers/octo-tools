@@ -139,5 +139,7 @@ public sealed class TestRunWslTests
             "/home/dev/.octo-devstack/wsl/lane-1/octo-a", 1.3));
         BuildQueue.WslOf(System.Text.Json.Nodes.JsonNode.Parse("""{"wsl":null}""")!.AsObject()).Should().BeNull();
         BuildQueue.WslOf(null).Should().BeNull();
+        BuildQueue.WslOf(System.Text.Json.Nodes.JsonNode.Parse("""{"wsl":{"distro":"Ubuntu-24.04","projects":[],"head":null}}""")!.AsObject())
+            .Should().BeNull("a run in which no project went to WSL is a Windows run");
     }
 }

@@ -118,6 +118,32 @@ Describe 'Test-OctoWslTestHost' {
         $script:WslCalls.Count | Should -Be 0
     }
 
+    It 'says not available when the wsl.exe of Windows answers without WSL set up' {
+        Set-WslAnswers @{ list = [pscustomobject]@{ ExitCode = 1; Output = 'Windows Subsystem for Linux has no installed distributions.' } }
+        $report = Test-OctoWslTestHost -PassThru
+        $report.available | Should -BeFalse
+        $report.ok | Should -BeFalse
+        @($report.items).Count | Should -Be 1
+        $report.items[0].name | Should -Be 'wsl'
+        $report.items[0].state | Should -Be 'notAvailable'
+        $report.items[0].fix | Should -Match 'wsl --install'
+        $report.reason | Should -Match 'not set up'
+        @($script:WslCalls) | Should -Be @('-l -q')
+    }
+
+    It 'empties WSLENV for the wsl.exe call, so no Windows variable crosses into the distro, and restores it' -Skip:(-not $IsWindows) {
+        $saved = $env:WSLENV
+        try {
+            $env:WSLENV = 'OCTO_SECRET/u'
+            $script:SeenWslEnv = 'unset'
+            Mock -ModuleName OctoWslTestHost wsl.exe { $script:SeenWslEnv = [string]$env:WSLENV; $global:LASTEXITCODE = 0 }
+            $null = Invoke-OctoWslExe -arguments @('-l', '-q')
+            $script:SeenWslEnv | Should -Be ''
+            $env:WSLENV | Should -Be 'OCTO_SECRET/u'
+        }
+        finally { $env:WSLENV = $saved }
+    }
+
     It 'writes the report in the JSON envelope' {
         Set-WslAnswers
         $doc = (Test-OctoWslTestHost -Json) | ConvertFrom-Json
@@ -266,35 +292,42 @@ Describe 'Sync-OctoWslSnapshot' {
 Describe 'The WSL work folders of a lane' {
     It 'are recorded per distro and deleted with the lane, the marker after them' {
         $lane = Join-Path $TestDrive 'wt-feat'
-        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey 'feat-12345678'
-        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey 'feat-12345678'
-        Register-OctoWslLaneFolder -lanePath $lane -distro 'Debian' -laneKey 'feat-12345678'
+        $key = Get-OctoWslLaneKey -environment 'feat' -lanePath $lane
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey $key
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey $key
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Debian' -laneKey $key
         @(Read-OctoWslLaneFolders -lanePath $lane).Count | Should -Be 2
 
         $script:Removals = [System.Collections.Generic.List[string]]::new()
         Mock -ModuleName OctoWslTestHost Test-OctoWslAvailable { [pscustomobject]@{ Available = $true; Reason = $null } }
         Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { $script:Removals.Add($arguments -join ' '); [pscustomobject]@{ ExitCode = 0; Output = '' } }
         $result = Remove-OctoWslLaneFolder -lanePath $lane
-        @($result.Removed) | Should -Be @('Ubuntu-24.04:~/.octo-devstack/wsl/feat-12345678', 'Debian:~/.octo-devstack/wsl/feat-12345678')
+        @($result.Removed) | Should -Be @("Ubuntu-24.04:~/.octo-devstack/wsl/$key", "Debian:~/.octo-devstack/wsl/$key")
         @($result.Errors).Count | Should -Be 0
-        $script:Removals[0] | Should -Match '^-d Ubuntu-24\.04 -e bash -c rm -rf -- "\$HOME/\.octo-devstack/wsl/\$1" octo-wsl feat-12345678$'
+        $script:Removals[0] | Should -Be ('-d Ubuntu-24.04 -e bash -c rm -rf -- "$HOME/.octo-devstack/wsl/$1" octo-wsl ' + $key)
         Test-Path (Get-OctoWslMarkerPath -lanePath $lane) | Should -BeFalse
     }
 
-    It 'keeps the marker and names the folder when a removal fails, and never deletes an odd key' {
+    It 'keeps the marker and names the folder when a removal fails, and never deletes a key that is not this lane''s' {
         $lane = Join-Path $TestDrive 'wt-odd'
-        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey 'ok-1'
+        $own = Get-OctoWslLaneKey -environment 'odd' -lanePath $lane
+        $foreign = Get-OctoWslLaneKey -environment 'odd' -lanePath (Join-Path $TestDrive 'wt-other')
+        Register-OctoWslLaneFolder -lanePath $lane -distro 'Ubuntu-24.04' -laneKey $own
         $marker = Get-OctoWslMarkerPath -lanePath $lane
-        $entries = @(Get-Content $marker -Raw | ConvertFrom-Json) + @([pscustomobject]@{ distro = 'Ubuntu-24.04'; laneKey = '../..'; folder = 'x' })
+        $odd = foreach ($key in @('../..', '..', '.', $foreign, 'odd-1234567', ".-$(($own -split '-')[-1])")) { [pscustomobject]@{ distro = 'Ubuntu-24.04'; laneKey = $key; folder = 'x' } }
+        $entries = @(Get-Content $marker -Raw | ConvertFrom-Json) + @($odd)
         Set-Content -LiteralPath $marker -Value (ConvertTo-Json -InputObject $entries)
         Mock -ModuleName OctoWslTestHost Test-OctoWslAvailable { [pscustomobject]@{ Available = $true; Reason = $null } }
-        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { [pscustomobject]@{ ExitCode = 1; Output = 'Permission denied' } }
+        $script:Removals = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName OctoWslTestHost Invoke-OctoWslExe { $script:Removals.Add($arguments[-1]); [pscustomobject]@{ ExitCode = 1; Output = 'Permission denied' } }
         $result = Remove-OctoWslLaneFolder -lanePath $lane
-        @($result.Errors) | Should -HaveCount 2
-        $result.Errors -join ' ' | Should -Match "refused to delete the WSL folder of lane key '\.\./\.\.'"
+        @($result.Errors) | Should -HaveCount 7
+        foreach ($key in @('../..', '..', '.', $foreign, 'odd-1234567')) {
+            $result.Errors -join ' ' | Should -Match ("refused to delete the WSL folder of lane key '" + [regex]::Escape($key) + "': it is not a folder of this lane")
+        }
         $result.Errors -join ' ' | Should -Match 'not removed \(exit 1\): Permission denied'
         Test-Path $marker | Should -BeTrue
-        Should -Invoke -ModuleName OctoWslTestHost Invoke-OctoWslExe -Times 1 -Exactly
+        @($script:Removals) | Should -Be @($own)
     }
 
     It 'does nothing without a marker' {

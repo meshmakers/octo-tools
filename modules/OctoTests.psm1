@@ -2012,8 +2012,9 @@ function Invoke-OctoTestRun {
             }
         })
     $wslRunnable = @($runnable | Where-Object { $_.TestHost -ne 'windows' })
-    # The WSL part of the run: the distro, the projects, and (once synced) the commit it tested.
-    $wslState = if ($wslDistro) {
+    # The WSL part of the run: the distro, the projects, and (once synced) the commit it tested. A run where no project
+    # goes to WSL (e.g. -wslProject docker for a repository without container projects) is a Windows run: no wsl block.
+    $wslState = if ($wslDistro -and $wslRunnable.Count -gt 0) {
         [ordered]@{ distro = $wslDistro; projects = @($wslRunnable | ForEach-Object { $_.Project.Name }); head = $null; workPath = $null; laneKey = $null; snapshotSeconds = $null; sdk = $null }
     }
     else { $null }

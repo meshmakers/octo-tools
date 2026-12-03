@@ -1965,7 +1965,6 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
                (BuildPlanner.Str(catalogs["detail"]) is { Length: > 0 } detail ? $" - {SecretMask.MaskValue(detail)}" : "");
     }
 
-    /// <summary>The cmdlet's docker block, compact; null when the run needed no Docker or the octo-tools has no check.</summary>
     /// <summary>The WSL part of a test run from the cmdlet's -Json document (data.wsl); null for a run without WSL projects.</summary>
     internal static BuildTestWsl? WslOf(JsonObject? data)
     {
@@ -1975,9 +1974,15 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
         }
 
         var projects = (wsl["projects"] as JsonArray ?? []).Select(BuildPlanner.Str).OfType<string>().ToList();
+        if (projects.Count == 0)
+        {
+            return null; // no project went to WSL: a Windows run
+        }
+
         return new BuildTestWsl(distro, projects, BuildPlanner.Str(wsl["head"]), BuildPlanner.Str(wsl["workPath"]), Round(BuildPlanner.Num(wsl["snapshotSeconds"])));
     }
 
+    /// <summary>The cmdlet's docker block, compact; null when the run needed no Docker or the octo-tools has no check.</summary>
     internal static BuildTestDocker? DockerOf(JsonObject? data)
     {
         if (data?["docker"] is not JsonObject docker || BuildPlanner.Bool(docker["required"]) != true || BuildPlanner.Str(docker["check"]) is not { } check)
