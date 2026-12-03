@@ -61,8 +61,18 @@ public sealed partial class EnvironmentTests
             // As the cmdlet with -keepForeign: the lane's own items go, the foreign checkout and the marker stay.
             Directory.Delete(Path.Combine(folder, "octo-a"), true);
             File.Delete(Meshmakers.Octo.DevStack.Discovery.EnvironmentDiscovery.ManifestPath(folder));
-            return Task.FromResult(FakePwsh.Ok("Remove-OctoEnvironment",
-                $$"""{"success":true,"leftOver":[],"foreignCheckouts":[{"path":"{{folder}}/octo-x","kind":"worktree","dirty":false,"unpushed":3}],"keptUnpushedMarker":"{{folder}}/.octo/KEPT-UNPUSHED-WORK"}"""));
+            // Built with JsonObject, not string interpolation: a Windows temp path holds backslashes that are no valid JSON escapes.
+            var answer = new JsonObject
+            {
+                ["success"] = true,
+                ["leftOver"] = new JsonArray(),
+                ["foreignCheckouts"] = new JsonArray(new JsonObject
+                {
+                    ["path"] = $"{folder}/octo-x", ["kind"] = "worktree", ["dirty"] = false, ["unpushed"] = 3
+                }),
+                ["keptUnpushedMarker"] = $"{folder}/.octo/KEPT-UNPUSHED-WORK"
+            };
+            return Task.FromResult(FakePwsh.Ok("Remove-OctoEnvironment", answer.ToJsonString()));
         };
 
         var result = await Manager(queue, supervisor, store).RemoveAsync("agent-1", "ab1-one", false, Ct, keepForeign: true);

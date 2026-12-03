@@ -1604,6 +1604,11 @@ real ports and build in the real lanes. To use it from Claude Code:
 Restart tests (kill the development daemon while a build runs, start it again) belong there; the shared daemon follows
 the rule in "Restarting the daemon".
 
+On Windows the suite needs two machine settings: **Developer Mode** (Settings > System > For developers), because
+`SlotDataDropTests` creates symbolic links, which Windows otherwise allows only to administrators; and **Microsoft
+Defender exclusions** for the source root and `%TEMP%/devstack-tests`, because the real-time scanner holds the freshly
+written state files and makes random tests fail with `E_ACCESSDENIED` or "used by another process" (AB#10488).
+
 Tests assert behaviour, never wall-clock time: no fixed `Elapsed` budget, the injected `TimeProvider`
 (`FakeTimeProvider` in the tests) where the code decides by time, and condition-based waits with a generous bound
 elsewhere. The rules are in the octo-tools README, section "Timing in tests".
