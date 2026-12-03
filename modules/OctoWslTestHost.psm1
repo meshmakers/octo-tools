@@ -129,7 +129,7 @@ function Get-OctoWslSetupHint {
     # The one-line fix of an item (also in docs/running-tests.md, "WSL test host").
     param([Parameter(Mandatory = $true)] [string]$item, [string]$distro = $script:DefaultWslDistro, [string]$sdk = $script:DefaultSdkMajor)
     switch ($item) {
-        'wsl' { return 'install WSL 2 (wsl --install, as administrator) and restart Windows' }
+        'wsl' { return "install WSL 2 (wsl --install, as administrator) and restart Windows; with WSL installed but no distro: wsl --install -d $distro" }
         'distro' { return "wsl --install -d $distro, then open it once to create the user (or set tests.wsl.distro in devstack.yaml to an installed distro)" }
         'dotnet' { return "in WSL: curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel $($sdk.Split('.')[0]).0 --install-dir ~/.dotnet (dotnet must stay in the WSL file system)" }
         'docker' { return "Docker Desktop: Settings > Resources > WSL integration > enable it for $distro, Apply & restart" }
@@ -180,7 +180,7 @@ function Test-OctoWslTestHost {
     if ($available -and $null -eq $distros) {
         # Windows ships a wsl.exe stub also without WSL: a failing distro list means WSL is not set up at all.
         $available = $false
-        $reason = 'WSL is not set up (wsl.exe -l failed, no distro list)'
+        $reason = 'WSL is not set up or has no distro (wsl.exe -l failed, no distro list)'
         & $add 'wsl' 'notAvailable' "not available: $reason"
     }
     elseif ($available) {

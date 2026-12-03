@@ -126,7 +126,7 @@ Describe 'Test-OctoWslTestHost' {
         @($report.items).Count | Should -Be 1
         $report.items[0].name | Should -Be 'wsl'
         $report.items[0].state | Should -Be 'notAvailable'
-        $report.items[0].fix | Should -Match 'wsl --install'
+        $report.items[0].fix | Should -Match 'wsl --install -d Ubuntu-24.04'
         $report.reason | Should -Match 'not set up'
         @($script:WslCalls) | Should -Be @('-l -q')
     }
