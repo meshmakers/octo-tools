@@ -709,6 +709,14 @@ processes, with one merged result that fails when any file fails (exit code 1):
 ./tests/Invoke-ParallelPester.ps1 -ThrottleLimit 4   # fewer processes on a busy machine
 ```
 
+**Supported platforms**: Windows (also with a German locale and a checkout with `core.autocrlf=true`), macOS and
+Linux (the `pester` workflow of GitHub). The whole suite passes on each; a test that cannot run on a platform skips
+with an explicit condition and a reason. Patterns for Windows (AB#10490): compare text files with `\r\n` normalized
+(a CRLF checkout of an LF file), clear the read-only attribute of git objects in a file-level `TestDrive` in
+`AfterAll` (`Clear-TestDriveReadOnly`), and mock the module's wrapper of an external tool (`Invoke-OctoNpm`,
+`Invoke-OctoDotnetTest`) instead of the tool itself - on Windows `npm` is `npm.ps1`, which a mock named `npm` does not
+replace.
+
 Slow although nothing changed? Look at your temp folder (`[IO.Path]::GetTempPath()`): PowerShell's file cmdlets get
 slow below a folder with tens of thousands of entries. The tests keep their fixtures in Pester's `TestDrive` for
 that reason.

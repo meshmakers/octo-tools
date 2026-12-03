@@ -97,6 +97,12 @@ BeforeAll {
 
 AfterAll {
     foreach ($key in $script:SavedEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $script:SavedEnv[$key]) }
+    # Git for Windows writes the files below .git/objects read-only; Pester removes this file's TestDrive with
+    # [IO.Directory]::Delete, which cannot delete a read-only file on Windows, and the container fails although every
+    # test passed (AB#10049, AB#10490). Same as Clear-TestDriveReadOnly in OctoEnvironment.TestHelpers.ps1.
+    if ($TestDrive -and (Test-Path -LiteralPath $TestDrive)) {
+        Get-ChildItem -LiteralPath $TestDrive -Recurse -Force -File -Attributes ReadOnly -ErrorAction SilentlyContinue | ForEach-Object { $_.IsReadOnly = $false }
+    }
 }
 
 Describe 'Test-OctoBuildChain: clean lane' {

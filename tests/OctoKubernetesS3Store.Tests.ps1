@@ -23,8 +23,10 @@ Describe 'Store facts and manifests' {
 
     It 'keeps the manifest, the kind port mapping and the facts in step' {
         $i = Get-OctoKubernetesS3StoreInfo
-        $manifest = Get-Content (Join-Path $kubernetesDir 'infra/s3-store.yaml') -Raw
-        $kind = Get-Content (Join-Path $kubernetesDir 'kind-cluster.yaml') -Raw
+        # Line endings as committed (LF): a checkout with core.autocrlf=true has CRLF, and (?m)$ does not match before
+        # the carriage return (AB#10490).
+        $manifest = (Get-Content (Join-Path $kubernetesDir 'infra/s3-store.yaml') -Raw) -replace "`r`n", "`n"
+        $kind = (Get-Content (Join-Path $kubernetesDir 'kind-cluster.yaml') -Raw) -replace "`r`n", "`n"
         $manifest | Should -Match "(?m)^  name: $($i.ServiceName)$"
         $manifest | Should -Match "nodePort: $($i.NodePort)"
         $manifest | Should -Match "-bucket=$($i.Bucket)"
