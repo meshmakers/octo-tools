@@ -243,7 +243,10 @@ public sealed partial class BuildQueue
 
         // A silent test run whose processes keep working is alive (AB#9812): its process tree, and the processes of its WSL
         // snapshot while a WSL project runs.
-        var busy = step.Spec.Kind == BuildKind.Test ? new BusyActivity(() => StepCpu(step, Alive() ? pid : null), _options.BusyCpu, _options.CpuSampleInterval) : null;
+        BackgroundProbe? wslProbe = null;
+        var busy = step.Spec.Kind == BuildKind.Test
+            ? new BusyActivity(() => StepCpu(step, Alive() ? pid : null, ref wslProbe), _options.BusyCpu, _options.CpuSampleInterval)
+            : null;
 
         StepResult Ended(bool timedOut = false, bool canceled = false, bool idle = false) =>
             new(canceled || timedOut || idle ? -1 : BuildStepFiles.ReadExit(step.ExitFile), BuildStepFiles.ReadFrom(job.LogFile, step.LogOffset), timedOut,
@@ -556,18 +559,27 @@ public sealed partial class BuildQueue
     }
 
     /// <summary>
-    ///     The processor time of a test step's processes: its process tree (<paramref name="pid"/>, null when it is gone) plus,
-    ///     while a project runs in WSL, the processes of the run's WSL snapshot. Null when neither can be read.
+    ///     The processes whose processor time is no sign of a working test (AB#9812): the docker CLI that the cmdlet's container
+    ///     limiter starts every second, and the console hosts.
     /// </summary>
-    private TimeSpan? StepCpu(StepRun step, int? pid)
+    private static readonly IReadOnlySet<string> NoTestWork = new HashSet<string>(["docker", "conhost"], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     The processor time of a test step's test processes: the descendants of its root (<paramref name="pid"/>, null when
+    ///     it is gone) without the root itself - the pwsh of Invoke-OctoTestRun, whose docker limiter works every second also
+    ///     in a hung run - and without <see cref="NoTestWork"/>; plus, while a project runs in WSL, the processes of the run's
+    ///     WSL snapshot, read in the background (<see cref="BackgroundProbe"/>). Null when neither can be read.
+    /// </summary>
+    private TimeSpan? StepCpu(StepRun step, int? pid, ref BackgroundProbe? wslProbe)
     {
-        var tree = pid is { } root ? ProcessTree.CpuTime(root) : null;
+        var tree = pid is { } root ? ProcessTree.CpuTime(root, includeRoot: false, NoTestWork) : null;
         var events = step.Read(false);
         TimeSpan? wsl = null;
         if (events.WslDistro is { } distro && events.WslWorkPath is { } workPath &&
             events.RunningTestProjects.Any(r => r.Host?.StartsWith("wsl:", StringComparison.Ordinal) == true))
         {
-            wsl = _options.WslCpu(distro, workPath);
+            wslProbe ??= new BackgroundProbe(() => _options.WslCpu(distro, workPath));
+            wsl = wslProbe.Value();
         }
 
         return tree == null && wsl == null ? null : (tree ?? TimeSpan.Zero) + (wsl ?? TimeSpan.Zero);

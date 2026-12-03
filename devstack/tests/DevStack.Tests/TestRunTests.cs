@@ -939,7 +939,8 @@ public sealed class TestRunTests : IDisposable
     ///     script: on a loaded machine pwsh may take longer to start than the idle limit, and that start is not what these
     ///     tests are about.
     /// </summary>
-    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null) : IBuildLauncher
+    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null, bool lightRootWork = false)
+        : IBuildLauncher
     {
         public List<int> Pids { get; } = [];
 
@@ -966,10 +967,15 @@ public sealed class TestRunTests : IDisposable
 
             var json = FakePwsh.Ok("Invoke-OctoTestRun", Passed).Output.Trim();
             var steps = (int)Math.Ceiling(seconds / 0.2);
-            // busy: silent, but the process works (AB#9812) - a loop until the time is up instead of sleeping.
+            // busy: silent, but a child process (as the test host is) works until the time is up (AB#9812). lightRootWork: the
+            // root does light periodic work, as the cmdlet's docker limiter does in a hung run - no sign of a working test.
+            var secondsText = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var burn = $"$end = [DateTime]::UtcNow.AddSeconds({secondsText}); $n = 0; while ([DateTime]::UtcNow -lt $end) {{ $n++ }}";
             var wait = busy
-                ? $"$end = [DateTime]::UtcNow.AddSeconds({seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}); $n = 0; while ([DateTime]::UtcNow -lt $end) {{ $n++ }}"
-                : $"for ($i = 0; $i -lt {steps}; $i++) {{ Start-Sleep -Milliseconds 200 }}";
+                ? $"& ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -NoProfile -NonInteractive -Command {TestProcess.PwshLiteral(burn)}"
+                : lightRootWork
+                    ? $"for ($i = 0; $i -lt {steps}; $i++) {{ $null = Get-Command pwsh -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 200 }}"
+                    : $"for ($i = 0; $i -lt {steps}; $i++) {{ Start-Sleep -Milliseconds 200 }}";
             var script = string.Join("; ", [
                 $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(plan)} + [char]10)",
                 ..started.Select(e => $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(e)} + [char]10)"),
@@ -1096,6 +1102,22 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
+    public async Task A_hung_run_whose_root_does_light_periodic_work_is_still_terminated()
+    {
+        // The pwsh of Invoke-OctoTestRun runs the docker limiter every second also while the test host hangs: its processor
+        // time is no sign of a working test (Kassandra, AB#9812).
+        var launcher = new QuietTestLauncher(_checkout.Lane, 20, writeTestLog: false, lightRootWork: true);
+        var queue = Create(launcher: launcher, idleTimeout: TimeSpan.FromSeconds(3), busyCpu: TimeSpan.FromMilliseconds(100),
+            cpuSampleInterval: TimeSpan.FromMilliseconds(250));
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be("failed", "the root's own work does not keep a hung run alive");
+        done.Outcome!.FailedStep.Should().Be("timeout");
+    }
+
+    [Fact]
     public async Task A_silent_wsl_project_counts_the_processor_time_of_its_snapshot_processes()
     {
         // The Windows side of a WSL run (pwsh, wsl.exe) sleeps; the processes in the distro work: their processor time grows.
@@ -1127,19 +1149,48 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
-    public void Busy_activity_marks_a_moment_only_when_enough_processor_time_was_used_since_the_last_mark()
+    public void Busy_activity_counts_only_processor_time_used_within_one_sample_interval()
     {
-        var values = new Queue<TimeSpan?>([TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10.5), TimeSpan.FromSeconds(12.5), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)]);
+        var values = new Queue<TimeSpan?>([
+            TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(11.5), TimeSpan.FromSeconds(13), TimeSpan.FromSeconds(15.5), null,
+            TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(9)
+        ]);
         var busy = new BusyActivity(() => values.Dequeue(), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(30));
         var t0 = new DateTimeOffset(2026, 12, 3, 20, 0, 0, TimeSpan.Zero);
 
         busy.LastBusy(t0).Should().BeNull("the first sample is the mark");
         busy.LastBusy(t0.AddSeconds(10)).Should().BeNull("within the sample interval nothing is read");
-        busy.LastBusy(t0.AddSeconds(30)).Should().BeNull("0.5 s since the mark is below the threshold");
-        busy.LastBusy(t0.AddSeconds(60)).Should().Be(t0.AddSeconds(60), "2.5 s since the mark: busy");
-        busy.LastBusy(t0.AddSeconds(90)).Should().Be(t0.AddSeconds(60), "an unreadable sample keeps the last value");
-        busy.LastBusy(t0.AddSeconds(120)).Should().Be(t0.AddSeconds(60), "less than the mark (a busy child ended) is the new mark, no activity");
-        busy.LastBusy(t0.AddSeconds(150)).Should().Be(t0.AddSeconds(60), "1 s since the new mark is below the threshold");
+        busy.LastBusy(t0.AddSeconds(30)).Should().BeNull("1.5 s in one interval is below the threshold");
+        busy.LastBusy(t0.AddSeconds(60)).Should().BeNull("again 1.5 s: light work never adds up over intervals (3 s since the first mark)");
+        busy.LastBusy(t0.AddSeconds(90)).Should().Be(t0.AddSeconds(90), "2.5 s within one interval: busy");
+        busy.LastBusy(t0.AddSeconds(120)).Should().Be(t0.AddSeconds(90), "an unreadable sample keeps the last value");
+        busy.LastBusy(t0.AddSeconds(150)).Should().Be(t0.AddSeconds(90), "less than the mark (a busy child ended) is the new mark, no activity");
+        busy.LastBusy(t0.AddSeconds(300)).Should().Be(t0.AddSeconds(90), "a mark older than two intervals is a new start, not activity");
+        busy.LastBusy(t0.AddSeconds(330)).Should().Be(t0.AddSeconds(330), "5 s within one interval: busy");
+    }
+
+    [Fact]
+    public async Task A_background_probe_answers_at_once_with_the_last_finished_value()
+    {
+        using var gate = new SemaphoreSlim(0);
+        var calls = 0;
+        var probe = new BackgroundProbe(() =>
+        {
+            gate.Wait(TimeSpan.FromSeconds(10));
+            return TimeSpan.FromSeconds(++calls);
+        });
+
+        probe.Value().Should().BeNull("the first probe still runs: no value yet, and the caller does not wait for it");
+        probe.Value().Should().BeNull("no second probe starts while one runs");
+        gate.Release();
+        await probe.Settled;
+        probe.Value().Should().Be(TimeSpan.FromSeconds(1), "the finished probe's value; a new probe starts");
+        gate.Release();
+        await probe.Settled;
+        probe.Value().Should().Be(TimeSpan.FromSeconds(2));
+        gate.Release();
+        await probe.Settled;
+        calls.Should().Be(3);
     }
 
     [Theory]

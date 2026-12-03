@@ -140,9 +140,11 @@ public static class ProcessTree
 
     /// <summary>
     ///     The processor time the process and its living descendants used so far (AB#9812: the idle watchdog's look at a silent
-    ///     but busy test run). Null when the root is gone; a descendant that cannot be read (exited, other user) adds nothing.
+    ///     but busy test run). <paramref name="includeRoot"/> false leaves the root out, <paramref name="excludedNames"/> the
+    ///     processes of these names (without extension, case-insensitive). Null when the root is gone; a descendant that
+    ///     cannot be read (exited, other user) adds nothing.
     /// </summary>
-    public static TimeSpan? CpuTime(int root)
+    public static TimeSpan? CpuTime(int root, bool includeRoot = true, IReadOnlySet<string>? excludedNames = null)
     {
         if (!IsAlive(root))
         {
@@ -150,11 +152,16 @@ public static class ProcessTree
         }
 
         var total = TimeSpan.Zero;
-        foreach (var pid in Descendants(root))
+        foreach (var pid in Descendants(root).Where(p => includeRoot || p != root))
         {
             try
             {
                 using var p = Process.GetProcessById(pid);
+                if (excludedNames != null && excludedNames.Contains(p.ProcessName))
+                {
+                    continue;
+                }
+
                 total += p.TotalProcessorTime;
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)

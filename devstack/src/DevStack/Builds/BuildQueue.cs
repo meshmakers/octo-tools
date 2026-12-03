@@ -699,7 +699,7 @@ public sealed partial class BuildQueue : IBuildGuard
         static string Key(BuildRequest r) => string.Join('\n', r.Owner.Trim().ToLowerInvariant(), r.Environment ?? "", r.Checkout?.Trim() ?? "",
             r.Repo?.Trim().ToLowerInvariant() ?? "", string.Join(',', r.Projects.Select(p => p.Trim().ToLowerInvariant()).Where(p => p.Length > 0).Order()),
             r.Filter?.Trim() ?? "", r.RerunFailed, r.IncludeSlow, r.Configuration ?? "",
-            string.IsNullOrWhiteSpace(r.TestHost) ? "auto" : r.TestHost.Trim().ToLowerInvariant());
+            string.IsNullOrWhiteSpace(r.TestHost) ? "auto" : r.TestHost.Trim().ToLowerInvariant(), r.IdleTimeoutMinutes?.ToString() ?? "");
 
         var key = Key(request);
         return _jobs.Values.Where(j => j.Request.Kind == BuildKind.Test && j.State is "queued" or "running" && Key(j.Request) == key)

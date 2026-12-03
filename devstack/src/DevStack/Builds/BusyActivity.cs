@@ -6,15 +6,17 @@ namespace Meshmakers.Octo.DevStack.Builds;
 /// <summary>
 ///     The idle watchdog's look at the processor time of a step's processes (AB#9812): a test run that prints nothing for a
 ///     long time (one long test, a slow fixture) but whose processes keep working is alive. Every <paramref name="interval"/>
-///     the processor time is read; each time it grew by at least <paramref name="threshold"/> since the last mark, that moment
-///     counts as activity. A hung run (a deadlock, a wait that never ends) uses next to no processor time and is still ended
-///     when nothing else moved for the idle time.
+///     the processor time is read; when it grew by at least <paramref name="threshold"/> within that one sample interval,
+///     that moment counts as activity - a rate, so the light periodic work of a hung run (background threads, the docker
+///     limiter) never adds up to activity over time. A hung run (a deadlock, a wait that never ends) is still ended when
+///     nothing else moved for the idle time.
 /// </summary>
 internal sealed class BusyActivity(Func<TimeSpan?> cpu, TimeSpan threshold, TimeSpan interval)
 {
     private readonly Lock _sync = new();
     private DateTimeOffset _sampledAt = DateTimeOffset.MinValue;
     private TimeSpan? _mark;
+    private DateTimeOffset _markAt = DateTimeOffset.MinValue;
     private DateTimeOffset? _busyAt;
 
     /// <summary>The processor time at the last mark (for the outcome of a terminated step).</summary>
@@ -59,18 +61,16 @@ internal sealed class BusyActivity(Func<TimeSpan?> cpu, TimeSpan threshold, Time
                 return _busyAt;
             }
 
-            if (_mark is not { } mark || current < mark)
-            {
-                _mark = current;
-                return _busyAt;
-            }
-
-            if (current - mark >= threshold)
+            // Every sample is the next mark: only what was used within one interval counts. A mark older than two intervals
+            // (the run printed meanwhile, nothing was sampled) is a new start, never activity.
+            var fresh = _mark is { } mark && current >= mark && now - _markAt <= interval + interval;
+            if (fresh && current - _mark!.Value >= threshold)
             {
                 _busyAt = now;
-                _mark = current;
             }
 
+            _mark = current;
+            _markAt = now;
             return _busyAt;
         }
     }
@@ -154,4 +154,57 @@ internal static class WslCpu
     /// <summary>The processor time of a WSL run's processes in <paramref name="distro"/> below <paramref name="workPath"/>.</summary>
     public static TimeSpan? Of(string distro, string workPath) =>
         Read("wsl.exe", ["-d", distro, "-e"], workPath, TimeSpan.FromSeconds(15));
+}
+
+/// <summary>
+///     Runs a slow probe (wsl.exe) off the caller's thread (AB#9812): <see cref="Value"/> answers at once with the last value
+///     a finished probe read (null before the first) and starts the next probe when none runs, so the watchdog loop never
+///     waits for the distro.
+/// </summary>
+internal sealed class BackgroundProbe(Func<TimeSpan?> probe)
+{
+    private readonly Lock _sync = new();
+    private Task? _running;
+    private TimeSpan? _last;
+
+    public TimeSpan? Value()
+    {
+        lock (_sync)
+        {
+            if (_running == null || _running.IsCompleted)
+            {
+                _running = Task.Run(() =>
+                {
+                    TimeSpan? value = null;
+                    try
+                    {
+                        value = probe();
+                    }
+                    catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                    {
+                        // No value this time.
+                    }
+
+                    lock (_sync)
+                    {
+                        _last = value ?? _last;
+                    }
+                });
+            }
+
+            return _last;
+        }
+    }
+
+    /// <summary>For tests: waits for the running probe.</summary>
+    internal Task Settled
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _running ?? Task.CompletedTask;
+            }
+        }
+    }
 }
