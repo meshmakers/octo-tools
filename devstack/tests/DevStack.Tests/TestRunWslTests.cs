@@ -100,7 +100,7 @@ public sealed class TestRunWslTests
     [Fact]
     public void Without_repos_in_the_file_the_built_in_list_applies()
     {
-        BuildPlanner.WslArguments(Config(true), "octo-construction-kit-engine", "construction-kit-engine", null, true, true, Tools).Arguments
+        BuildPlanner.WslArguments(Config(true), "octo-construction-kit-engine-mongodb", "construction-kit-engine-mongodb", null, true, true, Tools).Arguments
             .Should().Equal("-wslDistro 'Ubuntu-24.04'", "-wslProject 'docker'");
         BuildPlanner.WslArguments(Config(true, new Dictionary<string, List<string>>()), "octo-construction-kit-engine", "x", null, true, true, Tools).Arguments
             .Should().BeEmpty("an empty list in the file is the developer's choice");

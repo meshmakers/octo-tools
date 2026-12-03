@@ -832,7 +832,8 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
 On a Windows workstation the test projects that start containers can run in a WSL 2 distro instead of on Windows: Docker
 Desktop's port forwarding to Windows drops container connections under load in long suites, the same suite inside WSL
 talks to the engine from the Linux side. `tests.wsl` in `devstack.yaml` turns it on (off by default; the built-in list
-names the repositories whose integration projects run there). Everything else of a run stays on Windows.
+names the repositories whose integration projects run there: engine-mongodb and asset-repo; the engine repository has no
+project that starts containers). Everything else of a run stays on Windows.
 
 One-time setup (`setup_check` lists each item as `WSL <name>` with its fix; its rule is octo-tools' `Test-OctoWslTestHost`):
 
@@ -850,8 +851,8 @@ One-time setup (`setup_check` lists each item as `WSL <name>` with its fix; its 
 5. **rsync**: `sudo apt-get install -y rsync` (the Ubuntu image has it).
 
 Then set `tests.wsl.enabled: true` in `devstack.yaml` and run `setup_check`: while it is enabled a missing item is
-`fail` (a WSL run would fail), while it is off only `warn`. On macOS and Linux the section says "not available" and
-nothing else changes. No further step in WSL: no clone, no copy, no shell - `lane_test` does the rest.
+`fail` (a WSL run would fail), while it is off only `warn`. A first item `WSL test host` says whether `tests.wsl` is
+enabled (and why nothing was checked, if so). On macOS and Linux it says "not available" and nothing else changes. No further step in WSL: no clone, no copy, no shell - `lane_test` does the rest.
 
 How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`, which the daemon passes):
 
@@ -859,7 +860,8 @@ How a run works (`Invoke-OctoTestRun -wslDistro <distro> -wslProject <projects>`
   the tested repository when `tests.wsl.enabled` is true on Windows; `windows` runs every project on Windows (comparison,
   fallback), `wsl` runs the listed projects in WSL also while `tests.wsl` is off. A repository not listed runs as before.
   The queued answer's note says what runs where.
-- **What is tested**: exactly the repository's `HEAD` commit. A work tree with changes (untracked files included) fails the
+- **What is tested**: exactly the repository's `HEAD` commit (for a consumer repository of the lane, which has no branch,
+  the base commit it is checked out at). A work tree with changes (untracked files included) fails the
   run before anything starts (`failedStep: wsl`) - commit first, or run with `testHost: windows`. The snapshot is
   `git archive` of `HEAD` (line endings as stored in git, as on CI), synced by content into
   `~/.octo-devstack/wsl/<lane>-<hash>/<repo>` in the distro: unchanged files keep their timestamps, so the build there

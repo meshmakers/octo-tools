@@ -180,6 +180,7 @@ public sealed class SetupCheckWslTests : IDisposable
         var wsl = ConfigStore.BuiltIn.Tests.Wsl;
         wsl.Enabled.Should().BeFalse("WSL needs the one-time setup first");
         wsl.Distro.Should().Be(WslTestsConfig.DefaultDistro);
-        wsl.Repos.Should().ContainKeys("octo-construction-kit-engine-mongodb", "octo-construction-kit-engine", "octo-asset-repo-services");
+        wsl.Repos.Should().ContainKeys("octo-construction-kit-engine-mongodb", "octo-asset-repo-services");
+        wsl.Repos.Should().NotContainKey("octo-construction-kit-engine", "the engine has no test project that starts containers");
     }
 }

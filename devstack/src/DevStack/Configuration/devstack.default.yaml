@@ -60,7 +60,6 @@ tests:
     distro: Ubuntu-24.04
     repos:
       octo-construction-kit-engine-mongodb: [docker]
-      octo-construction-kit-engine: [docker]
       octo-asset-repo-services: [docker]
 
 # Environment variables builds need, by name only (setup_check names a missing one; AB#9464). Never put a value here:
