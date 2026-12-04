@@ -133,6 +133,13 @@ public sealed class DevStackConfig
 public sealed class TestsConfig
 {
     public WslTestsConfig Wsl { get; set; } = new();
+
+    /// <summary>
+    ///     AB#9812: how long a test run may print nothing, write no test log and use no processor time (its own processes and,
+    ///     for WSL projects, those of its snapshot) before the idle watchdog ends it as hung; null = 20. lane_test and base_test
+    ///     take idleTimeoutMinutes per run.
+    /// </summary>
+    public int? IdleTimeoutMinutes { get; set; }
 }
 
 /// <summary>

@@ -54,6 +54,8 @@ diskSpace:
 # the one-time setup that setup_check checks (distro, .NET SDK in WSL, Docker WSL integration, mongodump, rsync).
 # repos: per repository the project names, or `docker` for every project that starts containers (Testcontainers). A
 # repository not listed runs on Windows; lane_test testHost=windows runs everything on Windows for one run.
+# tests.idleTimeoutMinutes (not set: 20): how long a test run may print nothing, write no test log and use no processor
+# time before the idle watchdog ends it as hung (AB#9812); lane_test/base_test idleTimeoutMinutes overrides it per run.
 tests:
   wsl:
     enabled: false

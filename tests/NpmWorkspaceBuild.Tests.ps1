@@ -87,10 +87,11 @@ Describe 'Invoke-OctoNpmWorkspaceBuild' {
     BeforeEach {
         $script:calls = [System.Collections.Generic.List[string]]::new()
         $script:failOn = $null
-        Mock -ModuleName Invoke-BuildRange npm {
-            $line = "$($args -join ' ') @ $((Get-Location).Path)"
+        # Invoke-OctoNpm, not npm: on Windows npm is npm.ps1, which a mock named npm does not replace (AB#10490).
+        Mock -ModuleName Invoke-BuildRange Invoke-OctoNpm {
+            $line = "$($npmArgs -join ' ') @ $((Get-Location).Path)"
             $script:calls.Add($line)
-            $global:LASTEXITCODE = if ($script:failOn -and ($args -join ' ') -eq $script:failOn) { 1 } else { 0 }
+            $global:LASTEXITCODE = if ($script:failOn -and ($npmArgs -join ' ') -eq $script:failOn) { 1 } else { 0 }
         }
     }
 
@@ -179,10 +180,10 @@ exit 0
         $script:order = [System.Collections.Generic.List[string]]::new()
         Mock -ModuleName Invoke-BuildRange Get-OctoRunningRepoProcesses { @() }
         # npm run build writes the dist with the workspace it was built in.
-        Mock -ModuleName Invoke-BuildRange npm {
+        Mock -ModuleName Invoke-BuildRange Invoke-OctoNpm {
             $here = (Get-Location).Path
-            if ($args[0] -eq 'run') {
-                $script:order.Add("npm $($args -join ' ') @ $(Split-Path -Leaf (Split-Path -Parent (Split-Path -Parent $here)))")
+            if ($npmArgs[0] -eq 'run') {
+                $script:order.Add("npm $($npmArgs -join ' ') @ $(Split-Path -Leaf (Split-Path -Parent (Split-Path -Parent $here)))")
                 New-Item -ItemType Directory -Force -Path (Join-Path $here 'dist/meshmakers') | Out-Null
                 Set-Content -Path (Join-Path $here 'dist/meshmakers/built-by.txt') -Value $here
             }

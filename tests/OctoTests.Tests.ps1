@@ -882,14 +882,15 @@ Describe 'Invoke-OctoTestRun' {
 
             # dotnet test <csproj> -c DebugL --no-build --results-directory <run> --logger trx --logger console;verbosity=normal -nodeReuse:false
             # (the console logger prints a line per test: progress for octo-devstack's idle watchdog, AB#9808)
-            # --filter Category!=Performance&Category!=Stress: a plain run leaves the slow categories out, as CI does (AB#9829)
+            # --filter Category!=Performance&Category!=Stress&Category!=LoadSensitive: a plain run leaves the slow categories out, as CI
+            # does (AB#9829), and the load-sensitive ones, as the repositories' local full suite does (AB#10482)
             $script:Calls[0].Arguments[0] | Should -Be 'test'
             $script:Calls[0].Arguments[1] | Should -Be (Join-Path $ws.Repo 'tests/Sample.UnitTests/Sample.UnitTests.csproj')
-            ($script:Calls[0].Arguments -join ' ') | Should -Match '-c DebugL --no-build --results-directory .+ --logger trx;LogFileName=results\.trx --logger console;verbosity=normal -nodeReuse:false --filter Category!=Performance&Category!=Stress$'
-            $script:Calls[0].Filter | Should -Be 'Category!=Performance&Category!=Stress'
-            @($doc.data.excludedCategories) | Should -Be @('Performance', 'Stress')
+            ($script:Calls[0].Arguments -join ' ') | Should -Match '-c DebugL --no-build --results-directory .+ --logger trx;LogFileName=results\.trx --logger console;verbosity=normal -nodeReuse:false --filter Category!=Performance&Category!=Stress&Category!=LoadSensitive$'
+            $script:Calls[0].Filter | Should -Be 'Category!=Performance&Category!=Stress&Category!=LoadSensitive'
+            @($doc.data.excludedCategories) | Should -Be @('Performance', 'Stress', 'LoadSensitive')
             $doc.data.includeSlow | Should -BeFalse
-            @($doc.data.projects[0].excludedCategories) | Should -Be @('Performance', 'Stress')
+            @($doc.data.projects[0].excludedCategories) | Should -Be @('Performance', 'Stress', 'LoadSensitive')
             # a legacy lane: no lane environment
             $script:Calls[0].NugetPackages | Should -BeNullOrEmpty
 
@@ -970,7 +971,7 @@ Describe 'Invoke-OctoTestRun' {
             $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-sample-services -project UnitTests -lockPath $script:LockPath -Json)
             $doc.data.success | Should -BeFalse
             $doc.data.projects[0].state | Should -Be 'noTests'
-            $doc.data.projects[0].note | Should -Match 'Performance, Stress were left out.+-includeSlow, in octo-devstack includeSlow=true'
+            $doc.data.projects[0].note | Should -Match 'Performance, Stress, LoadSensitive were left out.+-includeSlow, in octo-devstack includeSlow=true'
         }
 
         It 'reuses a current build in a repository that builds into one repository-level bin folder (-build Auto passes --no-build, AB#9659)' {

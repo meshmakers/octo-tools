@@ -95,6 +95,17 @@ internal sealed class StepEvents
     /// <summary>The lock file the run waits for (lockWait.path): its current owner may have changed since the event (AB#9841).</summary>
     public string? LockPath { get; set; }
 
+    /// <summary>
+    ///     The WSL snapshot of a test run (event wslSnapshot): its distro and work folder, where the processes of its WSL
+    ///     projects run - the idle watchdog reads their processor time there (AB#9812).
+    /// </summary>
+    public string? WslDistro { get; set; }
+
+    public string? WslWorkPath { get; set; }
+
+    /// <summary>The test projects that run now (testProjectStart without testProjectDone).</summary>
+    public IEnumerable<RepoRun> RunningTestProjects => Repos.Where(r => r.Phase == "tests" && r.State == "building");
+
     public RepoRun Repo(string name)
     {
         var run = Repos.FirstOrDefault(r => string.Equals(r.Repo, name, StringComparison.OrdinalIgnoreCase));
@@ -176,6 +187,10 @@ internal static class BuildEventReader
                     break;
                 case "lockAcquired":
                     result.LockWait = null;
+                    break;
+                case "wslSnapshot":
+                    result.WslDistro = Str(e["distro"]) ?? result.WslDistro;
+                    result.WslWorkPath = Str(e["workPath"]) ?? result.WslWorkPath;
                     break;
                 case "testProjectStart" when Str(e["project"]) is { } name:
                 {

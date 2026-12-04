@@ -139,6 +139,72 @@ public static class ProcessTree
     public static List<int> Descendants(int root) => DescendantsOf(root, Links());
 
     /// <summary>
+    ///     The processor time the process and its living descendants used so far (AB#9812: the idle watchdog's look at a silent
+    ///     but busy test run). <paramref name="skipLevels"/> leaves out the root (1) and its children too (2) - the processes
+    ///     themselves, not what runs below them; <paramref name="excludedNames"/> the processes of these names (without
+    ///     extension, case-insensitive). Null when the root is gone; a descendant that cannot be read (exited, other user)
+    ///     adds nothing.
+    /// </summary>
+    public static TimeSpan? CpuTime(int root, int skipLevels = 0, IReadOnlySet<string>? excludedNames = null)
+    {
+        if (!IsAlive(root))
+        {
+            return null;
+        }
+
+        var names = new Dictionary<int, string?>();
+        string? NameOf(int pid)
+        {
+            if (!names.TryGetValue(pid, out var name))
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    name = p.ProcessName;
+                }
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                    name = null; // gone or not readable: its processor time cannot be read either
+                }
+
+                names[pid] = name;
+            }
+
+            return name;
+        }
+
+        var total = TimeSpan.Zero;
+        foreach (var pid in CountedProcesses(root, Links(), skipLevels, NameOf, excludedNames))
+        {
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                total += p.TotalProcessorTime;
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                // Gone or not readable: counts nothing.
+            }
+        }
+
+        return total;
+    }
+
+    /// <summary>
+    ///     The processes of <see cref="CpuTime"/>: the root and its descendants from level <paramref name="skipLevels"/> on
+    ///     (0 = the root), without those whose name (<paramref name="nameOf"/>, without extension) is in
+    ///     <paramref name="excludedNames"/> - only the processes themselves, what runs below them still counts. A name that
+    ///     cannot be read (null) excludes nothing.
+    /// </summary>
+    internal static List<int> CountedProcesses(int root, IEnumerable<(int Pid, int ParentPid)> links, int skipLevels, Func<int, string?> nameOf,
+        IReadOnlySet<string>? excludedNames) =>
+        DescendantsWithDepth(root, links)
+            .Where(d => d.Depth >= skipLevels)
+            .Select(d => d.Pid)
+            .Where(pid => excludedNames == null || nameOf(pid) is not { } name || !excludedNames.Contains(name))
+            .ToList();
+
+    /// <summary>
     ///     Every (pid, parent pid) link of the machine, one snapshot. Windows: only real parent links (see
     ///     <see cref="IsRealParent"/>), without conhost.exe - it belongs to the service's console and ends with it.
     /// </summary>
@@ -164,6 +230,26 @@ public static class ProcessTree
         }
 
         return links;
+    }
+
+    /// <summary>The root (depth 0) and every process below it with its depth (1 = a child of the root), root first.</summary>
+    internal static List<(int Pid, int Depth)> DescendantsWithDepth(int root, IEnumerable<(int Pid, int ParentPid)> links)
+    {
+        var children = links.GroupBy(l => l.ParentPid).ToDictionary(g => g.Key, g => g.Select(l => l.Pid).ToList());
+        var result = new List<(int Pid, int Depth)> { (root, 0) };
+        var seen = new HashSet<int> { root };
+        for (var i = 0; i < result.Count; i++)
+        {
+            if (children.TryGetValue(result[i].Pid, out var list))
+            {
+                foreach (var child in list.Where(seen.Add))
+                {
+                    result.Add((child, result[i].Depth + 1));
+                }
+            }
+        }
+
+        return result;
     }
 
     /// <summary>The root and every process below it in the (pid, parent pid) links, root first.</summary>

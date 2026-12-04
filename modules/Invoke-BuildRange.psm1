@@ -139,6 +139,13 @@ function Test-OctoNpmInstallNeeded {
     return (Test-Path -LiteralPath $lock -PathType Leaf) -and [IO.File]::GetLastWriteTimeUtc($lock) -gt [IO.File]::GetLastWriteTimeUtc($installed)
 }
 
+function Invoke-OctoNpm {
+    # The one place that starts npm (tests mock it). On Windows `npm` is npm.ps1 (an external script), which a Pester mock
+    # named `npm` does not replace: the tests ran the real npm and ng (AB#10490). npm's output goes to the host.
+    param([Parameter(ValueFromRemainingArguments = $true)] [string[]]$npmArgs)
+    & npm @npmArgs 2>&1 | Out-Host
+}
+
 function Invoke-OctoNpmWorkspaceBuild {
     <#
     .SYNOPSIS
@@ -158,11 +165,11 @@ function Invoke-OctoNpmWorkspaceBuild {
     try {
         if (Test-OctoNpmInstallNeeded -workspace $workspace) {
             $global:LASTEXITCODE = 0
-            & npm ci 2>&1 | Out-Host
+            Invoke-OctoNpm ci
             if ($global:LASTEXITCODE -ne 0) { return [pscustomobject]@{ Success = $false; Step = 'npm ci'; ExitCode = $global:LASTEXITCODE } }
         }
         $global:LASTEXITCODE = 0
-        & npm run $script 2>&1 | Out-Host
+        Invoke-OctoNpm run $script
         return [pscustomobject]@{ Success = ($global:LASTEXITCODE -eq 0); Step = "npm run $script"; ExitCode = $global:LASTEXITCODE }
     }
     finally {

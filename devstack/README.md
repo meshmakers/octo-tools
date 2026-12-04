@@ -434,7 +434,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | | `lane_sync(owner, lane, session)` | `Sync-OctoEnvironment`: refresh the snapshot of the base lane's feed and catalogs; refused while a range/all build of the base lane runs or waits, or the lane builds |
 | | `lane_affected(lane, target?)` | `Get-OctoAffectedRepos [-target]`: the repos the lane's changes reach (read-only) |
 | | `lane_build(owner, lane, repos, skip, verifyTests = true, syncMain, stopServices, restartServices, buildUnchanged, includeTests, maxParallel, refreshCatalogs, dryRun, session)` | `Invoke-BuildEnvironment`: the lane's repos that changed into its own feed, test projects compiled; a job (see "Lanes") |
-| | `lane_test(owner, lane, repo, project, filter, rerunFailed, includeSlow, ..., session)` | `Invoke-OctoTestRun` of one repo of the lane as a job; leaves the slow categories Performance and Stress out unless `includeSlow=true` (see "Test runs") |
+| | `lane_test(owner, lane, repo, project, filter, rerunFailed, includeSlow, ..., session)` | `Invoke-OctoTestRun` of one repo of the lane as a job; leaves the slow categories Performance, Stress and LoadSensitive out unless `includeSlow=true` (see "Test runs") |
 | | `lane_remove(owner, lane, keepData, keepBranches, keepForeign, session)` | Remove a lane, leaving nothing behind: refused while a process the daemon did not start holds files below it; stop the lane stack, release its lease, `Remove-OctoEnvironment` (refuses dirty or unpushed worktrees, and foreign checkouts in the folder with work no remote has unless `keepForeign=true`), then drop the lane stack's data (`dataDrop`; `leftovers` list what remains) and delete the feature branches without commits (`branches`) - see "Removing a lane" |
 | | `lane_remove_repo(owner, lane, repo, session)` | `Remove-OctoEnvironmentRepo`: drop a repo from a lane (the way back from `lane_add_repo`): an in-place worktree only from the manifest, never touched; the lane's own worktree removed with `git worktree remove`, refused while dirty or unpushed; its feature branch is deleted when it holds no commit beyond its base commit, else kept; refused while a service of the repo runs in the lane stack or a job of the lane runs |
 | Base lane | `base_build(owner, kind = repo \| range \| all \| profile, path, baseLane, from, to, include, exclude, profile, publish, confirm, stopServices, restartServices, ..., session)` | Builds of the base lane (see "Builds"); `range` (`publish=true`) and `all` (`confirm=true`) only with the developer's go |
@@ -746,7 +746,10 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   `project=["Pester"]` with it: otherwise the .NET projects of the repository get the same text as their filter.
 - **Slow tests are left out by default** (octo-tools AB#9829): a run without `filter` and `rerunFailed` leaves out the tests
   with trait `Category=Performance` or `Category=Stress` - the wall-clock budget and memory-pressure tests that CI leaves
-  out as well (`--filter "Category!=Performance&Category!=Stress"`) and runs in its performance pipelines. VSTest projects
+  out as well (`--filter "Category!=Performance&Category!=Stress"`) and runs in its performance pipelines - and
+  `Category=LoadSensitive`, the tests whose result depends on the load of the machine, which the repositories' local full
+  suite leaves out (`--filter "Category!=LoadSensitive"` in octo-asset-repo-services and octo-construction-kit-engine-mongodb,
+  AB#10482), on Windows and in WSL alike. VSTest projects
   get that filter, xunit.v3 on MTP `--filter-not-trait Category=<name>`; TUnit, frontend and Pester projects run unchanged.
   `includeSlow=true` runs them too (in octo-construction-kit-engine-mongodb they take about 17 of the 25 minutes of
   `Runtime.Engine.MongoDb.IntegrationTests`); a `filter` or `rerunFailed` runs exactly what it names. A project that then
@@ -763,6 +766,18 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   `terminated` (never `error`); the summary names it and what the finished projects passed before. VSTest projects run
   with `--logger console;verbosity=normal`: a line per test in the project's log, which the idle watchdog counts as
   progress (suites that write their TRX only at the end are not taken for a hang).
+- **Idle watchdog** (AB#9812): a test run is ended as hung (`failedStep: timeout`, the running project `terminated`) only
+  when for the idle limit it printed nothing, wrote no event and no test log, **and its processes used no processor
+  time**: while the run is quiet the daemon reads every 30 s the processor time of the test processes - the processes
+  below the step's pwsh (dotnet test, the test host), not the launcher's wrapper (cmd.exe, /bin/sh), not that pwsh itself
+  (its docker limiter works every second also in a hung run) and not the docker CLI - and, while a project runs in WSL, of
+  the processes in the distro whose working folder lies in the run's snapshot (`tests.wsl.workPath`, read from
+  `/proc/<pid>/stat` in the background; no command line or environment is read). At least 2 s of processor time between
+  two samples count as activity (normally 30 s apart, at most 60 s; a rate: light periodic work never adds up), so a silent but busy suite (one long test, a slow fixture) runs on; a deadlocked or
+  endlessly waiting test host uses next to none and is still ended. The idle limit is 20 minutes,
+  `tests.idleTimeoutMinutes` in devstack.yaml changes it for every run and `idleTimeoutMinutes` (1-180) of
+  `lane_test`/`base_test` for one run - for a test that waits silently longer, e.g. on a container. The overall limit of a
+  test run (3 h) stays. The outcome names what was watched, the limit and the project that ran.
 - **Frontend preconditions**: `lane_test` of an octo-frontend-* repository is refused before it builds when the lane does
   not hold octo-frontend-libraries, when the lane's libraries have no `dist` yet (the specs import `@meshmakers/*` from
   it; `lane_build` builds it) or `TELERIK_LICENSE` (devstack.yaml `buildVariables`) is not set for the daemon's

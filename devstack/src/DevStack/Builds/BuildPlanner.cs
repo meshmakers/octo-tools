@@ -99,10 +99,16 @@ public sealed record BuildRequest
     public bool RerunFailed { get; init; }
 
     /// <summary>
-    ///     kind=test (octo-tools AB#9829): also run the slow test categories (Performance, Stress) that a run without filter and
+    ///     kind=test (octo-tools AB#9829): also run the slow test categories (Performance, Stress, LoadSensitive) that a run without filter and
     ///     rerunFailed leaves out by default, as CI does.
     /// </summary>
     public bool IncludeSlow { get; init; }
+
+    /// <summary>
+    ///     kind=test (AB#9812): the idle limit of this run in minutes - how long it may print nothing, write no test log and use
+    ///     no processor time before the watchdog ends it; null takes tests.idleTimeoutMinutes of devstack.yaml (default 20).
+    /// </summary>
+    public int? IdleTimeoutMinutes { get; init; }
 
     /// <summary>
     ///     kind=test: where the projects of tests.wsl run - auto (the configuration: WSL when tests.wsl is enabled and lists the
@@ -333,6 +339,17 @@ public sealed class BuildQueueOptions
     /// <summary>A test run, the wait for the machine-wide test lock included.</summary>
     public TimeSpan TestTimeout { get; init; } = TimeSpan.FromHours(3);
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(20);
+
+    /// <summary>
+    ///     AB#9812: how much processor time the processes of a silent step must use to count as busy (the idle watchdog then
+    ///     does not end it), and how often it is read while the step prints nothing. A hung test host uses next to none.
+    /// </summary>
+    public TimeSpan BusyCpu { get; init; } = TimeSpan.FromSeconds(2);
+
+    public TimeSpan CpuSampleInterval { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Reads the processor time of a WSL test run's processes (distro, work folder); replaceable in tests.</summary>
+    public Func<string, string, TimeSpan?> WslCpu { get; init; } = Builds.WslCpu.Of;
 
     /// <summary>
     ///     How often the idle watchdog of a test run looks at its per-project test logs again (AB#9417): Invoke-OctoTestRun
