@@ -508,9 +508,24 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
                   $"{OverlayFailure(tenantJson, tenantResult.Output)}");
         }
 
+        if (!success)
+        {
+            notes.Add(OverlayRoleHint(target));
+        }
+
         return new EnvironmentCommandResult(success, result.ExitCode, call, null, json?["data"]?.DeepClone(), notes,
             success ? null : PwshRunner.Tail(result.Output, 30));
     }
+
+    /// <summary>
+    ///     The overlay reads the System.Identity/Client entity, which only UserManagement may read while the identity
+    ///     administration policy is enforced; a slot client created before it holds TenantManagement only.
+    /// </summary>
+    internal static string OverlayRoleHint(SlotTarget target) =>
+        $"The overlay needs the role UserManagement when the identity administration policy (660000000000000000000051) is enforced; " +
+        $"a client {LoginClientId(target.Slot)} created before octo-devstack granted it holds TenantManagement only: " +
+        $"{RepairCall(target.Environment, target.Slot.Name, SlotSetupSteps.Login)[..^1]}, renew=true) creates it anew with both roles, then " +
+        $"{RepairCall(target.Environment, target.Slot.Name, SlotSetupSteps.Overlay)}.";
 
     /// <summary>
     ///     What failed in an Invoke-IdentityOverlay run: the failed clients of its JSON result by id and status. Its JSON result

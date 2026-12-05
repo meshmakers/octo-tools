@@ -209,6 +209,8 @@ public sealed partial class SlotSetupTests : IDisposable
         var overlay = await setup.Ops.SetupAsync("agent-1", Lane, null, ["overlay"], [], false, Ct);
         overlay.Steps.Single().Status.Should().Be("failed");
         overlay.Warnings.Single().Should().Contain("Identity overlay failed").And.Contain("FAILED (exit 1)").And.Contain("steps=[\"overlay\"]");
+        overlay.Steps.Single().Summary.Should().Contain("needs the role UserManagement when the identity administration policy")
+            .And.Contain("steps=[\"login\"], renew=true)", "a client created before holds TenantManagement only and is created anew");
     }
 
     [Fact]
@@ -529,13 +531,14 @@ public sealed partial class SlotSetupTests : IDisposable
                                        $state = $env:FAKE_OCTO_STATE
                                        function Read-State { Get-Content -Raw -LiteralPath $state | ConvertFrom-Json -AsHashtable }
                                        function Write-State($s) { $s | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $state }
-                                       $cmd = $null; $context = $null
+                                       $cmd = $null; $context = $null; $role = $null
                                        for ($i = 0; $i -lt $args.Count; $i++) {
                                            if ($args[$i] -eq '-c') { $cmd = $args[$i + 1] }
                                            if ($args[$i] -eq '--context') { $context = $args[$i + 1] }
+                                           if ($args[$i] -eq '-r') { $role = $args[$i + 1] }
                                        }
                                        $s = Read-State
-                                       $s.calls += "$cmd $context"
+                                       $s.calls += "$cmd $context" + $(if ($role) { " -r $role" })
                                        Write-State $s
                                        switch ($cmd) {
                                            'LogIn' {
@@ -641,7 +644,10 @@ public sealed partial class SlotSetupTests : IDisposable
         Holds(state, "local-ab1-one_octosystem", "refresh").Should().BeFalse("the admin's refresh token does not stay in the contexts");
         Holds(state, "local-ab1-one_octosystem", "client").Should().BeTrue();
         state["calls"]!.AsArray().Select(c => c!.GetValue<string>()).Should().Equal(
-            "LogIn local-ab1-one_octosystem", "AddClientCredentialsClient local-ab1-one_octosystem", "AddClientToRole local-ab1-one_octosystem",
+            "LogIn local-ab1-one_octosystem", "AddClientCredentialsClient local-ab1-one_octosystem",
+            // TenantManagement for tenants and catalogs, UserManagement for the System.Identity types the overlay reads once the
+            // identity administration policy is enforced.
+            "AddClientToRole local-ab1-one_octosystem -r TenantManagement", "AddClientToRole local-ab1-one_octosystem -r UserManagement",
             "ProvisionClientInExistingTenants local-ab1-one_octosystem", "Register local-ab1-one octosystem",
             "LogInClientCredentials local-ab1-one_octosystem", "LogInClientCredentials local-ab1-one_meshtest");
 

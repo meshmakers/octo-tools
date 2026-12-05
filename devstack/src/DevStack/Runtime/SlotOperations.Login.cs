@@ -32,6 +32,17 @@ public sealed partial class SlotOperations
 {
     public const string ClientSecretFileName = "octo-cli-client.secret";
 
+    /// <summary>
+    ///     The roles of the slot's client in its system tenant. TenantManagement for tenants and catalogs;
+    ///     UserManagement because the identity administration policy (660000000000000000000051) in Enforce lets only
+    ///     UserManagement read the System.Identity types: without it the overlay step (Client.ApplyOverlayUris) fails, and
+    ///     lane QA could neither grant roles to scratch clients nor switch a data policy's enforcement mode. A local lane
+    ///     stack only; the client's secret stays in the owner-only file.
+    /// </summary>
+    public static readonly IReadOnlyList<string> LoginClientRoles = ["TenantManagement", "UserManagement"];
+
+    private static string LoginClientRoleText => "roles " + string.Join(" and ", LoginClientRoles);
+
     /// <summary>The client-credentials client of a slot (one per slot, in its system tenant).</summary>
     public static string LoginClientId(SlotInfo slot) => $"devstack-{slot.Name}";
 
@@ -54,7 +65,8 @@ public sealed partial class SlotOperations
 
     /// <summary>
     ///     The login step of stack_setup (AB#8834): a login for the slot's octo-cli contexts that needs no browser. The first
-    ///     call creates the client-credentials client devstack-&lt;slot&gt; (role TenantManagement, mirrored into child tenants)
+    ///     call creates the client-credentials client devstack-&lt;slot&gt; (roles TenantManagement and UserManagement, mirrored
+    ///     into child tenants)
     ///     in the slot's system tenant - with the admin of the admin step, whose device login is approved over the identity API
     ///     - and keeps its secret in an owner-only file; every call logs the contexts in with that client (--context, the
     ///     active context never changes). The secret and the admin password never leave their files.
@@ -86,7 +98,8 @@ public sealed partial class SlotOperations
             throw new InvalidOperationException(
                 $"Creating the client {clientId} needs the slot's admin, but there is no {adminFile} (the admin step writes it for a fresh system database). " +
                 "For a slot whose admin was created by hand: create the client once yourself (octo-cli -c AddClientCredentialsClient -id " +
-                $"{clientId} --secret-stdin -apic, then AddClientToRole -id {clientId} -r TenantManagement), put its secret into {secretFile} (mode 600) and call " +
+                $"{clientId} --secret-stdin -apic, then {string.Join(" and ", LoginClientRoles.Select(r => $"AddClientToRole -id {clientId} -r {r}"))}), " +
+                $"put its secret into {secretFile} (mode 600) and call " +
                 $"{RepairCall(target.Environment, target.Slot.Name, SlotSetupSteps.Login)} again.");
         }
 
@@ -166,7 +179,7 @@ public sealed partial class SlotOperations
         var success = marker != null && error == null && states.Count == contexts.Count && states.All(s => s.LoggedIn);
         if (created)
         {
-            notes.Add($"Client {clientId} created in the system tenant '{systemTenant}' of slot '{target.Slot.Name}' (role TenantManagement, mirrored into child " +
+            notes.Add($"Client {clientId} created in the system tenant '{systemTenant}' of slot '{target.Slot.Name}' ({LoginClientRoleText}, mirrored into child " +
                       $"tenants); its secret is in {secretFile} (owner-only).");
         }
 
@@ -341,7 +354,9 @@ public sealed partial class SlotOperations
                              finally { Remove-Item Env:OCTO_CLI_NEW_CLIENT_SECRET }
                              $r.created = $true
                              $r.step = 'assignRole'
-                             Invoke-SlotCli @('-c', 'AddClientToRole', '-id', $clientId, '-r', 'TenantManagement', '--context', $systemContext)
+                             foreach ($role in @({{string.Join(", ", LoginClientRoles.Select(q))}})) {
+                                 Invoke-SlotCli @('-c', 'AddClientToRole', '-id', $clientId, '-r', $role, '--context', $systemContext)
+                             }
                              $r.step = 'provisionMirrors'
                              Invoke-SlotCli @('-c', 'ProvisionClientInExistingTenants', '-id', $clientId, '--context', $systemContext)
                          }
