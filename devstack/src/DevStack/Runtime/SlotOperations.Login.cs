@@ -188,10 +188,10 @@ public sealed partial class SlotOperations
             notes.Add($"Failed at step '{marker?["step"]?.GetValue<string>()}': {Scrub(error, secretFile, adminFile)}");
             if (created)
             {
-                // The client exists with the kept secret, but its role or its mirrors into the child tenants are missing: a
+                // The client exists with the kept secret, but one of its roles or its mirrors into the child tenants are missing: a
                 // repeat without renew skips the creation (the secret file is there), so only renew=true completes it.
                 notes.Add($"Client {clientId} was created, but its provisioning did not finish: call " +
-                          $"{RepairCall(target.Environment, target.Slot.Name, SlotSetupSteps.Login)[..^1]}, renew=true) - it creates the client anew, with its role and mirrors.");
+                          $"{RepairCall(target.Environment, target.Slot.Name, SlotSetupSteps.Login)[..^1]}, renew=true) - it creates the client anew, with its {LoginClientRoleText} and mirrors.");
             }
         }
         else if (marker == null)

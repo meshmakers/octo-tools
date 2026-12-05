@@ -508,7 +508,9 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
                   $"{OverlayFailure(tenantJson, tenantResult.Output)}");
         }
 
-        if (!success)
+        // Only the system tenant's overlay runs with the roles the login step grants, and only a run that named failed
+        // clients (or exited with an error after giving its result) can be an access error; a missing result is not.
+        if (json != null && (result.ExitCode != 0 || failed is > 0))
         {
             notes.Add(OverlayRoleHint(target));
         }
@@ -522,8 +524,9 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
     ///     administration policy is enforced; a slot client created before it holds TenantManagement only.
     /// </summary>
     internal static string OverlayRoleHint(SlotTarget target) =>
-        $"The overlay needs the role UserManagement when the identity administration policy (660000000000000000000051) is enforced; " +
-        $"a client {LoginClientId(target.Slot)} created before octo-devstack granted it holds TenantManagement only: " +
+        $"If octo-cli refused the clients with an access error (Invoke-IdentityOverlay without -Json shows METHOD_TARGET_NOT_FOUND or " +
+        $"METHOD_FORBIDDEN): the overlay needs the role UserManagement when the identity administration policy (660000000000000000000051) " +
+        $"is enforced, and a client {LoginClientId(target.Slot)} created before octo-devstack granted it holds TenantManagement only: " +
         $"{RepairCall(target.Environment, target.Slot.Name, SlotSetupSteps.Login)[..^1]}, renew=true) creates it anew with both roles, then " +
         $"{RepairCall(target.Environment, target.Slot.Name, SlotSetupSteps.Overlay)}.";
 

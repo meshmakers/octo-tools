@@ -211,6 +211,14 @@ public sealed partial class SlotSetupTests : IDisposable
         overlay.Warnings.Single().Should().Contain("Identity overlay failed").And.Contain("FAILED (exit 1)").And.Contain("steps=[\"overlay\"]");
         overlay.Steps.Single().Summary.Should().Contain("needs the role UserManagement when the identity administration policy")
             .And.Contain("steps=[\"login\"], renew=true)", "a client created before holds TenantManagement only and is created anew");
+
+        // An overlay run that gave no result is no access error: no advice to create the client anew.
+        _fake.Build = (body, _, _) => Task.FromResult(body.Contains("Invoke-IdentityOverlay", StringComparison.Ordinal)
+            ? new PwshResult(1, "Invoke-IdentityOverlay: The term 'octo-cli' is not recognized\n", false, false)
+            : FakePwsh.Ok("Register-OctoCliContext", """{"success":true}"""));
+        var noResult = await setup.Ops.SetupAsync("agent-1", Lane, null, ["overlay"], [], false, Ct);
+        noResult.Steps.Single().Status.Should().Be("failed");
+        noResult.Steps.Single().Summary.Should().Contain("is not recognized").And.NotContain("UserManagement").And.NotContain("renew=true");
     }
 
     [Fact]
