@@ -1824,7 +1824,8 @@ public sealed partial class EnvironmentTests : IDisposable
             .And.Contain("-RedirectStandardOutput $log -NoNewWindow", "the device login opens no console window on Windows")
             .And.Contain("https://localhost:5103/octosystem/api/auth/login").And.Contain("https://localhost:5103/connect/deviceverification")
             .And.Contain("'AddClientCredentialsClient', '-id', $clientId").And.Contain("'-apic'")
-            .And.Contain("'AddClientToRole', '-id', $clientId, '-r', 'TenantManagement'")
+            .And.Contain("foreach ($role in @('TenantManagement', 'UserManagement'))")
+            .And.Contain("'AddClientToRole', '-id', $clientId, '-r', $role")
             .And.Contain("foreach ($context in @('local-ab1-one_octosystem', 'local-ab1-one_meshtest'))")
             .And.Contain("'LogInClientCredentials', '--context', $context");
         script.Should().NotContain("UseContext", "the active context never changes").And.NotContain("-s ", "no secret on a command line");

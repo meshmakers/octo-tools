@@ -18,7 +18,9 @@ public sealed class SlotOpsTools(SlotOperations operations, LongOperations? long
                  "'admin' - the first admin of the stack's fresh system database (identity setup API; the password goes to an owner-only file " +
                  "<lane>/.octo/admin-credentials.json, never into an answer; nothing happens when the database has users or the file exists); 'octoCli' - " +
                  "the octo-tools installation entry local-<slot> (shifted URLs, merged into the octo-tools config with a backup) and the octo-cli contexts " +
-                 "local-<slot>_<tenant>, the active context never changes; 'login' - a client-credentials client devstack-<slot> (role TenantManagement), " +
+                 "local-<slot>_<tenant>, the active context never changes; 'login' - a client-credentials client devstack-<slot> (roles TenantManagement and " +
+                 "UserManagement, so the overlay and lane QA work when the identity administration policy is enforced; a client created before " +
+                 "holds TenantManagement only: steps=['login'] with renew=true creates it anew), " +
                  "created once with the admin, its secret in <lane>/.octo/octo-cli-client.secret, and the login of the contexts with it (no browser); " +
                  "'overlay' - the identity overlay (redirect URIs of the clients on the shifted ports). steps (default all) picks some, e.g. ['login']. " +
                  "The answer has every step's outcome (done, unchanged, failed with the reason, skipped when a step it needs failed), warnings with the " +
