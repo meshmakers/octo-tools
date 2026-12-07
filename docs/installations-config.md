@@ -34,7 +34,6 @@ resolved path and edit it for your environment.
     "breakGlassProjectId":  1,
     "breakGlassTemplateId": 1
   },
-  "aiBastion": { "url": "..." },
 
   "installations": [
     {
@@ -97,12 +96,6 @@ in this config file (it's a personal credential, format `token-xxxxx:secret`).
 
 `Request-BreakGlassKubeConfig` reads these via their env-var form, so values
 in your private profile override the config-file ones.
-
-### `aiBastion`
-
-| Field | Description |
-| --- | --- |
-| `url`  | Reserved: no cmdlet reads it yet; `Register-AiBastion` / `Get-AiBastionStatus` take a mandatory `-AdapterUrl`. |
 
 ### `installations[]`
 

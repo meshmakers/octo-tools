@@ -20,10 +20,6 @@
     "breakGlassTemplateId": 1
   },
 
-  "aiBastion": {
-    "url": "https://ai.example.com"
-  },
-
   "installations": [
     {
       "name": "local",
