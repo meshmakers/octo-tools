@@ -142,8 +142,62 @@ function Test-OctoNpmInstallNeeded {
 function Invoke-OctoNpm {
     # The one place that starts npm (tests mock it). On Windows `npm` is npm.ps1 (an external script), which a Pester mock
     # named `npm` does not replace: the tests ran the real npm and ng (AB#10490). npm's output goes to the host.
+    # With $script:OctoBuildOutputLogFile set (Invoke-OctoNpmWorkspaceBuild -logFile) the text also goes into that file.
     param([Parameter(ValueFromRemainingArguments = $true)] [string[]]$npmArgs)
-    & npm @npmArgs 2>&1 | Out-Host
+    & npm @npmArgs 2>&1 | Write-OctoBuildOutput -logFile $script:OctoBuildOutputLogFile
+}
+
+function Write-OctoBuildOutput {
+    <#
+    .SYNOPSIS
+        The sink of a non-dotnet build step's output (build.ps1, npm): every record goes to the host as before
+        (the job log), never into the caller's pipeline - a caller that assigns the step's result object gets exactly that
+        object. With -logFile its text is also appended to that file, which the range run names as the repo's LogFile, so
+        that octo-devstack parses the step's errors (the eslint findings ng lint prints on stdout) into job_status.
+    #>
+    param(
+        [Parameter(ValueFromPipeline = $true)] $InputObject,
+        [string]$logFile
+    )
+    process {
+        if ($logFile) { [System.IO.File]::AppendAllText($logFile, [string]$InputObject + [Environment]::NewLine) }
+        Out-Host -InputObject $InputObject
+    }
+}
+
+function New-OctoBuildOutputLog {
+    <#
+    .SYNOPSIS
+        The file one run of a non-dotnet repo build copies its output into: <root>/<repo>-<yyyyMMdd-HHmmss-fff>.log,
+        root = <lane>/.octo/build-logs (never a shared temp name). Earlier logs of the repo are deleted first and a passing
+        build deletes its own (Complete-OctoBuildOutputLog), so the folder holds at most the last failed build's log per
+        repo - octo-devstack copies it into its state folder when the step ends; lane_remove deletes it with the lane.
+        Without -root (a worker entry, a direct call) there is no log: $null.
+    #>
+    param(
+        [string]$root,
+        [Parameter(Mandatory = $true)] [string]$repo
+    )
+    if (-not $root) { return $null }
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    $own = '^' + [regex]::Escape($repo) + '-\d{8}-\d{6}-\d{3}\.log$'
+    Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $own } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    $path = Join-Path $root ('{0}-{1}.log' -f $repo, (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    New-Item -ItemType File -Force -Path $path | Out-Null
+    return $path
+}
+
+function Complete-OctoBuildOutputLog {
+    # The LogFile of a non-dotnet repo build: the log of a failed build (octo-devstack parses it), none for a passing one,
+    # whose log is deleted - a passing build reports exactly what it reported before.
+    param([string]$path, [bool]$success)
+    if (-not $path) { return $null }
+    if ($success) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+    return $path
 }
 
 function Invoke-OctoNpmWorkspaceBuild {
@@ -157,11 +211,14 @@ function Invoke-OctoNpmWorkspaceBuild {
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$workspace,
-        [Parameter(Mandatory = $true)] [string]$configuration
+        [Parameter(Mandatory = $true)] [string]$configuration,
+        # npm's output also goes into this file (New-OctoBuildOutputLog).
+        [string]$logFile
     )
     $scripts = Get-OctoNpmScripts -workspace $workspace
     $script = if ($configuration -ieq 'Release' -and $null -ne $scripts.'build:prod') { 'build:prod' } else { 'build' }
     Push-Location -LiteralPath $workspace
+    $script:OctoBuildOutputLogFile = $logFile
     try {
         if (Test-OctoNpmInstallNeeded -workspace $workspace) {
             $global:LASTEXITCODE = 0
@@ -173,6 +230,7 @@ function Invoke-OctoNpmWorkspaceBuild {
         return [pscustomobject]@{ Success = ($global:LASTEXITCODE -eq 0); Step = "npm run $script"; ExitCode = $global:LASTEXITCODE }
     }
     finally {
+        $script:OctoBuildOutputLogFile = $null
         Pop-Location
     }
 }
@@ -563,6 +621,9 @@ function Invoke-OctoBuildRangeRepo {
         [Parameter(Mandatory = $true)] [object]$entry,
         [Parameter(Mandatory = $true)] [string]$configuration,
         [hashtable]$msbuildProperties = @{},
+        # The folder a build.ps1 or npm build copies its output into (New-OctoBuildOutputLog); a failed one names
+        # that log as LogFile. The range run passes <lane>/.octo/build-logs; without it there is no such log.
+        [string]$outputLogRoot,
         [switch]$Json
     )
 
@@ -574,13 +635,21 @@ function Invoke-OctoBuildRangeRepo {
     switch ($entry.Mode) {
         'none' { return [pscustomobject]@{ Success = $true; LogFile = $null } }
         'script' {
-            & (Join-Path -Path $entry.Path -ChildPath 'build.ps1') -configuration $configuration
-            return [pscustomobject]@{ Success = ($LASTEXITCODE -eq 0); LogFile = $null }
+            # The script's output goes to the host (Write-OctoBuildOutput), like Compile-Repo's `| Out-Host`. Before,
+            # it went into the pipeline, so the callers' `$build = ...` swallowed all stdout of Studio's build.ps1 - the eslint
+            # findings ng lint prints with console.info too - and $build was an array. Its stdout also goes into the log the
+            # failed build names as LogFile; stderr goes to the host as before.
+            $outputLog = New-OctoBuildOutputLog -root $outputLogRoot -repo $entry.Name
+            $global:LASTEXITCODE = 0
+            & (Join-Path -Path $entry.Path -ChildPath 'build.ps1') -configuration $configuration | Write-OctoBuildOutput -logFile $outputLog
+            $success = ($global:LASTEXITCODE -eq 0)
+            return [pscustomobject]@{ Success = $success; LogFile = (Complete-OctoBuildOutputLog -path $outputLog -success $success) }
         }
         'frontend' {
             # -laneIsolation Off: the range run already set the lane environment (and the per-repo
-            # RestoreSources) for this repository, exactly like Invoke-BuildAll's Compile-Repo.
-            Invoke-Publish -repositoryPath $entry.Path -configuration $configuration -laneIsolation Off
+            # RestoreSources) for this repository, exactly like Invoke-BuildAll's Compile-Repo. Its output goes to the host,
+            # not into the caller's result.
+            Invoke-Publish -repositoryPath $entry.Path -configuration $configuration -laneIsolation Off | Out-Host
             return [pscustomobject]@{ Success = ($Global:LASTEXITCODE -eq 0); LogFile = $null }
         }
         'zenon' {
@@ -591,9 +660,10 @@ function Invoke-OctoBuildRangeRepo {
             # A worker's entry (Start-OctoRepoBuildJob) may come without the workspace: find it again.
             $workspace = if ($entry.PSObject.Properties['NpmWorkspace'] -and $entry.NpmWorkspace) { [string]$entry.NpmWorkspace } else { Get-OctoNpmWorkspace -path $entry.Path }
             if (-not $workspace) { return [pscustomobject]@{ Success = $false; LogFile = $null; ExitCode = 1; FailedIn = "no npm workspace below $($entry.Path)/src" } }
-            $npm = Invoke-OctoNpmWorkspaceBuild -workspace $workspace -configuration $configuration
+            $outputLog = New-OctoBuildOutputLog -root $outputLogRoot -repo $entry.Name
+            $npm = Invoke-OctoNpmWorkspaceBuild -workspace $workspace -configuration $configuration -logFile $outputLog
             if (-not $npm.Success -and -not $Json) { Write-Host "$($npm.Step) failed in $workspace (exit $($npm.ExitCode))" -ForegroundColor Red }
-            return [pscustomobject]@{ Success = $npm.Success; LogFile = $null; ExitCode = $npm.ExitCode; FailedIn = $(if (-not $npm.Success) { $npm.Step }) }
+            return [pscustomobject]@{ Success = $npm.Success; LogFile = (Complete-OctoBuildOutputLog -path $outputLog -success ([bool]$npm.Success)); ExitCode = $npm.ExitCode; FailedIn = $(if (-not $npm.Success) { $npm.Step }) }
         }
     }
 
@@ -1336,6 +1406,8 @@ function Invoke-OctoBuildRangeCore {
     $resolved = Resolve-OctoBranchRootPath -branch $branch
     $branch = $resolved.Branch
     $branchRootPath = $resolved.BranchRootPath
+    # Where a failed build.ps1 / npm build leaves its output for octo-devstack's diagnostics (New-OctoBuildOutputLog).
+    $outputLogRoot = Join-Path -Path $branchRootPath -ChildPath '.octo/build-logs'
     if (!(Test-Path $branchRootPath)) {
         & $fail "Checkout $branchRootPath does not exist"
         return
@@ -1876,7 +1948,7 @@ function Invoke-OctoBuildRangeCore {
                             $running.Add($slot)
                             $buildWatch = [System.Diagnostics.Stopwatch]::StartNew()
                             $savedRepoEnvironment = if ($entry.RestoreSources) { Set-OctoBuildEnvironment -environment @{ RestoreSources = $entry.RestoreSources } } else { $null }
-                            try { $build = Invoke-OctoBuildRangeRepo -entry $entry -configuration $configuration -msbuildProperties (& $propertiesFor $entry) -Json:$Json }
+                            try { $build = Invoke-OctoBuildRangeRepo -entry $entry -configuration $configuration -msbuildProperties (& $propertiesFor $entry) -outputLogRoot $outputLogRoot -Json:$Json }
                             finally { Restore-OctoBuildEnvironment -saved $savedRepoEnvironment }
                             $buildWatch.Stop()
                             & $finishRepo $slot $build $null $buildWatch.Elapsed ([TimeSpan]::Zero)
@@ -1982,7 +2054,7 @@ function Invoke-OctoBuildRangeCore {
             if ($configuration -ieq 'DebugL' -and $entry.Mode -eq 'dotnet' -and -not $skipCkSync) {
                 [void](Sync-OctoCkIntermediateVersions -repositoryPath $entry.Path -localCatalogRoot (Join-Path $branchRootPath '.octo/local-catalog') -Quiet:$Json)
             }
-            $build = Invoke-OctoBuildRangeRepo -entry $entry -configuration $configuration -msbuildProperties (& $propertiesFor $entry) -Json:$Json
+            $build = Invoke-OctoBuildRangeRepo -entry $entry -configuration $configuration -msbuildProperties (& $propertiesFor $entry) -outputLogRoot $outputLogRoot -Json:$Json
             $buildWatch.Stop()
             $tests = $null
             $testWatch = [System.Diagnostics.Stopwatch]::new()
