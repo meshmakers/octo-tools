@@ -3,7 +3,9 @@
     Pester tests for the WSL test host check (OctoWslTestHost.psm1).
 
     wsl.exe never starts: Invoke-OctoWslExe and Test-OctoWslAvailable are mocked inside the module, so the tests run on
-    every OS and never touch a real distro.
+    every OS and never touch a real distro. One exception: the node_modules scenarios run the real snapshot script in a
+    temporary HOME of their own, with the local bash and rsync, or on Windows in a WSL distro that has rsync (skipped
+    without either); they delete that HOME and touch nothing else.
 
     Run:  Invoke-Pester ./tests/OctoWslTestHost.Tests.ps1
 #>
@@ -201,6 +203,82 @@ Describe 'The snapshot script' {
         $script | Should -Match ([regex]::Escape('<RestoreSources>$(xml "$feed;$cache")</RestoreSources>'))
         $out = & bash -c ($xmlLine[0] + '; xml "$1"') octo-test '/mnt/c/R&D/<x>;/b'
         $out | Should -Be '/mnt/c/R&amp;D/&lt;x&gt;;/b'
+    }
+}
+
+BeforeDiscovery {
+    # Where the real snapshot script can run: a bash with rsync and tar of its own (Linux, macOS), or on Windows a WSL
+    # distro with rsync. The scenarios work in a temporary HOME of their own and delete it; nothing else is touched.
+    Import-Module (Join-Path $PSScriptRoot '../modules/OctoWslTestHost.psm1') -Force
+    $script:SnapshotHost = $null
+    if ($IsWindows) {
+        if ((Test-OctoWslAvailable).Available) {
+            foreach ($distro in @(Get-OctoWslDistros | Where-Object { $_ -notlike 'docker-desktop*' })) {
+                $probe = Invoke-OctoWslExe -arguments @('-d', $distro, '-e', 'bash', '-c', 'command -v rsync && command -v tar')
+                if ($probe.ExitCode -eq 0) { $script:SnapshotHost = $distro; break }
+            }
+        }
+    }
+    elseif ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command rsync -ErrorAction SilentlyContinue) -and (Get-Command tar -ErrorAction SilentlyContinue)) {
+        $script:SnapshotHost = 'local'
+    }
+}
+
+Describe 'The snapshot script keeps no half-deleted node_modules' -Skip:(-not $script:SnapshotHost) -ForEach @(@{ SnapshotHost = $script:SnapshotHost }) {
+    BeforeAll {
+        # Two HEADs of a repository with an SPA (src/App/ClientApp): the snapshot of the first, then what a build leaves
+        # (node_modules with the bin/ folders packages ship, a finished install writes npm's .package-lock.json last,
+        # bin/ of the .NET project), then the snapshot of the second. Prints node_modules and the project's bin/.
+        # $1 snapshot script, $2 finished|aborted, $3 package-lock.json of the second HEAD.
+        $script:Scenario = @'
+set -euo pipefail
+snap="$1"; install="$2"; lock2="$3"
+HOME="$(mktemp -d)"; export HOME; trap 'rm -rf "$HOME"' EXIT
+t="$HOME/t"; mkdir -p "$t/feed" "$t/cache" "$t/catalog"
+mkhead() {
+  mkdir -p "$t/$1/src/App/ClientApp"
+  printf '{"name":"app"}' > "$t/$1/src/App/ClientApp/package.json"
+  printf '%s' "$2" > "$t/$1/src/App/ClientApp/package-lock.json"
+  echo '<Project />' > "$t/$1/src/App/App.csproj"
+  tar -cf "$t/$1.tar" -C "$t/$1" .
+}
+mkhead one lock-1; mkhead two "$lock2"
+snapshot() { bash -c "$snap" octo-wsl-snapshot w repo "$t/$1.tar" "$t/feed" "$t/cache" "$t/catalog" '' '' > /dev/null; }
+snapshot one
+app="$HOME/w/repo/src/App"; modules="$app/ClientApp/node_modules"
+mkdir -p "$modules/esbuild/bin" "$modules/@angular/build" "$app/bin/DebugL"
+echo esbuild > "$modules/esbuild/bin/esbuild"; echo '{}' > "$modules/@angular/build/package.json"; echo dll > "$app/bin/DebugL/App.dll"
+if [ "$install" = finished ]; then echo '{}' > "$modules/.package-lock.json"; fi
+snapshot two
+cd "$app"; { if [ -e ClientApp/node_modules ]; then find ClientApp/node_modules -type f; fi; find bin -type f; } | LC_ALL=C sort
+'@
+        $script:Scenario = $script:Scenario -replace "`r", ''
+        function Invoke-SnapshotScenario([string]$install, [string]$lock2) {
+            $snapshot = InModuleScope OctoWslTestHost { $script:WslSnapshotScript }
+            if ($SnapshotHost -eq 'local') {
+                $output = & bash -c $script:Scenario octo-test $snapshot $install $lock2 2>&1 | ForEach-Object { [string]$_ }
+                $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
+                return @($output | Where-Object { $_ })
+            }
+            $answer = Invoke-OctoWslExe -arguments @('-d', $SnapshotHost, '-e', 'bash', '-c', $script:Scenario, 'octo-test', $snapshot, $install, $lock2)
+            $answer.ExitCode | Should -Be 0 -Because $answer.Output
+            return @($answer.Output -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+    }
+
+    It 'removes the whole node_modules when the package lock changed at the new HEAD' {
+        $files = Invoke-SnapshotScenario -install 'finished' -lock2 'lock-2'
+        $files | Should -Be @('bin/DebugL/App.dll')
+    }
+
+    It 'removes the whole node_modules of an install that did not finish, also at an unchanged lock' {
+        $files = Invoke-SnapshotScenario -install 'aborted' -lock2 'lock-1'
+        $files | Should -Be @('bin/DebugL/App.dll')
+    }
+
+    It 'keeps a finished install with unchanged package files as it is' {
+        $files = Invoke-SnapshotScenario -install 'finished' -lock2 'lock-1'
+        $files | Should -Be @('ClientApp/node_modules/.package-lock.json', 'ClientApp/node_modules/@angular/build/package.json', 'ClientApp/node_modules/esbuild/bin/esbuild', 'bin/DebugL/App.dll')
     }
 }
 

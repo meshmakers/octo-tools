@@ -312,7 +312,8 @@ function Get-OctoWslWorkRoot {
 
 # The snapshot script: unpacks the archive of the repository's HEAD into a stage folder and syncs it into the work folder
 # by content (--checksum, no times kept: an unchanged file keeps its old timestamp, a changed one gets the current
-# time, so the incremental build in WSL sees exactly the changed files), keeps bin/ and obj/, copies the lane's CK
+# time, so the incremental build in WSL sees exactly the changed files), keeps bin/ and obj/, keeps a node_modules only
+# when its install finished and its package files did not change (else removes it whole), copies the lane's CK
 # catalog, links <root>/nuget to the lane feed, writes the lane's Octo.User.props (offline restore: the lane feed and the lane's package cache, both read
 # through /mnt) and purges the 999.0.0 packages of the WSL package cache, so the lane's current packages are taken.
 # $1 work root below $HOME, $2 repository, $3 archive (/mnt path), $4 lane feed, $5 lane package cache, $6 lane CK catalog,
@@ -327,7 +328,27 @@ mkdir -p "$root/$repo" "$root/.nuget-packages" "$root/.octo/local-catalog"
 stage="$root/.stage-$repo"
 rm -rf "$stage"; mkdir -p "$stage"
 tar -xf "$archive" -C "$stage"
-rsync -rlpD --checksum --delete --exclude='bin/' --exclude='obj/' --exclude='TestResults/' "$stage/" "$root/$repo/"
+# node_modules never go through rsync: its --exclude='bin/' also protects the bin/ folders of the packages, so --delete
+# left a half-emptied node_modules behind that the next build took for installed (an SPA target that runs npm install
+# only when node_modules is missing). A node_modules of an earlier run stays only when its install finished (the state
+# file the package manager writes last) and the package files beside it are the same at the new HEAD; otherwise it is
+# removed as a whole and the build installs again.
+while IFS= read -r -d '' modules; do
+  dir="${modules%/node_modules}"; rel="${dir#"$root/$repo"}"; keep=0
+  for state in .package-lock.json .modules.yaml .yarn-integrity .yarn-state.yml; do
+    if [ -e "$modules/$state" ]; then keep=1; fi
+  done
+  for file in package.json package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml; do
+    if [ -e "$dir/$file" ] || [ -e "$stage$rel/$file" ]; then
+      if ! cmp -s "$dir/$file" "$stage$rel/$file"; then keep=0; fi
+    fi
+  done
+  if [ "$keep" = 0 ]; then
+    rm -rf "$modules"
+    echo "removed .${rel}/node_modules: its install did not finish or the package files changed"
+  fi
+done < <(find "$root/$repo" -type d -name node_modules -prune -print0)
+rsync -rlpD --checksum --delete --exclude='bin/' --exclude='obj/' --exclude='TestResults/' --exclude='node_modules/' "$stage/" "$root/$repo/"
 rm -rf "$stage"
 if [ -d "$catalog" ]; then rsync -rlpD --checksum --delete "$catalog/" "$root/.octo/local-catalog/"; fi
 # The local catalog's cache names Windows paths: the first compile rebuilds it from the catalog folder.
