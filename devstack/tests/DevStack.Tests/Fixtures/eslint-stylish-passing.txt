@@ -1,0 +1,9 @@
+Building application...
+
+> octo-mesh-refinery-studio@0.0.0 build:clean
+> rimraf .angular/cache && ng lint && ng build
+
+Linting "octo-mesh-refinery-studio"...
+All files pass linting.
+
+Application bundle generation complete. [42.180 seconds]

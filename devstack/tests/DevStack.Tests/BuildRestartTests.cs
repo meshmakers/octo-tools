@@ -807,4 +807,46 @@ public sealed class BuildRestartTests : IDisposable
         string.Join('\n', repo.Log.Lines).Should().Contain("https://***@feed.example").And.NotContain("topsecret");
         queue.Get(job.Id).Logs.PerRepo!.Keys.Should().Equal(["octo-b"], "build_status stays compact: only the failed repos' logs");
     }
+
+    /// <summary>
+    ///     A range or lane build whose build.ps1 repo failed at ng lint. octo-tools copies the script's output into
+    ///     &lt;lane&gt;/.octo/build-logs/&lt;repo&gt;-&lt;time&gt;.log and names it as the repo's logFile; job_status lists the eslint
+    ///     findings as diagnostics, as it lists compiler errors.
+    /// </summary>
+    [Fact]
+    public async Task The_eslint_findings_of_a_failed_script_repo_of_a_range_build_are_its_diagnostics()
+    {
+        var logs = Path.Combine(_checkout.Lane, ".octo", "build-logs");
+        Directory.CreateDirectory(logs);
+        var lintLog = Path.Combine(logs, "octo-b-20261211-221255-123.log");
+        _fake.BuildOrder = ["octo-a", "octo-b"];
+        _fake.RangePlan = """{"whatIf":true,"lane":{"isolated":false},"packageCaches":["/cache"],"repositories":[{"repo":"octo-a","mode":"dotnet"},{"repo":"octo-b","mode":"script"}]}""";
+        _fake.Build = (body, _, _) =>
+        {
+            File.WriteAllText(lintLog, File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "eslint-stylish-failing.txt")));
+            var events = FakePwsh.EventsFile(body)!;
+            FakePwsh.Event(events, "Invoke-BuildRange", "repoDone",
+                "\"repo\":\"octo-a\",\"index\":1,\"count\":2,\"success\":true,\"seconds\":5,\"buildSeconds\":4,\"testSeconds\":0,\"packageSeconds\":1,\"copied\":1,\"purged\":0,\"logFile\":null");
+            FakePwsh.Event(events, "Invoke-BuildRange", "repoDone",
+                $"\"repo\":\"octo-b\",\"index\":2,\"count\":2,\"success\":false,\"seconds\":80,\"buildSeconds\":80,\"testSeconds\":0,\"packageSeconds\":0,\"copied\":0,\"purged\":0,\"logFile\":{JsonSerializer.Serialize(lintLog)}");
+            return Task.FromResult(FakePwsh.Ok("Invoke-BuildRange", """{"success":false,"failedRepo":"octo-b","failedStep":"build","repositories":[],"notBuilt":[]}""", exitCode: 1));
+        };
+        var (queue, _, lease) = CreateAll();
+        lease.Require("s1");
+
+        var job = await queue.EnqueueAsync(new BuildRequest { Owner = "s1", Kind = BuildKind.Range, From = "octo-a", To = "octo-b", Publish = true }, Ct);
+        var done = await WaitAsync(queue, job.Id);
+        File.Delete(lintLog); // the next build of the repo deletes it; the job keeps its copy
+
+        done.State.Should().Be("failed");
+        done.Outcome!.FailedRepo.Should().Be("octo-b");
+        done.Diagnostics!.ErrorCount.Should().Be(4);
+        done.Diagnostics.Errors.Select(e => $"{e.Repo} {Path.GetFileName(e.File)}:{e.Line}:{e.Col} {e.Code} [{e.Project}]").Should().Equal(
+            "octo-b ai-workspace.component.ts:12:10 @typescript-eslint/no-unused-vars [octo-mesh-refinery-studio]",
+            "octo-b ai-workspace.component.ts:48:15 @angular-eslint/prefer-inject [octo-mesh-refinery-studio]",
+            "octo-b ai-workspace.component.html:3:3 @angular-eslint/template/prefer-control-flow [octo-mesh-refinery-studio]",
+            "octo-b broken.ts:5:1 eslint [octo-mesh-refinery-studio]");
+        done.Logs.PerRepo!["octo-b"].Should().StartWith(_checkout.StateDirectory, "the daemon keeps its own copy of the log");
+        File.ReadAllText(done.Logs.PerRepo["octo-b"]).Should().Contain("'TenantService' is defined but never used");
+    }
 }

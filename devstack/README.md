@@ -629,6 +629,18 @@ and log paths. `include=["raw"]` adds the cmdlets' `-Json` documents and the out
   `octo-plug-zenon` repos stay `dotnet` (AB#9417). When such a step fails, `job_status` reports the error lines of its
   own output (the first one also in the summary, e.g. `ERROR: TELERIK_LICENSE environment variable is not set!`); a
   repo's `Invoke-Build.log` counts only when the step wrote it, never one an earlier `Invoke-Build` left behind (AB#9464).
+- **Lint failures of an Angular build**: `ng lint` prints its findings on stdout (ESLint's stylish format, one
+  file header and one row `line:col  error  message  rule` per finding) and only `Lint errors found in the listed files.`
+  on stderr. The whole output of a `build.ps1` or npm build reaches the job log (`job_output`), in every kind of build -
+  in a range or lane build too (before, `Invoke-BuildRange` swallowed a `build.ps1`'s stdout). `job_status` lists each
+  finding as a parsed error in `diagnostics` like a compiler error: `file` (absolute), `line`, `col`, `code` = the ESLint
+  rule (`eslint` for a parsing error, which has none), `message`, `project` = the Angular project `ng lint` named
+  (`Linting "<project>"...`); `errorCount` counts the error rows once each, ESLint warnings only count as warnings. In a
+  range or lane build the failed repo's output is kept for this in `<lane>/.octo/build-logs/<repo>-<time>.log` (named as
+  the repo's `logFile`; the daemon copies it into its state folder): a passing build deletes its own, the next build of
+  the repo deletes the older one, `lane_remove` deletes the folder with the lane. A passing build reports what it did
+  before. A full `base_build` (`kind=all`, `Invoke-BuildAll`) prints the findings into the job log but does not list them
+  in `diagnostics`.
 - **Build variables** (AB#9464): a build gets the daemon's environment plus what octo-tools' `profile.ps1` sets, and that
   loads your private PowerShell profile (`~/.pwsh/profile.ps1`; macOS `~/.config/powershell/Microsoft.PowerShell_profile_private.ps1`).
   A daemon started by a LaunchAgent, systemd unit or logon task does not read `~/.zshrc` or `~/.bashrc`, so variables the

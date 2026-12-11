@@ -7,7 +7,8 @@ public sealed record ParsedLog(IReadOnlyList<BuildError> Errors, int ErrorCount,
 /// <summary>
 ///     Errors of a dotnet build log (Invoke-Build.log): compiler diagnostics with file/line/col, MSBuild and NuGet errors
 ///     without a position. dotnet prints every diagnostic twice (while building and in the summary), so they are
-///     deduplicated; the counts come from the summary when it has them.
+///     deduplicated; the counts come from the summary when it has them. ESLint findings in its stylish format (ng lint of an
+///     Angular build) count too, after the dotnet ones.
 /// </summary>
 public static partial class BuildLogParser
 {
@@ -104,7 +105,87 @@ public static partial class BuildLogParser
             }
         }
 
-        return new ParsedLog(errors, summaryErrors ?? errorKeys.Count, summaryWarnings ?? warnings.Count);
+        var dotnetErrors = summaryErrors ?? errorKeys.Count;
+        var dotnetWarnings = summaryWarnings ?? warnings.Count;
+        var lint = ParseEslint(text, repo, max - errors.Count);
+        errors.AddRange(lint.Errors);
+        return new ParsedLog(errors, dotnetErrors + lint.ErrorCount, dotnetWarnings + lint.WarningCount);
+    }
+
+    // ng lint (@angular-eslint/builder) prints with console.info, on stdout:
+    //   Linting "octo-mesh-refinery-studio"...
+    //   /abs/path/src/app/a.component.ts
+    //     12:10  error    'x' is defined but never used  @typescript-eslint/no-unused-vars
+    //     5:1    error    Parsing error: ',' expected                    (a fatal error has no rule)
+    //   ✖ 5 problems (4 errors, 1 warning)
+    // and only "Lint errors found in the listed files." on stderr.
+    [GeneratedRegex(@"^Linting ""(?<proj>[^""]+)""\.\.\.$")]
+    private static partial Regex LintProject();
+
+    // ESLint's stylish file header: an absolute path (POSIX, a drive or a UNC path), not indented.
+    [GeneratedRegex(@"^(?:/|[A-Za-z]:[\\/]|\\\\)\S.*$")]
+    private static partial Regex LintFile();
+
+    // A stylish row: line:col, severity, message, and - after two or more spaces - the rule, which a fatal error lacks.
+    [GeneratedRegex(@"^\s+(?<line>\d+):(?<col>\d+)\s+(?<sev>error|warning)\s+(?<msg>.+?)(?:\s{2,}(?<rule>@?[\w-]+(?:/[\w-]+)*))?\s*$")]
+    private static partial Regex LintRow();
+
+    /// <summary>
+    ///     The findings of ESLint's stylish format: file, line, col, code = the rule ("eslint" for a fatal error
+    ///     without one), message and project = the Angular project ng lint named before them. Errors are listed once each
+    ///     (up to <paramref name="max"/>) and counted; warnings are only counted.
+    /// </summary>
+    public static ParsedLog ParseEslint(string text, string repo, int max = MaxStoredPerRepo)
+    {
+        var errors = new List<BuildError>();
+        var errorKeys = new HashSet<string>(StringComparer.Ordinal);
+        var warningKeys = new HashSet<string>(StringComparer.Ordinal);
+        string? project = null;
+        string? file = null;
+        foreach (var raw in Ansi().Replace(text, "").Replace("\r", "").Split('\n'))
+        {
+            var line = raw.TrimEnd();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            if (LintProject().Match(line) is { Success: true } p)
+            {
+                project = p.Groups["proj"].Value;
+                file = null;
+                continue;
+            }
+
+            if (!char.IsWhiteSpace(line[0]))
+            {
+                // A file header starts the rows of that file; any other line ends them.
+                file = LintFile().IsMatch(line) ? line : null;
+                continue;
+            }
+
+            if (file == null || LintRow().Match(line) is not { Success: true } m)
+            {
+                continue;
+            }
+
+            var rule = m.Groups["rule"].Success ? m.Groups["rule"].Value : "eslint";
+            var error = new BuildError(repo, file, int.Parse(m.Groups["line"].Value), int.Parse(m.Groups["col"].Value), rule,
+                m.Groups["msg"].Value.Trim(), project);
+            var key = $"{project}|{error.File}|{error.Line}|{error.Col}|{error.Code}|{error.Message}";
+            if (m.Groups["sev"].Value == "warning")
+            {
+                warningKeys.Add(key);
+                continue;
+            }
+
+            if (errorKeys.Add(key) && errors.Count < max)
+            {
+                errors.Add(error);
+            }
+        }
+
+        return new ParsedLog(errors, errorKeys.Count, warningKeys.Count);
     }
 
     // Colour codes and the box frames npm scripts print around their messages (setup-license.js).

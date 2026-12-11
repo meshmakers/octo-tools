@@ -269,6 +269,93 @@ public sealed class BuildParsingTests : IDisposable
             .Errors.Should().ContainSingle().Which.Should().Match<BuildError>(e => e.Code == "MSB1009" && !e.Message.Contains('\u001b'));
     }
 
+    // ---------- eslint findings of ng lint ----------
+
+    // Fixtures/eslint-stylish-*.txt: the output of @angular-eslint/builder 22.8 (lint.impl.js: console.info for "Linting ...",
+    // the formatted results and "All files pass linting.", console.error for "Lint errors found ...") with ESLint 10.15's
+    // stylish formatter, inside the lines Studio's build.ps1 prints around it.
+    private static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
+
+    private const string StudioWorkspace = "/Users/dev/meshmakers/wt-lane/octo-frontend-refinery-studio/src/octo-mesh-refinery-studio";
+
+    [Fact]
+    public void The_eslint_findings_of_a_failed_ng_lint_are_errors_with_file_line_col_rule_message_and_project()
+    {
+        var output = Fixture("eslint-stylish-failing.txt");
+
+        // ParseScriptOutput: the output of a kind=repo build.ps1 step; Parse: the log a lane/range build names as LogFile.
+        foreach (var parsed in new[]
+                 {
+                     BuildLogParser.ParseScriptOutput(output, "octo-frontend-refinery-studio", "script"),
+                     BuildLogParser.Parse(output, "octo-frontend-refinery-studio")
+                 })
+        {
+            parsed.ErrorCount.Should().Be(4, "four error rows; the warning is only counted");
+            parsed.WarningCount.Should().Be(1);
+            parsed.Errors.Select(e => $"{Path.GetFileName(e.File)}:{e.Line}:{e.Col} {e.Code}").Should().Equal(
+                "ai-workspace.component.ts:12:10 @typescript-eslint/no-unused-vars",
+                "ai-workspace.component.ts:48:15 @angular-eslint/prefer-inject",
+                "ai-workspace.component.html:3:3 @angular-eslint/template/prefer-control-flow",
+                "broken.ts:5:1 eslint");
+            parsed.Errors[0].Should().Be(new BuildError("octo-frontend-refinery-studio",
+                StudioWorkspace + "/src/app/ai-workspace/ai-workspace.component.ts", 12, 10, "@typescript-eslint/no-unused-vars",
+                "'TenantService' is defined but never used", "octo-mesh-refinery-studio"));
+            parsed.Errors[1].Message.Should().StartWith("Prefer using the inject() function").And.EndWith("ng generate @angular/core:inject");
+            parsed.Errors[3].Message.Should().Be("Parsing error: ',' expected", "a fatal error has no rule: code 'eslint'");
+            parsed.Errors.Should().OnlyContain(e => e.Project == "octo-mesh-refinery-studio");
+        }
+    }
+
+    [Fact]
+    public void A_passing_ng_lint_yields_no_error_and_no_warning()
+    {
+        var output = Fixture("eslint-stylish-passing.txt");
+
+        BuildLogParser.Parse(output, "octo-frontend-refinery-studio").Should()
+            .BeEquivalentTo(new { Errors = Array.Empty<BuildError>(), ErrorCount = 0, WarningCount = 0 });
+        var script = BuildLogParser.ParseScriptOutput(output, "octo-frontend-refinery-studio", "script");
+        script.Errors.Should().BeEmpty();
+        script.ErrorCount.Should().Be(0);
+        BuildLogParser.ParseEslint(output, "r").Should()
+            .BeEquivalentTo(new { Errors = Array.Empty<BuildError>(), ErrorCount = 0, WarningCount = 0 });
+    }
+
+    [Fact]
+    public void Eslint_rows_count_per_project_without_colours_on_windows_paths_and_only_below_a_file_header()
+    {
+        const string output = "\r\nLinting \"shared-ui\"...\r\n\r\n" +
+                              "\u001b[4mC:\\meshmakers\\wt-lane\\octo-frontend-libraries\\src\\a.ts\u001b[24m\r\n" +
+                              "  \u001b[2m1:2\u001b[22m  \u001b[31merror\u001b[39m  Missing return type  \u001b[2m@typescript-eslint/explicit-function-return-type\u001b[22m\r\n" +
+                              "\r\nLinting \"octo-ui\"...\r\n\r\n" +
+                              "/l/octo-frontend-libraries/src/b.ts\n" +
+                              "  7:1  error  Missing return type  @typescript-eslint/explicit-function-return-type\n" +
+                              "  7:1  error  Missing return type  @typescript-eslint/explicit-function-return-type\n" +
+                              "\n✖ 3 problems (3 errors, 0 warnings)\n" +
+                              "  1 error and 0 warnings potentially fixable with the `--fix` option.\n" +
+                              // A row without a file header above it (another tool's output) is no finding.
+                              "Some other step\n  4:4  error  not a lint finding  some-rule\n";
+
+        var parsed = BuildLogParser.ParseEslint(output, "octo-frontend-libraries");
+
+        parsed.ErrorCount.Should().Be(2, "a row printed twice counts once");
+        parsed.Errors.Select(e => $"{e.Project}|{e.File}|{e.Line}:{e.Col}|{e.Code}|{e.Message}").Should().Equal(
+            "shared-ui|C:\\meshmakers\\wt-lane\\octo-frontend-libraries\\src\\a.ts|1:2|@typescript-eslint/explicit-function-return-type|Missing return type",
+            "octo-ui|/l/octo-frontend-libraries/src/b.ts|7:1|@typescript-eslint/explicit-function-return-type|Missing return type");
+        BuildLogParser.ParseEslint(output, "r", max: 1).Errors.Should().ContainSingle("max caps the listed errors, not the count");
+    }
+
+    [Fact]
+    public void A_dotnet_log_keeps_its_diagnostics_and_counts_and_eslint_rows_follow_them()
+    {
+        const string log = "/x/a.cs(3,9): error CS0246: Foo [/x/a.csproj]\n    1 Warning(s)\n    1 Error(s)\n";
+
+        BuildLogParser.Parse(log, "r").Should().BeEquivalentTo(new { ErrorCount = 1, WarningCount = 1 });
+        var mixed = BuildLogParser.Parse(log + Fixture("eslint-stylish-failing.txt"), "r");
+        mixed.Errors.Select(e => e.Code).Should().StartWith("CS0246").And.HaveCount(5);
+        mixed.ErrorCount.Should().Be(5);
+        mixed.WarningCount.Should().Be(2);
+    }
+
     // ---------- history ----------
 
     [Fact]

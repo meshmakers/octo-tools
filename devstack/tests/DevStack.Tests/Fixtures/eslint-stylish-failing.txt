@@ -1,0 +1,28 @@
+Building octo-mesh-refinery-studio in /Users/dev/meshmakers/wt-lane/octo-frontend-refinery-studio/src/octo-mesh-refinery-studio
+Installing npm packages...
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+Building application...
+
+> octo-mesh-refinery-studio@0.0.0 build:clean
+> rimraf .angular/cache && ng lint && ng build
+
+Linting "octo-mesh-refinery-studio"...
+
+/Users/dev/meshmakers/wt-lane/octo-frontend-refinery-studio/src/octo-mesh-refinery-studio/src/app/ai-workspace/ai-workspace.component.ts
+  12:10  error    'TenantService' is defined but never used                                                                                                                               @typescript-eslint/no-unused-vars
+  48:15  error    Prefer using the inject() function over constructor parameter injection. Use Angular's migration schematic to automatically refactor: ng generate @angular/core:inject  @angular-eslint/prefer-inject
+  77:5   warning  Unexpected console statement. Only these console methods are allowed: warn, error                                                                                       no-console
+
+/Users/dev/meshmakers/wt-lane/octo-frontend-refinery-studio/src/octo-mesh-refinery-studio/src/app/ai-workspace/ai-workspace.component.html
+  3:3  error  Use built-in control flow instead of directive ngIf  @angular-eslint/template/prefer-control-flow
+
+/Users/dev/meshmakers/wt-lane/octo-frontend-refinery-studio/src/octo-mesh-refinery-studio/src/app/ai-workspace/broken.ts
+  5:1  error  Parsing error: ',' expected
+
+✖ 5 problems (4 errors, 1 warning)
+  1 error and 0 warnings potentially fixable with the `--fix` option.
+
+Lint errors found in the listed files.
+
+Build failed for octo-mesh-refinery-studio
+Error building octo-mesh-refinery-studio: Build failed
