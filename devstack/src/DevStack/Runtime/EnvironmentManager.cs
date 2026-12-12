@@ -715,7 +715,7 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
             }
         }
 
-        // AB#9673: marked first - every session of the lane acts as the lane, so its lease does not keep them out. From here
+        // AB#9673: marked first - every call for the lane acts as the lane, so its lease does not keep them out. From here
         // on nothing new starts on it; the mark ends in the finally, whatever the removal did.
         using var removing = supervisor.Removals.Begin(env.Name, owner, LeaseSession.Of(owner), env.Slot, [env.Path, ..env.RepoPaths().Values]);
         // Checked after the mark (lane_remove_repo marks its change, then checks for a removal): of two calls that start at

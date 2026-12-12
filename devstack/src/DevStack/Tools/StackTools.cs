@@ -69,7 +69,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
     internal const string LaneDescription =
         "Lane (lane_list): act on the lane's own stack - shifted ports, own system database, created on the first start - which runs " +
         "the lane's worktrees, and services of repos the lane does not hold from the base lane. The lane holds that stack's lease, so " +
-        "every session of the lane shares it; " +
+        "it is shared within the lane; " +
         "only the lane's owner (the branch lane_create recorded) may change it; the session is recorded, it grants nothing (AB#10934; anyone else is refused, lane_takeover hands it over, logged). Leave it out for the shared stack.";
 
     internal const string SessionDescription =

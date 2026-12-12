@@ -13,8 +13,9 @@ public sealed record EnvironmentScope(EnvironmentInfo Environment, string Slot, 
 
 /// <summary>
 ///     Binds a feature environment to its stack slot: the slot is named after the environment (manifest "slot"), created on
-///     the first start with the next free index, and its lease is held by the environment ("env:&lt;name&gt;") so every session
-///     of the feature shares it. The calling session's owner is kept for audit in the lease purpose and the daemon log.
+///     the first start with the next free index, and its lease is held by the lane ("lane:&lt;name&gt;"), shared within the lane;
+///     only the lane's owner (its branch) acts for it (AB#10934, <see cref="Leasing.LaneOwners"/>). The caller's owner and session
+///     are kept for audit in the lease purpose and the daemon log.
 /// </summary>
 public static class EnvironmentBinding
 {
@@ -73,7 +74,7 @@ public static class EnvironmentBinding
             throw new ArgumentException("owner is required (it is recorded for audit; the lane holds the lease).");
         }
 
-        // AB#10934: the lane holds its lease for every session of the lane - but only the lane's owner acts for it.
+        // AB#10934: the lane holds its own lease - but only the lane's owner (its branch) acts for it; the session grants nothing.
         supervisor.LaneOwners.Require(scope.Environment, owner, LeaseSession.Of(owner.Trim()), action);
 
         if (!forRemoval)

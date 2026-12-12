@@ -12,7 +12,7 @@ namespace Meshmakers.Octo.DevStack.Tests;
 
 /// <summary>
 ///     AB#10934 - who may change a lane and the shared stack. Invariant: a changing call on a lane passes only for the lane's
-///     recorded owner (its branch) or session, or after an explicit, logged lane_takeover; a changing call on the shared stack
+///     recorded owner (its branch; the session grants nothing), or after an explicit, logged lane_takeover; a changing call on the shared stack
 ///     passes only for the holder of a lease taken with lease_acquire. Read-only calls stay open. One test per abuse case.
 /// </summary>
 public sealed partial class EnvironmentTests

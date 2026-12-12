@@ -745,7 +745,10 @@ public sealed partial class BuildQueue : IBuildGuard
         }
     }
 
-    /// <param name="env">The environment the caller works in: every session of an environment may cancel its builds.</param>
+    /// <param name="env">
+    ///     The lane the caller works in: the lane's owner (its branch) may cancel the lane's jobs; with lane owners enforced anyone else
+    ///     is refused (AB#10934).
+    /// </param>
     public BuildStatus Cancel(string id, string owner, string? env = null)
     {
         var job = Find(id);

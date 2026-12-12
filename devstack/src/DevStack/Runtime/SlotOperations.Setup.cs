@@ -94,7 +94,7 @@ public sealed partial class SlotOperations : ISlotSetup
 
     private static readonly JsonSerializerOptions SetupJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-    /// <summary>One setup per slot at a time: every session of a lane holds its lease, and two first logins would both create the client.</summary>
+    /// <summary>One setup per slot at a time: every call for a lane holds its lease, and two first logins would both create the client.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _setupLocks = new(StringComparer.Ordinal);
 
     /// <summary>

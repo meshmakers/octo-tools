@@ -48,7 +48,7 @@ public sealed class LeaseTools(LeaseRegistry leases, ConfigStore store)
                  "with stopServices), optionally waiting in a first-come-first-served queue (waitSeconds, max 900). Changing calls do not take a " +
                  "free lease by themselves (AB#10934) - they are refused until you hold it; every changing call of the holder renews it, and it expires ttlMinutes (default 30) after the holder's " +
                  "last activity. Release it with lease_release when you are done. A lane's " +
-                 "stack has its own lease that belongs to the lane ('lane:<name>', shared by every session of the lane): the lane's owner (its branch) gets it by " +
+                 "stack has its own lease that belongs to the lane ('lane:<name>', shared within the lane): the lane's owner (its branch) gets it by " +
                  "passing lane=<name> to stack_*, service_*, lane_build or lane_test, not with lease_acquire (a lane's slot is refused there, AB#10934).")]
     public Task<LeaseAcquireResult> Acquire(
         [Description(StackTools.OwnerDescription)] string owner,
@@ -107,8 +107,9 @@ public sealed class LeaseTools(LeaseRegistry leases, ConfigStore store)
     {
         if (slot != null && EnvironmentBinding.OfSlot(store.Load(), slot.Trim()) is { } lane)
         {
-            throw new ArgumentException($"{action} refused: slot '{slot}' is the stack of lane '{lane.Name}', whose lease the lane holds; its owner or " +
-                                        $"session passes lane=\"{lane.Name}\" to stack_*, service_*, lane_build or lane_test instead (AB#10934).");
+            throw new ArgumentException($"{action} refused: slot '{slot}' is the stack of lane '{lane.Name}', whose lease the lane holds; its owner (the " +
+                                        $"lane's branch as owner - the session grants nothing) passes lane=\"{lane.Name}\" to stack_*, service_*, lane_build or lane_test " +
+                                        "instead (AB#10934).");
         }
     }
 }
