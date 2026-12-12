@@ -1188,7 +1188,7 @@ public sealed partial class BuildQueue : IBuildGuard
         {
             // Detached: the step survives a daemon restart; the daemon only watches its exit marker, events and log.
             step.Begin(BuildStepFiles.Length(job.LogFile));
-            var launched = _launcher.Start(new BuildLaunch(octoTools, body, job.LogFile, step.ExitFile, step.Spec.Environment));
+            var launched = _launcher.Start(new BuildLaunch(octoTools, body, job.LogFile, step.ExitFile, LaunchEnvironment(job, step)));
             using var process = launched.Process;
             step.SetProcess(launched.Pid, launched.ProcessStart);
             job.Pid = launched.Pid;
@@ -1207,7 +1207,7 @@ public sealed partial class BuildQueue : IBuildGuard
             LogFile = job.LogFile,
             Timeout = step.Spec.Timeout,
             IdleTimeout = IdleTimeoutOf(job, step),
-            Environment = step.Spec.Environment,
+            Environment = LaunchEnvironment(job, step),
             LastActivity = fresh =>
             {
                 // The events file is read after the (possibly forced) test-log scan, so an event written during the scan counts.
@@ -2085,21 +2085,50 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
     /// </summary>
     private static string LockWaitText(BuildJob job, StepEvents waiting)
     {
+        // waiting runs queue in request order; the cmdlet reports the run's place when it changes.
+        var place = waiting.LockPosition is { } position
+            ? $"; position {position}{(waiting.LockQueueLength is { } length && length >= position ? $" of {length}" : "")} in the queue"
+            : "";
         var (read, owner) = BuildEventReader.CurrentLock(waiting.LockPath);
         if (!read)
         {
-            return $"waiting for the docker test lock held by {waiting.LockWait}";
+            return $"waiting for the docker test lock held by {waiting.LockWait}{place}";
         }
 
         if (owner == null)
         {
-            return "the docker test lock is free; the run takes it now";
+            return waiting.LockPosition is > 1
+                ? $"the docker test lock is free; the runs in front of this one take it first{place}"
+                : "the docker test lock is free; the run takes it now";
         }
 
-        return job.Planned.Lane is { } lane && BuildPlanner.Str(owner["lane"]) is { } holderLane &&
-               string.Equals(PathScope.Normalize(holderLane), PathScope.Normalize(lane), StringComparison.OrdinalIgnoreCase)
-            ? "the run takes the docker test lock now"
-            : $"waiting for the docker test lock held by {BuildEventReader.LockOwner(owner)}";
+        if (job.Planned.Lane is { } lane && BuildPlanner.Str(owner["lane"]) is { } holderLane &&
+            string.Equals(PathScope.Normalize(holderLane), PathScope.Normalize(lane), StringComparison.OrdinalIgnoreCase))
+        {
+            return "the run takes the docker test lock now";
+        }
+
+        var overdue = BuildEventReader.LockOverdue(owner, DateTimeOffset.Now);
+        return $"waiting for the docker test lock held by {BuildEventReader.LockOwner(owner)}{place}{(overdue != null ? "; " + overdue : "")}";
+    }
+
+    /// <summary>
+    ///     The environment of a step's process: the step's own, and for a test run the job, its owner and session, which
+    ///     Invoke-OctoTestRun records in the docker test lock and its queue ticket, so an overdue holder names who ends it and how.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string?> LaunchEnvironment(BuildJob job, StepRun step)
+    {
+        if (step.Spec.Kind != BuildKind.Test)
+        {
+            return step.Spec.Environment;
+        }
+
+        return new Dictionary<string, string?>(step.Spec.Environment)
+        {
+            ["OCTO_DEVSTACK_JOB"] = job.Id,
+            ["OCTO_DEVSTACK_OWNER"] = job.Request.Owner,
+            ["OCTO_DEVSTACK_SESSION"] = job.Request.Session
+        };
     }
 
     /// <summary>

@@ -95,6 +95,18 @@ internal sealed class StepEvents
     /// <summary>The lock file the run waits for (lockWait.path): its current owner may have changed since the event (AB#9841).</summary>
     public string? LockPath { get; set; }
 
+    /// <summary>The run's place in the docker test lock's queue (lockWait / lockQueue): 1 = it takes the lock next.</summary>
+    public int? LockPosition { get; set; }
+
+    /// <summary>How many runs wait in the docker test lock's queue (lockWait / lockQueue).</summary>
+    public int? LockQueueLength { get; set; }
+
+    /// <summary>When the run started to wait for the docker test lock (the lockWait event's time); null while it does not wait.</summary>
+    public DateTimeOffset? LockWaitSince { get; set; }
+
+    /// <summary>Seconds the run waited for the docker test lock before it took it (lockAcquired.waitedSeconds).</summary>
+    public double LockWaitedSeconds { get; set; }
+
     /// <summary>
     ///     The WSL snapshot of a test run (event wslSnapshot): its distro and work folder, where the processes of its WSL
     ///     projects run - the idle watchdog reads their processor time there (AB#9812).
@@ -184,9 +196,20 @@ internal static class BuildEventReader
                 case "lockWait":
                     result.LockWait = LockOwner(e["owner"] as JsonObject);
                     result.LockPath = Str(e["path"]);
+                    result.LockPosition = Num(e["position"]) is { } position ? (int)position : null;
+                    result.LockQueueLength = Num(e["queueLength"]) is { } length ? (int)length : null;
+                    result.LockWaitSince = Time(e["ts"]) ?? result.LockWaitSince ?? DateTimeOffset.Now;
+                    break;
+                case "lockQueue":
+                    result.LockPosition = Num(e["position"]) is { } newPosition ? (int)newPosition : result.LockPosition;
+                    result.LockQueueLength = Num(e["queueLength"]) is { } newLength ? (int)newLength : result.LockQueueLength;
                     break;
                 case "lockAcquired":
                     result.LockWait = null;
+                    result.LockPosition = null;
+                    result.LockQueueLength = null;
+                    result.LockWaitSince = null;
+                    result.LockWaitedSeconds += Num(e["waitedSeconds"]) ?? 0;
                     break;
                 case "wslSnapshot":
                     result.WslDistro = Str(e["distro"]) ?? result.WslDistro;
@@ -316,7 +339,74 @@ internal static class BuildEventReader
             details.Add($"since {since:HH:mm}");
         }
 
+        if (Str(owner["job"]) is { Length: > 0 } job)
+        {
+            details.Add($"job {job}");
+        }
+
+        if (Str(owner["devstackOwner"]) is { Length: > 0 } devstackOwner)
+        {
+            details.Add($"owner {devstackOwner}");
+        }
+
+        if (Str(owner["session"]) is { Length: > 0 } session)
+        {
+            details.Add($"session {session}");
+        }
+
         return $"{Str(owner["command"]) ?? "a test run"}{(what.Length > 0 ? " of " + what : "")}{(details.Count > 0 ? $" ({string.Join(", ", details)})" : "")}";
+    }
+
+    /// <summary>
+    ///     How long a test run waited for the docker test lock up to <paramref name="now"/>: the waits it finished
+    ///     (lockAcquired.waitedSeconds) and the one it is in (since its lockWait event).
+    /// </summary>
+    internal static TimeSpan LockWaited(StepEvents events, DateTimeOffset now)
+    {
+        var waited = TimeSpan.FromSeconds(Math.Max(0, events.LockWaitedSeconds));
+        if (events.LockWait != null && events.LockWaitSince is { } since && now > since)
+        {
+            waited += now - since;
+        }
+
+        return waited;
+    }
+
+    /// <summary>The max hold time of a holder that records none (octo-tools Get-OctoTestLockMaxHoldSeconds' default, 3 h).</summary>
+    internal const double DefaultLockMaxHoldSeconds = 10800;
+
+    /// <summary>
+    ///     An overdue holder of the docker test lock: held longer than the max hold time it recorded (default 3 h). The
+    ///     text names how long it held the lock and what its owner runs to end it - the daemon never ends another lane's run;
+    ///     null while the holder is within its time.
+    /// </summary>
+    internal static string? LockOverdue(JsonObject? owner, DateTimeOffset now)
+    {
+        if (owner == null || Time(owner["since"]) is not { } since)
+        {
+            return null;
+        }
+
+        var maxHold = Num(owner["maxHoldSeconds"]) is { } recorded && recorded > 0 ? recorded : DefaultLockMaxHoldSeconds;
+        var held = (now - since).TotalSeconds;
+        return held <= maxHold
+            ? null
+            : $"OVERDUE: held {held / 60:0} min, more than its max hold time of {maxHold / 60:0} min - waiting runs give up; its owner ends it with {LockEndCommand(owner)}";
+    }
+
+    /// <summary>What the holder's owner runs to end a run that holds the docker test lock (as octo-tools Get-OctoTestLockEndCommand).</summary>
+    internal static string LockEndCommand(JsonObject owner)
+    {
+        if (Str(owner["job"]) is { Length: > 0 } job)
+        {
+            var who = new[] { Str(owner["devstackOwner"]) is { Length: > 0 } o ? $"owner {o}" : null, Str(owner["session"]) is { Length: > 0 } s ? $"session {s}" : null }
+                .Where(x => x != null).ToList();
+            return $"job_cancel(id=\"{job}\")" + (who.Count > 0 ? $" - by {string.Join(", ", who)}" : "");
+        }
+
+        var user = Str(owner["user"]) is { Length: > 0 } u ? $"user {u}" : "the user";
+        var host = Str(owner["host"]) is { Length: > 0 } h ? h : "this machine";
+        return $"Stop-Process -Id {Num(owner["pid"]) ?? 0:0} - by {user} on {host}, in the session that started it";
     }
 
     /// <summary>

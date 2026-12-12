@@ -286,6 +286,234 @@ Describe 'Machine-wide test lock' {
     }
 }
 
+Describe 'Test lock queue and holder bound' {
+    # Every test works on the TestDrive lock ($script:LockPath) and its queue folder; never the real lock.
+    BeforeAll {
+        $script:QueuePath = "$($script:LockPath).queue"
+        $script:OwnStart = [System.Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().ToString('o')
+
+        # A ticket of a waiting run: this process (alive) or pid 424242 (made dead by a mock); lastWrite = its heartbeat.
+        function New-FakeTicket([int]$number, [int]$procId = $PID, [string]$repo = 'octo-waiting', [Nullable[DateTime]]$lastWrite = $null) {
+            New-Item -ItemType Directory -Force -Path $script:QueuePath | Out-Null
+            $file = Join-Path $script:QueuePath ('{0:D10}.ticket' -f $number)
+            $start = if ($procId -eq $PID) { $script:OwnStart } else { '2026-11-11T07:00:00.0000000Z' }
+            Set-Content -Path $file -Value (ConvertTo-Json @{ schemaVersion = 1; id = "ticket-$number"; pid = $procId; processStartTime = $start; requestedAt = [DateTime]::UtcNow.ToString('o'); command = 'Invoke-OctoTestRun'; environment = "lane-$number"; repo = $repo })
+            if ($null -ne $lastWrite) { [IO.File]::SetLastWriteTimeUtc($file, $lastWrite) }
+            return $file
+        }
+
+        # A holder that is this process (alive) and took the lock -heldSeconds ago.
+        function Set-FakeHolder([double]$heldSeconds, [int]$maxHoldSeconds = 10800, [string]$job = $null) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:LockPath) | Out-Null
+            $record = [ordered]@{
+                schemaVersion = 1; id = 'holder'; pid = $PID; processStartTime = $script:OwnStart; since = [DateTime]::UtcNow.AddSeconds(-$heldSeconds).ToString('o')
+                maxHoldSeconds = $maxHoldSeconds; command = 'Invoke-OctoTestRun'; lane = '/ws/wt-ab1-identity'; environment = 'ab1-identity'; repo = 'octo-identity-services'
+                projects = @('IdentityServices.IntegrationTests'); job = $job; devstackOwner = 'dev/feature-x'; session = 'session-03'
+            }
+            Set-Content -Path $script:LockPath -Value (ConvertTo-Json -InputObject $record)
+        }
+
+        function Get-QueueFiles { return @(Get-ChildItem -Path $script:QueuePath -File -ErrorAction SilentlyContinue) }
+    }
+
+    BeforeEach {
+        if (Test-Path (Join-Path $TestDrive 'locks')) { Remove-Item (Join-Path $TestDrive 'locks') -Recurse -Force }
+        Remove-Item (Join-Path $TestDrive 'order.txt') -ErrorAction SilentlyContinue
+    }
+
+    It 'hands the lock to three waiters in the order they asked for it: A, B, C (criterion 3)' {
+        $holder = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 0 -Run @{ repo = 'holder' }
+        $order = Join-Path $TestDrive 'order.txt'
+        $module = Join-Path $PSScriptRoot '../modules/OctoTests.psm1'
+        $jobs = [System.Collections.Generic.List[object]]::new()
+        try {
+            foreach ($name in 'A', 'B', 'C') {
+                $jobs.Add((Start-ThreadJob -ArgumentList $module, $script:LockPath, $name, $order -ScriptBlock {
+                            param($module, $lockPath, $name, $order)
+                            Import-Module $module -Force
+                            $lock = Enter-OctoTestLock -LockPath $lockPath -TimeoutSeconds 60 -PollMilliseconds 20 -Run @{ repo = $name }
+                            if (-not $lock.Acquired) { Add-Content -Path $order -Value "$name-failed"; return }
+                            Add-Content -Path $order -Value $name
+                            Start-Sleep -Milliseconds 150
+                            Exit-OctoTestLock -Id $lock.Id -LockPath $lockPath | Out-Null
+                        }))
+                # The next one asks only after this one is in the queue: the request order is A, B, C.
+                $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                while (@(Get-QueueFiles | Where-Object Name -like '*.ticket').Count -lt $jobs.Count -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 20 }
+                @(Get-QueueFiles | Where-Object Name -like '*.ticket').Count | Should -Be $jobs.Count
+            }
+            $queued = Get-Doc (Get-OctoTestLock -LockPath $script:LockPath -Json)
+            @($queued.data.queue | ForEach-Object { $_.repo }) | Should -Be @('A', 'B', 'C')
+            @($queued.data.queue | ForEach-Object { $_.position }) | Should -Be @(1, 2, 3)
+        }
+        finally {
+            Exit-OctoTestLock -Id $holder.Id -LockPath $script:LockPath | Out-Null
+            $jobs | Wait-Job -Timeout 90 | Out-Null
+            $jobs | Receive-Job -ErrorAction Continue | Out-Null
+            $jobs | Remove-Job -Force
+        }
+        @(Get-Content $order) | Should -Be @('A', 'B', 'C')
+        @(Get-QueueFiles).Count | Should -Be 0
+        Test-Path $script:LockPath | Should -BeFalse
+    }
+
+    It 'abuse: a later run cannot jump a live waiter in front of it, even when the lock is free' {
+        New-FakeTicket -number 1 | Out-Null
+        $noWait = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 0 -Run @{ repo = 'octo-late' }
+        $noWait.Acquired | Should -BeFalse
+        $noWait.Reason | Should -Be 'noWait'
+        $noWait.Owner | Should -BeNullOrEmpty
+        @($noWait.Ahead).Count | Should -Be 1
+        $noWait.Ahead[0].repo | Should -Be 'octo-waiting'
+
+        $waited = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 1 -PollMilliseconds 50 -Run @{ repo = 'octo-late' }
+        $waited.Acquired | Should -BeFalse
+        $waited.Reason | Should -Be 'timeout'
+        $waited.Position | Should -Be 2
+        Test-Path $script:LockPath | Should -BeFalse
+        # the late run took its place and gave it back; the waiter in front keeps its own
+        @(Get-QueueFiles | ForEach-Object Name) | Should -Be @('0000000001.ticket')
+    }
+
+    It 'abuse: a ticket whose waiter process is gone does not block the queue' {
+        New-FakeTicket -number 1 -procId 424242 -repo 'octo-crashed-waiter' | Out-Null
+        Mock -ModuleName OctoTests Get-OctoTestProcessStartTime { if ($processId -eq 424242) { $null } else { [System.Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime() } }
+        $lock = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 5 -PollMilliseconds 20 -Run @{ repo = 'octo-next' }
+        $lock.Acquired | Should -BeTrue
+        @($lock.TicketsRemoved).Count | Should -Be 1
+        $lock.TicketsRemoved[0].repo | Should -Be 'octo-crashed-waiter'
+        @(Get-QueueFiles).Count | Should -Be 0
+        (Get-Content $script:LockPath -Raw | ConvertFrom-Json).repo | Should -Be 'octo-next'
+    }
+
+    It 'abuse: a ticket whose live waiter stopped polling (old heartbeat) does not block the queue' {
+        New-FakeTicket -number 1 -repo 'octo-frozen' -lastWrite ([DateTime]::UtcNow.AddMinutes(-10)) | Out-Null
+        $state = Get-Doc (Get-OctoTestLock -LockPath $script:LockPath -Json)
+        $state.data.queue[0].alive | Should -BeFalse
+        $state.data.queue[0].position | Should -Be 0
+        $lock = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 5 -PollMilliseconds 20 -Run @{ repo = 'octo-next' }
+        $lock.Acquired | Should -BeTrue
+        $lock.TicketsRemoved[0].repo | Should -Be 'octo-frozen'
+    }
+
+    It 'a waiter whose ticket was removed queues again at the end and still gets the lock' {
+        $holder = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 0 -Run @{ repo = 'holder' }
+        $lock = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 30 -PollMilliseconds 20 -Run @{ repo = 'octo-requeued' } -OnWait {
+            param($owner, $queue)
+            Remove-Item -LiteralPath $queue.ticket -Force
+            Exit-OctoTestLock -Id $holder.Id -LockPath $script:LockPath | Out-Null
+        }
+        $lock.Acquired | Should -BeTrue
+        $lock.Requeued | Should -Be 1
+        @(Get-QueueFiles).Count | Should -Be 0
+    }
+
+    It 'gives every requester its own queue number, also when they ask at the same time' {
+        $module = Join-Path $PSScriptRoot '../modules/OctoTests.psm1'
+        $jobs = foreach ($worker in 1..4) {
+            Start-ThreadJob -ArgumentList $module, $script:QueuePath, $worker -ScriptBlock {
+                param($module, $queuePath, $worker)
+                $m = Import-Module $module -Force -PassThru
+                foreach ($i in 1..10) { & $m { param($q, $r) New-OctoTestLockTicket -queuePath $q -record $r } $queuePath ([ordered]@{ id = "w$worker-$i"; pid = $PID }) }
+            }
+        }
+        $paths = @($jobs | Wait-Job -Timeout 60 | Receive-Job)
+        $jobs | Remove-Job -Force
+        $paths.Count | Should -Be 40
+        @($paths | Sort-Object -Unique).Count | Should -Be 40
+        $numbers = @(Get-QueueFiles | ForEach-Object { [int]$_.BaseName } | Sort-Object)
+        $numbers | Should -Be @(1..40)
+    }
+
+    It 'removes its ticket when it gives up, so a run that is gone keeps no place' {
+        Set-FakeHolder -heldSeconds 60
+        $lock = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 1 -PollMilliseconds 50 -Run @{ repo = 'octo-impatient' }
+        $lock.Acquired | Should -BeFalse
+        @(Get-QueueFiles).Count | Should -Be 0
+    }
+
+    It 'a run queued behind a holder of more than 1800 s (one identity integration run) still gets the lock (criterion 4)' {
+        Set-FakeHolder -heldSeconds 4800
+        # The default wait is bound to the queue: no fixed 1800 s limit; here the holder releases once the run waits.
+        $lock = Enter-OctoTestLock -LockPath $script:LockPath -PollMilliseconds 20 -Run @{ repo = 'octo-after-identity' } -OnWait {
+            param($owner, $queue)
+            $owner['repo'] | Should -Be 'octo-identity-services'
+            $queue.position | Should -Be 1
+            Remove-Item -LiteralPath $script:LockPath -Force
+        }
+        $lock.Acquired | Should -BeTrue
+        (Get-Content $script:LockPath -Raw | ConvertFrom-Json).repo | Should -Be 'octo-after-identity'
+    }
+
+    It 'the default lock wait of Invoke-OctoTestRun is bound to the queue, not 1800 s' {
+        $parameters = (Get-Command Invoke-OctoTestRun).ScriptBlock.Ast.Body.ParamBlock.Parameters
+        ($parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'lockTimeoutSeconds' }).DefaultValue.Extent.Text | Should -Be '-1'
+        ((Get-Command Enter-OctoTestLock).ScriptBlock.Ast.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'TimeoutSeconds' }).DefaultValue.Extent.Text | Should -Be '-1'
+    }
+
+    It 'abuse: an overdue live holder is flagged with its end command, never killed nor robbed of the lock (criterion 6)' {
+        Set-FakeHolder -heldSeconds 4000 -maxHoldSeconds 3600 -job 'b2784-201500'
+        $lock = Enter-OctoTestLock -LockPath $script:LockPath -PollMilliseconds 20 -Run @{ repo = 'octo-waiting' }
+        $lock.Acquired | Should -BeFalse
+        $lock.Reason | Should -Be 'overdue'
+        $lock.Overdue | Should -BeTrue
+        $lock.Owner['repo'] | Should -Be 'octo-identity-services'
+        # the holder keeps its lock file, and this process (the holder) still runs
+        (Get-Content $script:LockPath -Raw | ConvertFrom-Json).id | Should -Be 'holder'
+        @(Get-QueueFiles).Count | Should -Be 0
+
+        $state = Get-Doc (Get-OctoTestLock -LockPath $script:LockPath -Json)
+        $state.data.overdue | Should -BeTrue
+        $state.data.ownerAlive | Should -BeTrue
+        $state.data.maxHoldSeconds | Should -Be 3600
+        $state.data.owner.overdue | Should -BeTrue
+        $state.data.owner.lane | Should -Be '/ws/wt-ab1-identity'
+        $state.data.owner.job | Should -Be 'b2784-201500'
+        $state.data.owner.devstackOwner | Should -Be 'dev/feature-x'
+        $state.data.owner.session | Should -Be 'session-03'
+        $state.data.owner.endCommand | Should -Be 'job_cancel(id="b2784-201500") - by owner dev/feature-x, session session-03'
+
+        # Remove-OctoTestLock still refuses a live owner, overdue or not.
+        (Get-Doc (Remove-OctoTestLock -LockPath $script:LockPath -Json)).data.removed | Should -BeFalse
+        Test-Path $script:LockPath | Should -BeTrue
+    }
+
+    It 'names Stop-Process by the starting session as the end command of a holder started by hand' {
+        Set-FakeHolder -heldSeconds 20000
+        $state = Get-Doc (Get-OctoTestLock -LockPath $script:LockPath -Json)
+        $state.data.overdue | Should -BeTrue
+        $state.data.maxHoldSeconds | Should -Be 10800
+        $state.data.owner.endCommand | Should -Match "^Stop-Process -Id $PID - by "
+    }
+
+    It 'a holder within its max hold time is not overdue; OCTO_TEST_LOCK_MAX_HOLD_SECONDS sets the default' {
+        Set-FakeHolder -heldSeconds 5600
+        (Get-Doc (Get-OctoTestLock -LockPath $script:LockPath -Json)).data.overdue | Should -BeFalse
+        InModuleScope OctoTests {
+            $saved = $env:OCTO_TEST_LOCK_MAX_HOLD_SECONDS
+            try {
+                $env:OCTO_TEST_LOCK_MAX_HOLD_SECONDS = '600'
+                Get-OctoTestLockMaxHoldSeconds | Should -Be 600
+                Get-OctoTestLockMaxHoldSeconds -value 42 | Should -Be 42
+                $env:OCTO_TEST_LOCK_MAX_HOLD_SECONDS = 'nonsense'
+                Get-OctoTestLockMaxHoldSeconds | Should -Be 10800
+            }
+            finally { $env:OCTO_TEST_LOCK_MAX_HOLD_SECONDS = $saved }
+        }
+    }
+
+    It 'abuse: a crashed holder cannot block the queue - the first waiter replaces its lock' {
+        Set-FakeHolder -heldSeconds 100000 -maxHoldSeconds 3600
+        Mock -ModuleName OctoTests Get-OctoTestProcessStartTime { $null }
+        $state = Get-Doc (Get-OctoTestLock -LockPath $script:LockPath -Json)
+        $state.data.stale | Should -BeTrue
+        $state.data.overdue | Should -BeFalse   # a dead holder is stale, not overdue
+        $lock = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 5 -PollMilliseconds 20 -Run @{ repo = 'octo-next' }
+        $lock.Acquired | Should -BeTrue
+        $lock.StaleRemoved[0].repo | Should -Be 'octo-identity-services'
+    }
+}
+
 Describe 'Docker capacity and limits (AB#8835)' {
     It 'reads sizes the way docker prints and takes them' {
         InModuleScope OctoTests {
@@ -1157,6 +1385,67 @@ Describe 'Invoke-OctoTestRun' {
             $wait.owner.repo | Should -Be 'octo-other'
             $wait.timeoutSeconds | Should -Be 1
             (Get-Content $events | Select-Object -Last 1 | ConvertFrom-Json).failedStep | Should -Be 'lock'
+        }
+
+        It 'fails with failedStep lock naming an overdue holder (lane, repo, since, end command) - not as a test failure' {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:LockPath) | Out-Null
+            $start = [System.Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().ToString('o')
+            Set-Content -Path $script:LockPath -Value (ConvertTo-Json @{
+                    schemaVersion = 1; id = 'stuck'; pid = $PID; processStartTime = $start; since = [DateTime]::UtcNow.AddHours(-4).ToString('o'); maxHoldSeconds = 10800
+                    command = 'Invoke-OctoTestRun'; lane = '/ws/wt-ab1-identity'; environment = 'ab1-identity'; repo = 'octo-identity-services'; job = 'b2700-200000'; devstackOwner = 'dev/feature-x' })
+            $events = Join-Path $TestDrive 'events/overdue.jsonl'
+            if (Test-Path $events) { Remove-Item $events }
+            $saved = @($env:OCTO_DEVSTACK_JOB, $env:OCTO_DEVSTACK_OWNER, $env:OCTO_DEVSTACK_SESSION)
+            try {
+                $env:OCTO_DEVSTACK_JOB = 'b2809-220000'; $env:OCTO_DEVSTACK_OWNER = 'dev/feature-y'; $env:OCTO_DEVSTACK_SESSION = 'session-07'
+                $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-sample-services -lockPath $script:LockPath -lockPollMilliseconds 50 -EventsFile $events -Json)
+            }
+            finally { $env:OCTO_DEVSTACK_JOB, $env:OCTO_DEVSTACK_OWNER, $env:OCTO_DEVSTACK_SESSION = $saved }
+            $doc.data.success | Should -BeFalse
+            $doc.data.failedStep | Should -Be 'lock'
+            $doc.data.error | Should -Match 'overdue'
+            $doc.data.error | Should -Match 'environment ab1-identity'
+            $doc.data.error | Should -Match 'octo-identity-services'
+            $doc.data.error | Should -Match 'since \d{4}-\d{2}-\d{2}'
+            $doc.data.error | Should -Match ([regex]::Escape('job_cancel(id="b2700-200000")'))
+            $doc.data.lock.reason | Should -Be 'overdue'
+            $doc.data.lock.overdue | Should -BeTrue
+            $doc.data.lock.timeoutSeconds | Should -Be -1
+            $doc.data.lock.blockedBy.overdue | Should -BeTrue
+            $doc.data.lock.blockedBy.endCommand | Should -Match 'job_cancel'
+            ($doc.data.projects | Where-Object project -eq 'Sample.IntegrationTests').state | Should -Be 'notRun'
+            ($doc.data.projects | Where-Object project -eq 'Sample.UnitTests').state | Should -Be 'passed'
+            (Get-Content $script:LockPath -Raw | ConvertFrom-Json).id | Should -Be 'stuck'
+        }
+
+        It 'records the octo-devstack job, owner and session in the lock file and reports its queue position' {
+            $other = Enter-OctoTestLock -LockPath $script:LockPath -TimeoutSeconds 0 -Run @{ command = 'Invoke-OctoTestRun'; environment = 'other-env'; repo = 'octo-other' }
+            $events = Join-Path $TestDrive 'events/queue.jsonl'
+            if (Test-Path $events) { Remove-Item $events }
+            $saved = @($env:OCTO_DEVSTACK_JOB, $env:OCTO_DEVSTACK_OWNER, $env:OCTO_DEVSTACK_SESSION)
+            $script:SeenOwner = $null
+            Mock -ModuleName OctoTests Start-Sleep {
+                # The first wait: the other run releases; the run then takes the lock with its next poll.
+                if (Test-Path $script:LockPath) {
+                    $owner = Get-Content $script:LockPath -Raw | ConvertFrom-Json
+                    if ($owner.id -eq $other.Id) { Exit-OctoTestLock -Id $other.Id -LockPath $script:LockPath | Out-Null }
+                }
+            }
+            try {
+                $env:OCTO_DEVSTACK_JOB = 'b2809-220000'; $env:OCTO_DEVSTACK_OWNER = 'dev/feature-y'; $env:OCTO_DEVSTACK_SESSION = 'session-07'
+                $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-sample-services -lockPath $script:LockPath -lockPollMilliseconds 10 -EventsFile $events -Json)
+            }
+            finally { $env:OCTO_DEVSTACK_JOB, $env:OCTO_DEVSTACK_OWNER, $env:OCTO_DEVSTACK_SESSION = $saved }
+            $doc.data.lock.acquired | Should -BeTrue
+            $owner = ($script:Calls | Where-Object Project -eq 'Sample.IntegrationTests').LockOwner
+            $owner.job | Should -Be 'b2809-220000'
+            $owner.devstackOwner | Should -Be 'dev/feature-y'
+            $owner.session | Should -Be 'session-07'
+            $owner.maxHoldSeconds | Should -Be 10800
+            $wait = Get-Content $events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object event -eq 'lockWait'
+            $wait.position | Should -Be 1
+            $wait.queueLength | Should -Be 1
+            $wait.timeoutSeconds | Should -Be -1
         }
 
         It 'takes no lock with -dockerLock Never and locks every project with -dockerLock Always' {

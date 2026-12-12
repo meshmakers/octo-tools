@@ -61,5 +61,5 @@ are in [Timing in tests](../readme.md#timing-in-tests).
 ## Shared machine state
 
 The test lock is a machine-wide file: the lock tests in `tests/OctoTests.Tests.ps1` pass a `-LockPath` below `TestDrive`
-(lines 39 and 140), and the Docker engine is mocked through `Invoke-OctoDocker` (line 303). Follow the same seams in new
+(lines 39 and 140; its queue folder `<lock>.queue` lies beside it, so it is below `TestDrive` too), and the Docker engine is mocked through `Invoke-OctoDocker` (line 303). Follow the same seams in new
 tests (details: `docs/running-tests.md`).

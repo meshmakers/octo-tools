@@ -131,6 +131,15 @@ public sealed record BuildRequest
 
     public string? DockerMemory { get; init; }
 
+    /// <summary>
+    ///     kind=test: -lockTimeoutSeconds of Invoke-OctoTestRun: -1 waits as long as the docker test lock's queue moves
+    ///     (the cmdlet's default with the queue), 0 does not wait, above 0 waits at most that long. Null leaves the cmdlet's default.
+    /// </summary>
+    public int? LockTimeoutSeconds { get; init; }
+
+    /// <summary>The calling session (ListAgents name), recorded in the docker test lock as the holder's session.</summary>
+    public string? Session { get; init; }
+
     public bool StopServices { get; init; }
     public bool RestartServices { get; init; }
     public bool IgnoreRunningServices { get; init; }
@@ -685,6 +694,17 @@ internal sealed class BuildPlanner(
         }
 
         parts.AddRange(DockerArguments(request, caps, octoTools));
+        if (request.LockTimeoutSeconds is { } lockTimeout)
+        {
+            if (!caps.Tests.LockQueue)
+            {
+                throw new InvalidOperationException($"Invoke-OctoTestRun of the octo-tools in {octoTools} has no queue for the docker test lock (it comes with " +
+                                                    "a newer octo-tools); leave lockTimeoutSeconds out - that cmdlet waits 1800 s.");
+            }
+
+            parts.Add($"-lockTimeoutSeconds {Math.Max(-1, lockTimeout).ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+        }
+
         var configuration = request.Configuration ?? config.Configuration;
         if (request.Configuration != null && !string.Equals(request.Configuration, config.Configuration, StringComparison.OrdinalIgnoreCase))
         {

@@ -19,6 +19,8 @@
 
 $script:TestResultSchemaVersion = 1
 $script:TestLockSchemaVersion = 1
+# a holder past this is overdue (flagged, never killed); see Get-OctoTestLockMaxHoldSeconds.
+$script:TestLockDefaultMaxHoldSeconds = 10800
 $script:KeptTestRuns = 10
 $script:MaxMessageLength = 1000
 $script:MaxErrorLines = 10
@@ -138,18 +140,58 @@ function Test-OctoTestLockOwnerAlive {
     return [Math]::Abs(($started - $recorded).TotalSeconds) -lt 2
 }
 
+function Get-OctoTestLockMaxHoldSeconds {
+    <#
+        The maximum time one run may hold the test lock before it counts as overdue: -value when above 0,
+        else $env:OCTO_TEST_LOCK_MAX_HOLD_SECONDS when it is a number above 0, else 10800 (3 h - above the longest known
+        full integration run, octo-identity-services about 80-93 min, and equal to octo-devstack's test step timeout).
+    #>
+    param([int]$value = 0)
+    if ($value -gt 0) { return $value }
+    $fromEnv = 0
+    if ([int]::TryParse([string]$env:OCTO_TEST_LOCK_MAX_HOLD_SECONDS, [ref]$fromEnv) -and $fromEnv -gt 0) { return $fromEnv }
+    return $script:TestLockDefaultMaxHoldSeconds
+}
+
+function Get-OctoTestLockHolderMaxHold {
+    # The max hold time that applies to a holder: the one it recorded, else the default of this session.
+    param([System.Collections.IDictionary]$owner, [int]$fallback = 0)
+    $recorded = 0
+    if ($null -ne $owner -and $null -ne $owner['maxHoldSeconds'] -and [int]::TryParse([string]$owner['maxHoldSeconds'], [ref]$recorded) -and $recorded -gt 0) { return $recorded }
+    return Get-OctoTestLockMaxHoldSeconds -value $fallback
+}
+
+function Get-OctoTestLockEndCommand {
+    <#
+        What the holder's owner runs to end a run that holds the lock: a run octo-devstack started is ended
+        with job_cancel by its owner, a run started by hand with Stop-Process in the session that started it. Text only:
+        nothing here (or anywhere in this module) ends another session's process.
+    #>
+    param([System.Collections.IDictionary]$owner)
+    if ($null -eq $owner -or $owner['unreadable']) { return $null }
+    if ($owner['job']) {
+        $who = @($(if ($owner['devstackOwner']) { "owner $($owner['devstackOwner'])" }), $(if ($owner['session']) { "session $($owner['session'])" })) | Where-Object { $_ }
+        return "job_cancel(id=""$($owner['job'])"")$(if ($who) { " - by $($who -join ', ')" })"
+    }
+    return "Stop-Process -Id $($owner['pid']) - by $(if ($owner['user']) { "user $($owner['user'])" } else { 'the user' }) on $(if ($owner['host']) { $owner['host'] } else { 'this machine' }), in the session that started it"
+}
+
 function ConvertTo-OctoTestLockReport {
     # The owner record for -Json / events (no id: it is the owner's handle).
-    param([System.Collections.IDictionary]$owner)
+    param([System.Collections.IDictionary]$owner, [int]$maxHoldSeconds = 0)
     if ($null -eq $owner) { return $null }
     if ($owner['unreadable']) { return [ordered]@{ unreadable = $true } }
     $since = ConvertTo-OctoTestUtc $owner['since']
     $started = ConvertTo-OctoTestUtc $owner['processStartTime']
+    $held = if ($null -ne $since) { [Math]::Round(((Get-OctoTestUtcNow) - $since).TotalSeconds, 1) } else { $null }
+    $maxHold = Get-OctoTestLockHolderMaxHold -owner $owner -fallback $maxHoldSeconds
     return [ordered]@{
         pid              = [int]$owner['pid']
         processStartTime = if ($null -ne $started) { $started.ToString('o') } else { $null }
         since            = if ($null -ne $since) { $since.ToString('o') } else { $null }
-        heldSeconds      = if ($null -ne $since) { [Math]::Round(((Get-OctoTestUtcNow) - $since).TotalSeconds, 1) } else { $null }
+        heldSeconds      = $held
+        maxHoldSeconds   = $maxHold
+        overdue          = ($null -ne $held -and $held -gt $maxHold)
         user             = $owner['user']
         host             = $owner['host']
         command          = $owner['command']
@@ -157,6 +199,10 @@ function ConvertTo-OctoTestLockReport {
         environment      = $owner['environment']
         repo             = $owner['repo']
         projects         = @($owner['projects'] | Where-Object { $null -ne $_ })
+        job              = $owner['job']
+        devstackOwner    = $owner['devstackOwner']
+        session          = $owner['session']
+        endCommand       = Get-OctoTestLockEndCommand -owner $owner
     }
 }
 
@@ -168,7 +214,110 @@ function Format-OctoTestLockOwner {
     $where = if ($owner['environment']) { "environment $($owner['environment'])" } else { [string]$owner['lane'] }
     $since = ConvertTo-OctoTestUtc $owner['since']
     $sinceText = if ($null -ne $since) { $since.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { 'unknown' }
-    return "pid $($owner['pid']) ($($owner['command']): $($what -join ' / ') in $where, since $sinceText)"
+    $by = @($(if ($owner['job']) { "job $($owner['job'])" }), $(if ($owner['devstackOwner']) { "owner $($owner['devstackOwner'])" }), $(if ($owner['session']) { "session $($owner['session'])" })) | Where-Object { $_ }
+    return "pid $($owner['pid']) ($($owner['command']): $($what -join ' / ') in $where, since $sinceText$(if ($by) { ", $($by -join ', ')" }))"
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# The queue of the test lock: waiting runs take the lock in request order
+# ---------------------------------------------------------------------------------------------------------------
+
+function Get-OctoTestLockQueuePath {
+    # The queue folder beside the lock file: one <number>.ticket per waiting run.
+    param([Parameter(Mandatory = $true)] [string]$path)
+    return "$path.queue"
+}
+
+function Get-OctoTestLockTickets {
+    # The tickets of the queue in request order (number ascending): { Number; Path; Record ($null when it is gone) }.
+    param([Parameter(Mandatory = $true)] [string]$queuePath)
+    if (-not [IO.Directory]::Exists($queuePath)) { return @() }
+    $tickets = foreach ($file in @(try { [IO.Directory]::GetFiles($queuePath, '*.ticket') } catch { @() })) {
+        $name = [IO.Path]::GetFileName($file)
+        if ($name -notmatch '^(\d{1,18})\.ticket$') { continue }
+        [pscustomobject]@{ Number = [long]$Matches[1]; Path = $file; Record = (Read-OctoTestLockFile -path $file) }
+    }
+    return @($tickets | Where-Object { $null -ne $_.Record } | Sort-Object Number)
+}
+
+function Test-OctoTestLockTicketAlive {
+    <#
+        A ticket counts while its waiter runs (pid with the same start time) and refreshed its ticket within
+        -staleSeconds (a waiter writes it at every poll, every 2 s by default). A waiter whose process is gone, or that
+        stopped polling, no longer holds its place: the waiters behind it remove the ticket.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [object]$ticket,
+        [int]$staleSeconds = 300
+    )
+    if ($null -eq $ticket.Record) { return $false }
+    if (-not (Test-OctoTestLockOwnerAlive -owner $ticket.Record -path $ticket.Path)) { return $false }
+    try { $age = (Get-OctoTestUtcNow) - [IO.File]::GetLastWriteTimeUtc($ticket.Path) } catch { return $false }
+    return $age.TotalSeconds -lt $staleSeconds
+}
+
+function ConvertTo-OctoTestLockTicketReport {
+    param([Parameter(Mandatory = $true)] [object]$ticket, [int]$position = 0, [Nullable[bool]]$alive = $null)
+    $record = $ticket.Record
+    if ($null -eq $record -or $record['unreadable']) { return [ordered]@{ position = $position; number = $ticket.Number; unreadable = $true; alive = $alive } }
+    $requested = ConvertTo-OctoTestUtc $record['requestedAt']
+    $seen = try { [IO.File]::GetLastWriteTimeUtc($ticket.Path) } catch { $null }
+    return [ordered]@{
+        position        = $position
+        number          = $ticket.Number
+        alive           = $alive
+        pid             = [int]$record['pid']
+        requestedAt     = if ($null -ne $requested) { $requested.ToString('o') } else { $null }
+        waitingSeconds  = if ($null -ne $requested) { [Math]::Round(((Get-OctoTestUtcNow) - $requested).TotalSeconds, 1) } else { $null }
+        lastSeenSeconds = if ($null -ne $seen) { [Math]::Round(((Get-OctoTestUtcNow) - $seen).TotalSeconds, 1) } else { $null }
+        command         = $record['command']
+        lane            = $record['lane']
+        environment     = $record['environment']
+        repo            = $record['repo']
+        projects        = @($record['projects'] | Where-Object { $null -ne $_ })
+        job             = $record['job']
+        devstackOwner   = $record['devstackOwner']
+        session         = $record['session']
+    }
+}
+
+function New-OctoTestLockTicket {
+    <#
+        Puts a waiting run at the end of the queue: an exclusive create of <n>.ticket with n = the highest number in the
+        folder + 1. Two waiters that pick the same number collide on the create and the loser takes the next one, so the
+        numbers of the tickets that exist are strictly in request order. Returns the ticket's path.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$queuePath,
+        [Parameter(Mandatory = $true)] [System.Collections.IDictionary]$record
+    )
+    $json = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $record -Depth 5))
+    for ($attempt = 0; $attempt -lt 1000; $attempt++) {
+        if (-not [IO.Directory]::Exists($queuePath)) { [void][IO.Directory]::CreateDirectory($queuePath) }
+        $highest = 0L
+        foreach ($file in @(try { [IO.Directory]::GetFiles($queuePath, '*.ticket*') } catch { @() })) {
+            # Aside copies (<n>.ticket.stale-<guid>) count too: a ticket moved aside for a check may come back.
+            if ([IO.Path]::GetFileName($file) -match '^(\d{1,18})\.ticket') { $highest = [Math]::Max($highest, [long]$Matches[1]) }
+        }
+        $path = Join-Path $queuePath ('{0:D10}.ticket' -f ($highest + 1))
+        try {
+            $stream = [IO.FileStream]::new($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        }
+        catch [System.IO.IOException] { continue }   # taken by another waiter (or the folder went away): next number
+        try { $stream.Write($json, 0, $json.Length) } finally { $stream.Dispose() }
+        [IO.File]::SetLastWriteTimeUtc($path, (Get-OctoTestUtcNow))
+        return $path
+    }
+    throw "Could not add a ticket to the test lock queue $queuePath."
+}
+
+function Update-OctoTestLockTicket {
+    # The waiter's heartbeat: refreshes the write time of its own ticket. $false when the ticket is gone or no longer
+    # its own (removed as stale by another waiter) - the waiter then queues again at the end.
+    param([Parameter(Mandatory = $true)] [string]$path, [Parameter(Mandatory = $true)] [string]$id)
+    $record = Read-OctoTestLockFile -path $path
+    if ($null -eq $record -or $record['unreadable'] -or [string]$record['id'] -ne $id) { return $false }
+    try { [IO.File]::SetLastWriteTimeUtc($path, (Get-OctoTestUtcNow)); return $true } catch { return $false }
 }
 
 function Remove-OctoTestLockFile {
@@ -198,31 +347,56 @@ function Remove-OctoTestLockFile {
 function Enter-OctoTestLock {
     <#
     .SYNOPSIS
-        Takes the machine-wide lock for Docker-heavy test suites, waiting for another owner up to a timeout.
+        Takes the machine-wide lock for Docker-heavy test suites; waiting runs take it in request order.
     .DESCRIPTION
         The lock is one JSON file (Get-OctoTestLockPath). It is written completely under a private name and then
         moved into place without overwriting, so it either names its owner or does not exist. A lock whose owner
         process is gone (pid not running, or running with another start time) is stale and is replaced.
-        Returns { Acquired; Id; Path; WaitedSeconds; Owner (the blocking owner when not acquired); StaleRemoved }.
+
+        Waiting runs queue: a run that has to wait puts a ticket into <lock>.queue (New-OctoTestLockTicket), refreshes
+        it at every poll and tries the lock only while no live ticket is in front of it; it removes its ticket when it
+        got the lock, gave up or was interrupted. Tickets of waiters whose process is gone or that stopped polling for
+        -TicketStaleSeconds are removed by the waiters behind them. A run whose ticket was removed queues again at the
+        end (Requeued). A run of an older module without the queue can still take a free lock between two queued runs.
+
+        The holder records its max hold time (-MaxHoldSeconds, Get-OctoTestLockMaxHoldSeconds). A live holder past it
+        is overdue: with the queue-bound wait (-TimeoutSeconds below 0) the waiting run gives up at once and names it.
+        Nothing here ends the holder's process or takes the lock from a live holder.
+
+        Returns { Acquired; Id; Path; WaitedSeconds; Owner (the blocking owner when not acquired, $null when the lock
+        was free but other runs were in front); StaleRemoved; TicketsRemoved; Reason (timeout | overdue | noWait when not
+        acquired); Overdue; Position; QueueLength; Ahead (the tickets in front at the end); Requeued; QueuePath; MaxHoldSeconds }.
         Release it with Exit-OctoTestLock -Id <Id> in a finally block.
     .PARAMETER Run
-        What the lock is taken for, recorded in the file: command, lane, environment, repo, projects.
+        What the lock is taken for, recorded in the lock file and the ticket: command, lane, environment, repo, projects,
+        job, devstackOwner, session.
     .PARAMETER TimeoutSeconds
-        How long to wait for another owner. 0 = do not wait.
+        Below 0 (default): wait as long as the queue moves - until the lock is taken, or the holder is overdue.
+        0: do not wait (and do not jump a queue: fails when a live ticket waits). Above 0: wait at most that long.
+    .PARAMETER MaxHoldSeconds
+        The max hold time this run records as holder (0 = Get-OctoTestLockMaxHoldSeconds).
     .PARAMETER OnWait
-        Called once with the blocking owner (hashtable) when the lock is held by somebody else.
+        Called once, when the wait starts, with the blocking owner (hashtable or $null) and the queue state
+        { position; queueLength; ahead; queuePath; ticket }.
+    .PARAMETER OnQueue
+        Called with the queue state whenever the position of this run changes during the wait.
     #>
     param(
         [System.Collections.IDictionary]$Run = @{},
-        [int]$TimeoutSeconds = 1800,
+        [int]$TimeoutSeconds = -1,
         [int]$PollMilliseconds = 2000,
         [string]$LockPath = '',
-        [scriptblock]$OnWait = $null
+        [int]$MaxHoldSeconds = 0,
+        [int]$TicketStaleSeconds = 300,
+        [scriptblock]$OnWait = $null,
+        [scriptblock]$OnQueue = $null
     )
     $path = if ([string]::IsNullOrWhiteSpace($LockPath)) { Get-OctoTestLockPath } else { $LockPath }
     $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
     $directory = [IO.Path]::GetDirectoryName($path)
     if ($directory -and -not [IO.Directory]::Exists($directory)) { [void][IO.Directory]::CreateDirectory($directory) }
+    $queuePath = Get-OctoTestLockQueuePath -path $path
+    $maxHold = Get-OctoTestLockMaxHoldSeconds -value $MaxHoldSeconds
 
     $id = [guid]::NewGuid().ToString('N')
     $started = Get-OctoTestProcessStartTime -processId $PID
@@ -232,6 +406,7 @@ function Enter-OctoTestLock {
         pid              = $PID
         processStartTime = if ($null -ne $started -and $started -ne [DateTime]::MinValue) { $started.ToString('o') } else { $null }
         since            = $null
+        maxHoldSeconds   = $maxHold
         user             = [Environment]::UserName
         host             = [Environment]::MachineName
         command          = [string]$Run['command']
@@ -239,36 +414,113 @@ function Enter-OctoTestLock {
         environment      = $Run['environment']
         repo             = $Run['repo']
         projects         = @($Run['projects'] | Where-Object { $null -ne $_ })
+        job              = $Run['job']
+        devstackOwner    = $Run['devstackOwner']
+        session          = $Run['session']
+    }
+    $ticketRecord = [ordered]@{
+        schemaVersion = $script:TestLockSchemaVersion; id = $id; pid = $record.pid; processStartTime = $record.processStartTime
+        requestedAt = (Get-OctoTestUtcNow).ToString('o'); user = $record.user; host = $record.host; command = $record.command
+        lane = $record.lane; environment = $record.environment; repo = $record.repo; projects = $record.projects
+        job = $record.job; devstackOwner = $record.devstackOwner; session = $record.session
     }
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $staleRemoved = [System.Collections.Generic.List[object]]::new()
+    $ticketsRemoved = [System.Collections.Generic.List[object]]::new()
     $announced = $false
     $blocking = $null
-    while ($true) {
-        $record['since'] = (Get-OctoTestUtcNow).ToString('o')
-        $pending = "$path.new-$id"
-        [IO.File]::WriteAllText($pending, (ConvertTo-Json -InputObject $record -Depth 5), [Text.UTF8Encoding]::new($false))
-        try {
-            # Move without overwrite: fails when the lock exists, so exactly one session gets it.
-            [IO.File]::Move($pending, $path)
-            return [pscustomobject]@{ Acquired = $true; Id = $id; Path = $path; WaitedSeconds = $watch.Elapsed.TotalSeconds; Owner = $null; StaleRemoved = @($staleRemoved) }
+    $reason = $null
+    $overdue = $false
+    $ticket = $null
+    $myNumber = [long]::MaxValue
+    $requeued = 0
+    $lastPosition = 0
+    $ahead = @()
+    $queueLength = 0
+    try {
+        # A run that may wait queues first; one that may not (0) never takes a place nor jumps the queue.
+        if ($TimeoutSeconds -ne 0) {
+            $ticket = New-OctoTestLockTicket -queuePath $queuePath -record $ticketRecord
+            $myNumber = [long]([IO.Path]::GetFileNameWithoutExtension($ticket))
         }
-        catch [System.IO.IOException] { Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue }
-        catch { Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue; throw }
+        while ($true) {
+            if ($null -ne $ticket -and -not (Update-OctoTestLockTicket -path $ticket -id $id)) {
+                # Removed as stale by another waiter (this run stopped polling for a while): queue again at the end.
+                $ticket = New-OctoTestLockTicket -queuePath $queuePath -record $ticketRecord
+                $myNumber = [long]([IO.Path]::GetFileNameWithoutExtension($ticket))
+                $requeued++
+            }
+            $tickets = @(Get-OctoTestLockTickets -queuePath $queuePath)
+            $queueLength = $tickets.Count
+            $aheadList = [System.Collections.Generic.List[object]]::new()
+            foreach ($t in $tickets) {
+                if ($t.Number -ge $myNumber) { continue }
+                if (Test-OctoTestLockTicketAlive -ticket $t -staleSeconds $TicketStaleSeconds) { $aheadList.Add($t); continue }
+                # A waiter that is gone keeps no place (rename-and-verify, as for a stale lock).
+                $owner = if ($t.Record['unreadable']) { @{ unreadable = $true } } else { $t.Record }
+                if (Remove-OctoTestLockFile -path $t.Path -owner $owner) { $ticketsRemoved.Add((ConvertTo-OctoTestLockTicketReport -ticket $t -alive $false)) }
+            }
+            $ahead = @($aheadList)
+            $position = $ahead.Count + 1
 
-        $owner = Read-OctoTestLockFile -path $path
-        if ($null -eq $owner) { continue }   # released in between: try again at once
-        if (-not (Test-OctoTestLockOwnerAlive -owner $owner -path $path)) {
-            if (Remove-OctoTestLockFile -path $path -owner $owner) { $staleRemoved.Add((ConvertTo-OctoTestLockReport -owner $owner)) }
-            continue
+            if ($ahead.Count -eq 0) {
+                $record['since'] = (Get-OctoTestUtcNow).ToString('o')
+                $pending = "$path.new-$id"
+                [IO.File]::WriteAllText($pending, (ConvertTo-Json -InputObject $record -Depth 5), [Text.UTF8Encoding]::new($false))
+                try {
+                    # Move without overwrite: fails when the lock exists, so exactly one session gets it.
+                    [IO.File]::Move($pending, $path)
+                    if ($null -ne $ticket) { [void](Remove-OctoTestLockFile -path $ticket -owner @{ id = $id }); $ticket = $null }
+                    return [pscustomobject]@{
+                        Acquired = $true; Id = $id; Path = $path; WaitedSeconds = $watch.Elapsed.TotalSeconds; Owner = $null; StaleRemoved = @($staleRemoved)
+                        TicketsRemoved = @($ticketsRemoved); Reason = $null; Overdue = $false; Position = 1; QueueLength = $queueLength; Ahead = @()
+                        Requeued = $requeued; QueuePath = $queuePath; MaxHoldSeconds = $maxHold
+                    }
+                }
+                catch [System.IO.IOException] { Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue }
+                catch { Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue; throw }
+
+                $owner = Read-OctoTestLockFile -path $path
+                if ($null -eq $owner) { continue }   # released in between: try again at once
+                if (-not (Test-OctoTestLockOwnerAlive -owner $owner -path $path)) {
+                    if (Remove-OctoTestLockFile -path $path -owner $owner) { $staleRemoved.Add((ConvertTo-OctoTestLockReport -owner $owner -maxHoldSeconds $maxHold)) }
+                    continue
+                }
+                $blocking = $owner
+            }
+            else {
+                # Not first: the run in front takes the lock; only the holder is read for the report.
+                $owner = Read-OctoTestLockFile -path $path
+                $blocking = if ($null -ne $owner -and (Test-OctoTestLockOwnerAlive -owner $owner -path $path)) { $owner } else { $null }
+            }
+
+            $overdue = $false
+            if ($null -ne $blocking -and -not $blocking['unreadable']) {
+                $overdue = [bool](ConvertTo-OctoTestLockReport -owner $blocking -maxHoldSeconds $maxHold).overdue
+            }
+            if ($TimeoutSeconds -eq 0) { $reason = 'noWait'; break }
+            if ($TimeoutSeconds -gt 0 -and $watch.Elapsed.TotalSeconds -ge $TimeoutSeconds) { $reason = 'timeout'; break }
+            if ($TimeoutSeconds -lt 0 -and $overdue) { $reason = 'overdue'; break }
+
+            $state = [ordered]@{ position = $position; queueLength = $queueLength; ahead = $ahead.Count; queuePath = $queuePath; ticket = $ticket }
+            if (-not $announced) {
+                if ($null -ne $OnWait) { & $OnWait $blocking $state }
+            }
+            elseif ($position -ne $lastPosition -and $null -ne $OnQueue) { & $OnQueue $state }
+            $announced = $true
+            $lastPosition = $position
+            Start-Sleep -Milliseconds ([Math]::Max(1, $PollMilliseconds))
         }
-        $blocking = $owner
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSeconds) { break }
-        if (-not $announced -and $null -ne $OnWait) { & $OnWait $owner }
-        $announced = $true
-        Start-Sleep -Milliseconds ([Math]::Max(1, $PollMilliseconds))
     }
-    return [pscustomobject]@{ Acquired = $false; Id = $null; Path = $path; WaitedSeconds = $watch.Elapsed.TotalSeconds; Owner = $blocking; StaleRemoved = @($staleRemoved) }
+    finally {
+        # Given up or interrupted (Ctrl+C, a canceled job): the place in the queue goes - only this run's own ticket.
+        if ($null -ne $ticket) { [void](Remove-OctoTestLockFile -path $ticket -owner @{ id = $id }) }
+    }
+    return [pscustomobject]@{
+        Acquired = $false; Id = $null; Path = $path; WaitedSeconds = $watch.Elapsed.TotalSeconds; Owner = $blocking; StaleRemoved = @($staleRemoved)
+        TicketsRemoved = @($ticketsRemoved); Reason = $reason; Overdue = $overdue; Position = $ahead.Count + 1; QueueLength = $queueLength
+        Ahead = @($ahead | ForEach-Object { ConvertTo-OctoTestLockTicketReport -ticket $_ -alive $true }); Requeued = $requeued; QueuePath = $queuePath; MaxHoldSeconds = $maxHold
+    }
 }
 
 function Exit-OctoTestLock {
@@ -289,12 +541,19 @@ function Exit-OctoTestLock {
 }
 
 function Get-OctoTestLockState {
-    param([string]$LockPath = '')
+    param([string]$LockPath = '', [int]$TicketStaleSeconds = 300)
     $path = if ([string]::IsNullOrWhiteSpace($LockPath)) { Get-OctoTestLockPath } else { $LockPath }
     $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
     $owner = Read-OctoTestLockFile -path $path
     $alive = if ($null -ne $owner) { Test-OctoTestLockOwnerAlive -owner $owner -path $path } else { $false }
-    return [pscustomobject]@{ Path = $path; Owner = $owner; Alive = $alive }
+    $queuePath = Get-OctoTestLockQueuePath -path $path
+    $position = 0
+    $queue = @(foreach ($ticket in @(Get-OctoTestLockTickets -queuePath $queuePath)) {
+            $ticketAlive = Test-OctoTestLockTicketAlive -ticket $ticket -staleSeconds $TicketStaleSeconds
+            if ($ticketAlive) { $position++ }
+            ConvertTo-OctoTestLockTicketReport -ticket $ticket -position $(if ($ticketAlive) { $position } else { 0 }) -alive $ticketAlive
+        })
+    return [pscustomobject]@{ Path = $path; Owner = $owner; Alive = $alive; QueuePath = $queuePath; Queue = $queue }
 }
 
 <#
@@ -304,9 +563,15 @@ function Get-OctoTestLockState {
     Invoke-OctoTestRun takes the lock while it runs test projects that start containers (Testcontainers), so only one
     such suite runs on this machine at a time. `stale` is true when the lock file is still there but its owner
     process is gone (pid not running, or running with another start time); the next run replaces it on its own,
-    Remove-OctoTestLock removes it now.
-    -Json data: { locked, stale, ownerAlive, path, owner { pid, processStartTime, since, heldSeconds, user, host,
-    command, lane, environment, repo, projects } | null }.
+    Remove-OctoTestLock removes it now. Runs that wait for the lock queue in request order; `queue` lists
+    them, position 1 takes the lock next (a ticket whose waiter is gone or stopped polling has alive false, position 0,
+    and is removed by the waiters behind it). `overdue` is true when the live holder has held the lock longer than its
+    max hold time (default 3 h, OCTO_TEST_LOCK_MAX_HOLD_SECONDS): waiting runs then give up and name it, and
+    owner.endCommand says what the holder's owner runs to end it - nothing ends it on its own.
+    -Json data: { locked, stale, ownerAlive, overdue, maxHoldSeconds, path, queuePath, owner { pid, processStartTime,
+    since, heldSeconds, maxHoldSeconds, overdue, user, host, command, lane, environment, repo, projects, job,
+    devstackOwner, session, endCommand } | null, queue [{ position, number, alive, pid, requestedAt, waitingSeconds,
+    lastSeenSeconds, command, lane, environment, repo, projects, job, devstackOwner, session }] }.
 .EXAMPLE
     Get-OctoTestLock
 #>
@@ -318,19 +583,36 @@ function Get-OctoTestLock {
     )
     $state = Get-OctoTestLockState -LockPath $LockPath
     $locked = $null -ne $state.Owner
+    $owner = ConvertTo-OctoTestLockReport -owner $state.Owner
+    $overdue = $locked -and $state.Alive -and $null -ne $owner -and [bool]$owner['overdue']
     $data = [ordered]@{
-        locked     = $locked
-        stale      = $locked -and -not $state.Alive
-        ownerAlive = $locked -and $state.Alive
-        path       = $state.Path
-        owner      = ConvertTo-OctoTestLockReport -owner $state.Owner
+        locked         = $locked
+        stale          = $locked -and -not $state.Alive
+        ownerAlive     = $locked -and $state.Alive
+        overdue        = $overdue
+        maxHoldSeconds = if ($null -ne $owner -and $null -ne $owner['maxHoldSeconds']) { $owner['maxHoldSeconds'] } else { Get-OctoTestLockMaxHoldSeconds }
+        path           = $state.Path
+        queuePath      = $state.QueuePath
+        owner          = $owner
+        queue          = @($state.Queue)
     }
     $global:LASTEXITCODE = 0
     if ($Json) { Write-OctoJson -Command 'Get-OctoTestLock' -Data $data; return }
-    if (-not $locked) { Write-Host "Test lock is free ($($state.Path))." -ForegroundColor Green; return }
-    $color = if ($state.Alive) { 'Yellow' } else { 'Red' }
-    Write-Host "Test lock $($state.Path) is held by $(Format-OctoTestLockOwner -owner $state.Owner)" -ForegroundColor $color
-    if (-not $state.Alive) { Write-Host "  The owner process is gone: the lock is stale. The next test run replaces it; Remove-OctoTestLock removes it now." -ForegroundColor Red }
+    if (-not $locked) { Write-Host "Test lock is free ($($state.Path))." -ForegroundColor Green }
+    else {
+        $color = if ($state.Alive -and -not $overdue) { 'Yellow' } else { 'Red' }
+        Write-Host "Test lock $($state.Path) is held by $(Format-OctoTestLockOwner -owner $state.Owner)" -ForegroundColor $color
+        if (-not $state.Alive) { Write-Host "  The owner process is gone: the lock is stale. The next test run replaces it; Remove-OctoTestLock removes it now." -ForegroundColor Red }
+        elseif ($overdue) {
+            Write-Host "  OVERDUE: held $([Math]::Round($owner['heldSeconds'] / 60)) min, more than its max hold time of $([Math]::Round($owner['maxHoldSeconds'] / 60)) min. Waiting runs give up; it is not ended on its own." -ForegroundColor Red
+            Write-Host "  Its owner ends it with: $($owner['endCommand'])" -ForegroundColor Red
+        }
+    }
+    foreach ($entry in @($state.Queue)) {
+        $where = if ($entry['environment']) { $entry['environment'] } else { $entry['lane'] }
+        $label = if ($entry['alive']) { "  #$($entry['position'])" } else { '  (gone)' }
+        Write-Host "$label pid $($entry['pid']) $($entry['repo']) in $where, waiting $([Math]::Round([double]$entry['waitingSeconds'])) s" -ForegroundColor $(if ($entry['alive']) { 'Gray' } else { 'DarkGray' })
+    }
 }
 
 <#
@@ -381,6 +663,36 @@ function Remove-OctoTestLock {
         return
     }
     if ($success) { Write-Host $message -ForegroundColor Green } else { Write-Error $message }
+}
+
+function Format-OctoTestLockWait {
+    param([int]$timeoutSeconds)
+    if ($timeoutSeconds -lt 0) { return 'wait in the queue until its turn, unless the holder is overdue' }
+    if ($timeoutSeconds -eq 0) { return 'no wait' }
+    return "wait up to $timeoutSeconds s"
+}
+
+function Format-OctoTestLockFailure {
+    # Why a run did not get the test lock: the holder (lane, repo, since, job/owner), how long it waited, and
+    # for an overdue holder what its owner runs to end it.
+    param(
+        [Parameter(Mandatory = $true)] [object]$lock,
+        [Parameter(Mandatory = $true)] [string]$lockFile,
+        [int]$timeoutSeconds = -1,
+        [int]$maxHoldSeconds = 0
+    )
+    $waited = [Math]::Round($lock.WaitedSeconds)
+    $holder = Format-OctoTestLockOwner -owner $lock.Owner
+    $behind = @($lock.Ahead).Count
+    $queueText = if ($behind -gt 0) { " $behind run(s) were in front of it in the queue." } else { '' }
+    switch ($lock.Reason) {
+        'overdue' {
+            $report = ConvertTo-OctoTestLockReport -owner $lock.Owner -maxHoldSeconds $maxHoldSeconds
+            return "The machine-wide test lock $lockFile is held by $holder, which is overdue: held $([Math]::Round([double]$report['heldSeconds'] / 60)) min, more than its max hold time of $([Math]::Round([double]$report['maxHoldSeconds'] / 60)) min. Waited $waited s; the holder is not ended by this run - its owner ends it with: $($report['endCommand']).$queueText"
+        }
+        'noWait' { return "The machine-wide test lock $lockFile is held by $holder or other runs wait for it (-lockTimeoutSeconds 0).$queueText" }
+        default { return "The machine-wide test lock $lockFile is held by $holder; waited $waited s (-lockTimeoutSeconds $timeoutSeconds).$queueText" }
+    }
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1651,8 +1963,12 @@ function Format-OctoTestDuration {
     Docker-heavy projects (a Testcontainers package reference in the project or a project it references; -dockerLock
     Always / Never overrides the detection) run one at a time on this machine: the run takes the machine-wide test
     lock before the first of them and releases it after the last one. Projects that need no Docker run first,
-    without the lock. When another run holds the lock, this one waits up to -lockTimeoutSeconds and then fails with
-    failedStep "lock" and the owner (see Get-OctoTestLock); a lock whose owner process is gone is replaced.
+    without the lock. When another run holds the lock, this one queues: waiting runs take the lock in request order
+    and the run waits as long as the queue moves. It fails with failedStep "lock" and the holder (see
+    Get-OctoTestLock) only when the holder is overdue (held longer than its max hold time, -lockMaxHoldSeconds) or an
+    explicit -lockTimeoutSeconds passes; a lock whose owner process is gone is replaced. Under octo-devstack the lock
+    file and the ticket also name the job, its owner and session (OCTO_DEVSTACK_JOB, OCTO_DEVSTACK_OWNER,
+    OCTO_DEVSTACK_SESSION), so an overdue holder can be ended by its owner (owner.endCommand of Get-OctoTestLock).
 
     Results: <lane>/logFiles/test-results/<repo>/<project>/<run>/ holds the TRX file(s) and dotnet-test.log (the
     newest 10 runs are kept); last-result.json next to the run folders holds the last result of the project with
@@ -1748,7 +2064,13 @@ function Format-OctoTestDuration {
     process as OCTO_TEST_CONTAINER_MEMORY_BYTES, so a fixture can set the limit at creation instead.
 
 .PARAMETER lockTimeoutSeconds
-    How long to wait for the machine-wide test lock (default 1800). 0 = fail at once when it is taken.
+    How long to wait for the machine-wide test lock. -1 (default) = as long as the queue moves: until the run's turn
+    comes, or the holder is overdue. 0 = fail at once when it is taken or other runs wait. Above 0 = at most that long.
+
+.PARAMETER lockMaxHoldSeconds
+    The max hold time this run records when it holds the lock (0 = Get-OctoTestLockMaxHoldSeconds: the
+    OCTO_TEST_LOCK_MAX_HOLD_SECONDS environment variable, else 10800 = 3 h). A holder past its max hold time is overdue:
+    flagged, never ended by another run.
 
 .PARAMETER maxFailures
     Failed tests listed per project (default 50); `truncated` tells when there are more. last-result.json and the
@@ -1789,7 +2111,8 @@ function Invoke-OctoTestRun {
         [string[]]$slowCategories = @('Performance', 'Stress', 'LoadSensitive'),
         [ValidateSet('Auto', 'Always', 'Never')] [string]$build = 'Auto',
         [ValidateSet('Auto', 'Always', 'Never')] [string]$dockerLock = 'Auto',
-        [int]$lockTimeoutSeconds = 1800,
+        [int]$lockTimeoutSeconds = -1,
+        [int]$lockMaxHoldSeconds = 0,
         [int]$lockPollMilliseconds = 2000,
         [string]$lockPath = '',
         [ValidateSet('Refuse', 'Warn', 'Off')] [string]$dockerCheck = 'Refuse',
@@ -2039,7 +2362,7 @@ function Invoke-OctoTestRun {
                     excludedCategories = @($leftOutRun)
                     lane          = [ordered]@{ isolated = $laneSettings.isolated; reason = $laneSettings.reason; environment = $runEnvironment }
                     msbuildProperties = $displayProperties
-                    lock          = [ordered]@{ required = $lockNeeded; path = $lockFile; timeoutSeconds = $lockTimeoutSeconds }
+                    lock          = [ordered]@{ required = $lockNeeded; path = $lockFile; timeoutSeconds = $lockTimeoutSeconds; maxHoldSeconds = (Get-OctoTestLockMaxHoldSeconds -value $lockMaxHoldSeconds) }
                     resultsPath   = $resultsRoot
                     wsl           = $wslState
                     projects      = $planReport
@@ -2051,7 +2374,7 @@ function Invoke-OctoTestRun {
         foreach ($name in $runEnvironment.Keys) { Write-Host "    env $name=$(Hide-OctoUrlCredentials ([string]$runEnvironment[$name]))" -ForegroundColor DarkGray }
         if ($displayProperties.Count -gt 0) { Write-Host "  MSBuild properties (in-place worktree): $($displayProperties -join ' ')" -ForegroundColor DarkGray }
         Write-Host "  Results: $resultsRoot" -ForegroundColor DarkGray
-        if ($lockNeeded) { Write-Host "  Machine-wide test lock: $lockFile (wait up to $lockTimeoutSeconds s)" -ForegroundColor DarkGray }
+        if ($lockNeeded) { Write-Host "  Machine-wide test lock: $lockFile ($(Format-OctoTestLockWait -timeoutSeconds $lockTimeoutSeconds))" -ForegroundColor DarkGray }
         foreach ($item in $plan) {
             Write-Host ''
             Write-Host "  $($item.Project.Name)$(if ($item.Docker) { '  [docker: ' + $item.DockerReason + ']' })$(if ($item.TestHost -like 'wsl:*') { '  [' + $item.TestHost + ']' })" -ForegroundColor Green
@@ -2108,7 +2431,11 @@ function Invoke-OctoTestRun {
     }
 
     $results = [System.Collections.Generic.List[object]]::new()
-    $lockState = [ordered]@{ required = $lockNeeded; path = $lockFile; acquired = $false; waitedSeconds = 0.0; staleRemoved = @(); blockedBy = $null }
+    $lockState = [ordered]@{
+        required = $lockNeeded; path = $lockFile; acquired = $false; waitedSeconds = 0.0; staleRemoved = @(); blockedBy = $null
+        timeoutSeconds = $lockTimeoutSeconds; maxHoldSeconds = (Get-OctoTestLockMaxHoldSeconds -value $lockMaxHoldSeconds); reason = $null; overdue = $false
+        position = $null; queueLength = $null; queuedBehind = @(); ticketsRemoved = @(); requeued = 0
+    }
     $lockId = $null
     $limiter = $null
     # AB#8835: what the Docker engine had when the Docker-heavy projects started, and what was limited.
@@ -2191,24 +2518,46 @@ function Invoke-OctoTestRun {
             }
 
             if ($item.Docker -and -not $lockId) {
-                $lock = Enter-OctoTestLock -LockPath $lockFile -TimeoutSeconds $lockTimeoutSeconds -PollMilliseconds $lockPollMilliseconds -Run ([ordered]@{
-                        command     = $command
-                        lane        = $target.LanePath
-                        environment = $target.Environment
-                        repo        = $repo
-                        projects    = @($runnable | Where-Object { $_.Docker } | ForEach-Object { $_.Project.Name })
+                $lock = Enter-OctoTestLock -LockPath $lockFile -TimeoutSeconds $lockTimeoutSeconds -PollMilliseconds $lockPollMilliseconds -MaxHoldSeconds $lockMaxHoldSeconds -Run ([ordered]@{
+                        command       = $command
+                        lane          = $target.LanePath
+                        environment   = $target.Environment
+                        repo          = $repo
+                        projects      = @($runnable | Where-Object { $_.Docker } | ForEach-Object { $_.Project.Name })
+                        job           = if ([string]::IsNullOrWhiteSpace($env:OCTO_DEVSTACK_JOB)) { $null } else { $env:OCTO_DEVSTACK_JOB }
+                        devstackOwner = if ([string]::IsNullOrWhiteSpace($env:OCTO_DEVSTACK_OWNER)) { $null } else { $env:OCTO_DEVSTACK_OWNER }
+                        session       = if ([string]::IsNullOrWhiteSpace($env:OCTO_DEVSTACK_SESSION)) { $null } else { $env:OCTO_DEVSTACK_SESSION }
                     }) -OnWait {
-                    param($owner)
-                    & $emit 'lockWait' ([ordered]@{ path = $lockFile; timeoutSeconds = $lockTimeoutSeconds; owner = (ConvertTo-OctoTestLockReport -owner $owner) })
-                    if (-not $Json) { Write-Host "Waiting for the machine-wide test lock (up to $lockTimeoutSeconds s): held by $(Format-OctoTestLockOwner -owner $owner)" -ForegroundColor Yellow }
+                    param($owner, $queue)
+                    $lockState.position = $queue.position
+                    $lockState.queueLength = $queue.queueLength
+                    & $emit 'lockWait' ([ordered]@{
+                            path = $lockFile; timeoutSeconds = $lockTimeoutSeconds; owner = (ConvertTo-OctoTestLockReport -owner $owner -maxHoldSeconds $lockMaxHoldSeconds)
+                            position = $queue.position; queueLength = $queue.queueLength; ahead = $queue.ahead; queuePath = $queue.queuePath
+                        })
+                    if (-not $Json) { Write-Host "Waiting for the machine-wide test lock ($(Format-OctoTestLockWait -timeoutSeconds $lockTimeoutSeconds)): held by $(Format-OctoTestLockOwner -owner $owner), position $($queue.position) in the queue" -ForegroundColor Yellow }
+                } -OnQueue {
+                    param($queue)
+                    $lockState.position = $queue.position
+                    $lockState.queueLength = $queue.queueLength
+                    & $emit 'lockQueue' ([ordered]@{ path = $lockFile; position = $queue.position; queueLength = $queue.queueLength; ahead = $queue.ahead })
+                    if (-not $Json) { Write-Host "  Test lock queue: now position $($queue.position)" -ForegroundColor DarkYellow }
                 }
                 $lockState.waitedSeconds = $lock.WaitedSeconds
                 $lockState.staleRemoved = @($lock.StaleRemoved)
+                $lockState.ticketsRemoved = @($lock.TicketsRemoved)
+                $lockState.requeued = $lock.Requeued
+                $lockState.maxHoldSeconds = $lock.MaxHoldSeconds
                 if (-not $lock.Acquired) {
-                    $lockState.blockedBy = ConvertTo-OctoTestLockReport -owner $lock.Owner
+                    $lockState.blockedBy = ConvertTo-OctoTestLockReport -owner $lock.Owner -maxHoldSeconds $lockMaxHoldSeconds
+                    $lockState.reason = $lock.Reason
+                    $lockState.overdue = [bool]$lock.Overdue
+                    $lockState.position = $lock.Position
+                    $lockState.queueLength = $lock.QueueLength
+                    $lockState.queuedBehind = @($lock.Ahead)
                     $failedStep = 'lock'
                     $failedProject = $name
-                    $runError = "The machine-wide test lock $lockFile is held by $(Format-OctoTestLockOwner -owner $lock.Owner); waited $([Math]::Round($lock.WaitedSeconds)) s (-lockTimeoutSeconds $lockTimeoutSeconds). The Docker-heavy project(s) $((@($runnable | Where-Object { $_.Docker } | ForEach-Object { $_.Project.Name })) -join ', ') were not run."
+                    $runError = "$(Format-OctoTestLockFailure -lock $lock -lockFile $lockFile -timeoutSeconds $lockTimeoutSeconds -maxHoldSeconds $lockMaxHoldSeconds) The Docker-heavy project(s) $((@($runnable | Where-Object { $_.Docker } | ForEach-Object { $_.Project.Name })) -join ', ') were not run."
                     & $markNotRun ($index - 1) 'not run: the machine-wide test lock was not available'
                     break   # reported below like every other result
                 }

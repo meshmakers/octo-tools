@@ -28,8 +28,9 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "that run the lane's repository (source 'lane:<name>', UC-A) with the caller's lease of the shared stack, taken when free; when another " +
         "session holds it the run is refused before a job exists, naming the services, the holder and the way out. Services of other lane " +
         "stacks that run from it are only named in a note. job_status 'evidence' records the repository's head and whether its work tree was clean at the start and the end. " +
-        "Projects that start containers (Testcontainers) run one at a time on this machine: the run waits for the docker test lock and " +
-        "job_status says who holds it (test_lock). Before them the cmdlet compares the Docker engine's free memory with a minimum and " +
+        "Projects that start containers (Testcontainers) run one at a time on this machine: the run queues for the docker test lock - " +
+        "waiting runs take it in request order - and job_status says who holds it and the run's place in the queue (test_lock shows " +
+        "holder and queue); lockTimeoutSeconds bounds the wait. Before them the cmdlet compares the Docker engine's free memory with a minimum and " +
         "refuses by default (failedStep docker, those projects notRun), and it limits the CPUs of the containers the tests start; " +
         "dockerCheck, minDockerFreeMemoryGiB, dockerCpus and dockerMemory change that. When the Docker VM is below the configured dockerVm " +
         "limits while the kind cluster runs in it, the answer carries a note. Runners: a project runs with VSTest, Microsoft.Testing.Platform " +
@@ -97,13 +98,14 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         [Description(IncludeSlowDescription)] bool includeSlow = false,
         [Description(TestHostDescription)] string? testHost = null,
         [Description(IdleTimeoutDescription)] int? idleTimeoutMinutes = null,
+        [Description(LockTimeoutDescription)] int? lockTimeoutSeconds = null,
         CancellationToken cancellationToken = default) =>
         ToolGuard.Long(operations, "lane_test", TestTarget($"lane {lane}", repo, project, filter, rerunFailed, testHost), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, lane);
             return await queue.EnqueueAsync(Request(owner, repo, string.IsNullOrWhiteSpace(lane) ? throw new ArgumentException("lane is required (lane_list).") : lane.Trim(),
-                null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost, idleTimeoutMinutes), token);
-        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost, idleTimeoutMinutes });
+                null, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost, idleTimeoutMinutes, lockTimeoutSeconds, session), token);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost, idleTimeoutMinutes, lockTimeoutSeconds });
 
     [McpServerTool(Name = "base_test")]
     [Description("Runs the tests of one repository of the base lane (or of another base lane folder) with Invoke-OctoTestRun as a queued job. " +
@@ -132,18 +134,26 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         [Description(IncludeSlowDescription)] bool includeSlow = false,
         [Description(TestHostDescription)] string? testHost = null,
         [Description(IdleTimeoutDescription)] int? idleTimeoutMinutes = null,
+        [Description(LockTimeoutDescription)] int? lockTimeoutSeconds = null,
         CancellationToken cancellationToken = default) =>
         ToolGuard.Long(operations, "base_test", TestTarget($"base lane {baseLane ?? "(default)"}", repo, project, filter, rerunFailed, testHost), owner, async token =>
         {
             using var caller = StackTools.Caller(session, owner, null);
             return await queue.EnqueueAsync(Request(owner, repo, null, baseLane, project, filter, rerunFailed, includeSlow, configuration, includePassed, maxPassed, dockerCheck,
-                minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost, idleTimeoutMinutes), token);
-        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost, idleTimeoutMinutes });
+                minDockerFreeMemoryGiB, dockerCpus, dockerMemory, testHost, idleTimeoutMinutes, lockTimeoutSeconds, session), token);
+        }, cancellationToken, new { configuration, includePassed, maxPassed, dockerCheck, minDockerFreeMemoryGiB, dockerCpus, dockerMemory, includeSlow, testHost, idleTimeoutMinutes, lockTimeoutSeconds });
 
     /// <summary>The target of a test run's operation: what makes two runs the same (a repeat joins, another selection does not).</summary>
     private static string TestTarget(string where, string repo, List<string>? project, string? filter, bool rerunFailed, string? testHost) =>
         $"{where} {repo}" + (project is { Count: > 0 } ? $" [{string.Join(", ", project.Order(StringComparer.OrdinalIgnoreCase))}]" : "") +
         (filter != null ? $" filter {filter}" : "") + (rerunFailed ? " rerunFailed" : "") + (string.IsNullOrWhiteSpace(testHost) ? "" : $" testHost {testHost.Trim()}");
+
+    internal const string LockTimeoutDescription =
+        "How long the run waits for the machine-wide docker test lock: -1 (the cmdlet's default) as long as the lock's queue " +
+        "moves - waiting runs take the lock in request order, and the run gives up (failedStep lock, naming the holder) only when the " +
+        "holder is overdue, i.e. held the lock longer than its max hold time (default 3 h); 0 = fail at once when the lock is taken or " +
+        "other runs wait; above 0 = at most that many seconds. Time spent waiting for the lock does not count against the run's 3 h " +
+        "timeout. Needs an octo-tools with the lock queue.";
 
     private const string DockerMemoryDescription =
         "Opt-in memory limit for every container the tests start, e.g. '4g'; the cmdlet sets none by default ('0' sets none too). Unsafe for " +
@@ -152,9 +162,16 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
 
     private static BuildRequest Request(string owner, string repo, string? lane, string? baseLane, List<string>? project, string? filter, bool rerunFailed,
         bool includeSlow, string? configuration, bool includePassed, int? maxPassed, string? dockerCheck, double? minDockerFreeMemoryGiB, double? dockerCpus, string? dockerMemory,
-        string? testHost, int? idleTimeoutMinutes = null) =>
+        string? testHost, int? idleTimeoutMinutes = null, int? lockTimeoutSeconds = null, string? session = null) =>
         new()
         {
+            LockTimeoutSeconds = lockTimeoutSeconds switch
+            {
+                null => null,
+                >= -1 => lockTimeoutSeconds,
+                _ => throw new ArgumentException("lockTimeoutSeconds is -1 (wait as long as the queue moves), 0 (no wait) or a number of seconds.")
+            },
+            Session = string.IsNullOrWhiteSpace(session) ? null : session.Trim(),
             IdleTimeoutMinutes = idleTimeoutMinutes switch
             {
                 null => null,
@@ -181,8 +198,13 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         };
 
     [McpServerTool(Name = "test_lock", ReadOnly = true)]
-    [Description("Shows who holds the machine-wide docker test lock (Get-OctoTestLock): locked, stale (its owner process is gone; the next run " +
-                 "replaces it), and the owner - pid, since, heldSeconds, command, baseLane, lane, repo, projects. " +
+    [Description("Shows who holds the machine-wide docker test lock (Get-OctoTestLock) and who waits for it: locked, stale (its owner process " +
+                 "is gone; the next run replaces it), overdue (the live holder held it longer than its max hold time, maxHoldSeconds, " +
+                 "default 3 h - waiting runs give up and name it; nothing ends it on its own), the owner - pid, since, heldSeconds, " +
+                 "maxHoldSeconds, overdue, command, lane, environment, repo, projects, job, devstackOwner, session and endCommand (what the " +
+                 "holder's owner runs to end it: job_cancel of its job, or Stop-Process in the session that started it) - and the queue: " +
+                 "the waiting runs in request order (position 1 takes the lock next; alive false = a waiter that is gone, removed by the " +
+                 "runs behind it) with pid, requestedAt, waitingSeconds, lane, repo, job, devstackOwner and session. " +
                  "Test runs that start containers wait for it; a suite started by hand takes the same lock. Read-only.")]
     public Task<JsonNode> Lock(CancellationToken cancellationToken = default) => ToolGuard.Run(async () => await queue.TestLockAsync(cancellationToken));
 }

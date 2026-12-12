@@ -283,7 +283,7 @@ public sealed partial class BuildQueue
             }
 
             var now = DateTimeOffset.Now;
-            if (now - started > step.Spec.Timeout)
+            if (now - started - LockWaitOf(step, now) > step.Spec.Timeout)
             {
                 await TerminateAsync();
                 return Ended(timedOut: true);
@@ -613,6 +613,21 @@ public sealed partial class BuildQueue
 
     // ---------- test lock ----------
 
+    /// <summary>
+    ///     How long a test step waited for the docker test lock so far: the waits it finished (lockAcquired) and the one
+    ///     it is in (since its lockWait event). That time does not count against the step's overall timeout - a run queued behind
+    ///     one or two full integration runs would otherwise end before its own tests ran.
+    /// </summary>
+    private static TimeSpan LockWaitOf(StepRun step, DateTimeOffset now)
+    {
+        if (step.Spec.Kind != BuildKind.Test || !step.Spec.UsesEvents)
+        {
+            return TimeSpan.Zero;
+        }
+
+        return BuildEventReader.LockWaited(step.Read(false), now);
+    }
+
     /// <summary>The machine-wide docker test lock as Get-OctoTestLock -Json reports it (its data object).</summary>
     public async Task<System.Text.Json.Nodes.JsonNode> TestLockAsync(CancellationToken cancellationToken = default)
     {
@@ -632,21 +647,37 @@ public sealed partial class BuildQueue
     }
 
     /// <summary>
-    ///     The lock's owner in the agents' words: octo-tools' lane (the folder of the run, the base lane) is baseLane, its
-    ///     environment (the feature environment) is lane.
+    ///     The lock's owner and the runs in its queue in the agents' words: octo-tools' lane (the folder of the run,
+    ///     the base lane) is baseLane, its environment (the feature environment) is lane.
     /// </summary>
     internal static System.Text.Json.Nodes.JsonNode InLaneWords(System.Text.Json.Nodes.JsonNode data)
     {
-        if (data["owner"] is System.Text.Json.Nodes.JsonObject owner)
+        static System.Text.Json.Nodes.JsonObject Renamed(System.Text.Json.Nodes.JsonObject run)
         {
             var renamed = new System.Text.Json.Nodes.JsonObject();
-            foreach (var (key, value) in owner.ToList())
+            foreach (var (key, value) in run.ToList())
             {
-                owner.Remove(key);
+                run.Remove(key);
                 renamed[key switch { "lane" => "baseLane", "environment" => "lane", _ => key }] = value;
             }
 
-            data["owner"] = renamed;
+            return renamed;
+        }
+
+        if (data["owner"] is System.Text.Json.Nodes.JsonObject owner)
+        {
+            data["owner"] = Renamed(owner);
+        }
+
+        if (data["queue"] is System.Text.Json.Nodes.JsonArray queue)
+        {
+            for (var i = 0; i < queue.Count; i++)
+            {
+                if (queue[i] is System.Text.Json.Nodes.JsonObject waiting)
+                {
+                    queue[i] = Renamed(waiting);
+                }
+            }
         }
 
         return data;
