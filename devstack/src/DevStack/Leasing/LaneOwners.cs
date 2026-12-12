@@ -178,7 +178,8 @@ public sealed class LaneOwners(Func<string?> stateDirectory, ILogger? logger = n
 
         // An unreadable record refuses (fail closed): every caller then needs the manifest owner or a takeover.
         var read = JsonSerializer.Deserialize<Dictionary<string, LaneOwnerRecord>>(File.ReadAllText(path), Json)
-                   ?? throw new InvalidOperationException($"{path} is empty or not a lane owner record.");
+                   ?? throw new InvalidOperationException($"{path} is empty or not a lane owner record; every lane call is refused until it is fixed: " +
+                                                          "the developer moves the file away (lanes then fall back to their manifest owner).");
         return new Dictionary<string, LaneOwnerRecord>(read, StringComparer.OrdinalIgnoreCase);
     }
 

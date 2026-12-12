@@ -1246,7 +1246,8 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   not running is a no-op.
 - **Lane owner** (AB#10934): every changing call on a lane - `stack_*`, `service_*`, `stack_setup`, `lane_build`,
   `lane_test`, `lane_sync`, `lane_add_repo`, `lane_remove_repo`, `lane_remove`, `job_cancel` of the lane's jobs, and a
-  `slot` that is a lane's - passes only when its `owner` is the lane's recorded owner (the branch `lane_create` was
+  `slot` or profile slot that is a lane's, a `base_build`/`base_test` whose path or base lane is a lane's folder,
+  `admin_lane_seed_cache` - passes only when its `owner` is the lane's recorded owner (the branch `lane_create` was
   called with; for a lane created before, the manifest's `owner`) or its `session` is the lane's recorded session (the
   first one its owner named). Anyone else is refused with the lane's owner and session and the way out. A lane is
   handed to another owner only with `lane_takeover(owner, session, lane, reason)` - for an unreachable agent whose lead
@@ -1255,6 +1256,7 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   and the time. A lane with no recorded owner refuses every changing call until someone takes it. Read-only calls
   (`stack_status`, `lane_list`, `build_plan`, `job_status`, ...) never ask. The daemon enforces it (`Program.cs`);
   tests that exercise other behaviour run without it.
+  `lease_acquire` and `lease_release` refuse a lane's slot: its lease belongs to the lane and is used through `lane=`.
 - **Lease**: the lane holds its stack's lease (`lane:<name>`), so every session of the lane shares it; the `owner`
   of each call is still required and recorded in the lease's purpose ("last change by ...") and the daemon log, the
   `session` next to the owner. A session that uses the slot without `lane` does not hold it.

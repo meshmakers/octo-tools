@@ -465,6 +465,13 @@ public sealed partial class BuildQueue : IBuildGuard
         // a lane build writes GiB (bin/obj, feed, cache): refused below the hard free-space threshold, warned below the soft one.
         var diskWarning = request.Kind == BuildKind.Env ? _options.Disk?.Guard("lane_build") : null;
         var planned = await _planner.PlanAsync(request, forPlanTool: false, cancellationToken);
+        if (request.Environment == null && planned.Environment != null)
+        {
+            // AB#10934: a base_build / base_test whose path or checkout is a lane's folder builds into that lane: the lane's owner only.
+            _supervisor.LaneOwners.Require(_store.Load(), planned.Environment, request.Owner, LeaseSession.Of(request.Owner.Trim()),
+                request.Kind == BuildKind.Test ? "base_test" : "base_build");
+        }
+
         string? rerunNote = null;
         if (request.Kind == BuildKind.Test && request.RerunFailed)
         {

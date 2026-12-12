@@ -435,6 +435,7 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
     {
         RequireOwner(owner);
         supervisor.Removals.Refuse(env); // AB#9673: no cache seeding into a lane that is being removed
+        supervisor.LaneOwners.Require(store.Load(), env, owner, LeaseSession.Of(owner.Trim()), "admin_lane_seed_cache"); // AB#10934
         var config = store.Load();
         var probed = await queue.Capabilities.GetAsync(ServicePlanner.OctoToolsPath(config), cancellationToken);
         if (!probed.Environments.SeedPackageCache)

@@ -98,6 +98,15 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
                 supervisor.Removals.RefuseSlot(slot); // also once the lane's manifest is gone (the mark records the slot)
                 EnvironmentBinding.RequireSlotOwner(supervisor, config, slot, owner, action); // AB#10934: a lane's slot is the lane's
             }
+            else if (changing && !string.IsNullOrWhiteSpace(owner))
+            {
+                // AB#10934: without slot a call means the only slot whose lease the owner holds - never a lane's for a foreign owner.
+                var held = supervisor.Leases.HeldBy(owner);
+                if (held.Count == 1)
+                {
+                    EnvironmentBinding.RequireSlotOwner(supervisor, config, held[0], owner, action);
+                }
+            }
 
             return (owner, slot, checkout, null);
         }
@@ -314,12 +323,18 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
             try
             {
                 bound = Bind(owner, lane, slot, baseLane, action: "stack_start");
-                result = await supervisor.StartStackAsync(bound.LeaseOwner,
-                    new StartSpec
-                    {
-                        Checkout = bound.Checkout, Configuration = configuration, Services = services, Exclude = exclude, Overrides = overrides, Environment = envVars,
-                        Slot = bound.Slot
-                    },
+                var spec = new StartSpec
+                {
+                    Checkout = bound.Checkout, Configuration = configuration, Services = services, Exclude = exclude, Overrides = overrides, Environment = envVars,
+                    Slot = bound.Slot
+                };
+                if (bound.Scope == null && profile != null)
+                {
+                    // AB#10934: a profile that names a lane's slot is checked like slot=<lane slot>.
+                    EnvironmentBinding.RequireSlotOwner(supervisor, store.Load(), ProfileResolver.Resolve(store.Load(), profile, spec).Slot, owner, "stack_start");
+                }
+
+                result = await supervisor.StartStackAsync(bound.LeaseOwner, spec,
                     profile, replace, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), token, new StackCaller(owner, session));
             }
             catch
