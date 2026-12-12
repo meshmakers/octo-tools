@@ -124,7 +124,8 @@ lane_remove(owner, session, lane="ab8625-enum-null")                  # after th
   dev server (`ng serve`, live reload) stays in the shared stack.
 - A start that names its services (`stack_start(lane, services=[...])`, `service_start`) brings their `startAfter`
   dependencies that do not run yet: `services=["platformServices"]` is enough, `added` names `identityServices` and why.
-- The lane holds its stack's lease (`lane:<lane>`): every session of the lane may start, stop and restart it, and
+- The lane holds its stack's lease (`lane:<lane>`): the sessions of the lane may start, stop and restart it - only the
+  lane's owner (the `owner` lane_create recorded) or its session; see "Lane owner" (AB#10934) - and
   `services[].startedBy` / `startedBySession` say who did. `stack_verify(lane)` checks that the stack's data is its own
   (`ok` is the verdict).
 - `lane_remove` stops the lane stack, removes the lane (refused while a worktree is dirty or unpushed, or while a process
@@ -147,7 +148,8 @@ service_restart(owner, session, services=["meshAdapter"], overrides={"meshAdapte
 lease_release(owner, session)                                                  # released, formerHolder, holder (a waiter gets it at once)
 ```
 
-- Every change of the shared stack needs its lease; another owner is refused with the holder's owner and session, and
+- Every change of the shared stack needs its lease, taken first with `lease_acquire` (a changing call never takes a free
+  one, AB#10934); another owner is refused with the holder's owner and session, and
   `lease_acquire(waitSeconds)` queues. The lease expires 30 minutes after the holder's last changing call.
 - `source: "lane:<lane>"` runs that lane's worktree of the service's repo; a lane that does not hold the repo is refused
   with the lanes that do. While it runs there, `lane_test` of that repo stops and restarts it too, with your lease of the
@@ -479,9 +481,11 @@ the `admin_*` ones and the developer's `dashboard_open`, which it neither lists 
 
 Without `lane`, `stack_*`, `service_*` and `lease_*` act on the shared stack (or on the only other slot whose lease the
 owner holds; a `slot` parameter, for diagnostics only, names a slot that belongs to no lane). With `lane=<name>` they act
-on the lane stack: the lane holds that stack's lease (`lane:<name>`), so every session of the lane shares it.
+on the lane stack: the lane holds that stack's lease (`lane:<name>`), so every session of the lane shares it; only the
+lane's owner or session acts for it ("Lane owner").
 
-Every changing call takes an `owner` and, recommended, a `session`. The first changing call takes a free lease; other
+Every changing call takes an `owner` and, recommended, a `session`. A changing call never takes a free lease of the
+shared stack (AB#10934): it is refused, naming `lease_acquire`, until the caller took the lease with `lease_acquire`; other
 sessions are refused with the holder's owner and session until it calls `lease_release`, the lease expires or they queue
 with `lease_acquire(waitSeconds)`. The lease is an idle timeout: it expires 30 minutes (`lease_acquire(ttlMinutes)`:
 5-720) after the holder's last activity - its last changing call, or the end of a build that pinned it - and
@@ -804,11 +808,11 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   whose folder lies in the tested repository (the lane's repo folder, or the base lane's for the shared stack) before
   the run, and starts them again afterwards with their previous source, also after a failed or canceled run; the
   queued answer lists them in `stoppedServices` and says so in a note. Stopping them needs the stack's lease, as a
-  build with `stopServices`: the lane holds its own (`lane:<name>`); the shared stack's is taken when it is free, and
+  build with `stopServices`: the lane holds its own (`lane:<name>`); the shared stack's the caller must hold, and
   when another session holds it the run is refused before a job exists, naming the services and the holder. A
   `lane_test` also stops the shared stack's services that run the lane's repository (UC-A: `service_restart` with
-  `source: "lane:<name>"`): with the caller's lease of the shared stack - the caller's `owner`, not the lane - taken when
-  it is free; when another session holds it, the run is refused before a job exists with the services, the holder
+  `source: "lane:<name>"`): with the caller's lease of the shared stack - the caller's `owner`, not the lane - which the
+  caller must hold; when another session holds it, the run is refused before a job exists with the services, the holder
   (with session) and the way out (switch them back with `overrides={"<service>": {}}`, or take the lease). Services
   that start while the run waits are stopped when it starts. While the run goes on no service starts from the tested
   repository (a start is refused naming the job and `job_status(id, waitSeconds)`). Services of other lane stacks that
@@ -1240,6 +1244,17 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   it succeeds with `restartServices=true` (default false) or is canceled; after a failed build, or a successful one
   without `restartServices`, they stay stopped until `service_start` / `service_restart`. `stack_stop(lane)` of an environment that is
   not running is a no-op.
+- **Lane owner** (AB#10934): every changing call on a lane - `stack_*`, `service_*`, `stack_setup`, `lane_build`,
+  `lane_test`, `lane_sync`, `lane_add_repo`, `lane_remove_repo`, `lane_remove`, `job_cancel` of the lane's jobs, and a
+  `slot` that is a lane's - passes only when its `owner` is the lane's recorded owner (the branch `lane_create` was
+  called with; for a lane created before, the manifest's `owner`) or its `session` is the lane's recorded session (the
+  first one its owner named). Anyone else is refused with the lane's owner and session and the way out. A lane is
+  handed to another owner only with `lane_takeover(owner, session, lane, reason)` - for an unreachable agent whose lead
+  hands the lane over (agent-operating-rules §4a.3); a replacement that keeps the lane's branch needs none. The takeover
+  is logged (daemon log, warning) and kept in `<state>/lane-owners.json` with the previous owner and session, the reason
+  and the time. A lane with no recorded owner refuses every changing call until someone takes it. Read-only calls
+  (`stack_status`, `lane_list`, `build_plan`, `job_status`, ...) never ask. The daemon enforces it (`Program.cs`);
+  tests that exercise other behaviour run without it.
 - **Lease**: the lane holds its stack's lease (`lane:<name>`), so every session of the lane shares it; the `owner`
   of each call is still required and recorded in the lease's purpose ("last change by ...") and the daemon log, the
   `session` next to the owner. A session that uses the slot without `lane` does not hold it.

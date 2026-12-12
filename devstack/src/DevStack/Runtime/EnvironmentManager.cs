@@ -196,6 +196,7 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         RequireOwner(owner);
         var config = store.Load();
         var info = EnvironmentDiscovery.Find(config, env);
+        supervisor.LaneOwners.Require(info, owner, LeaseSession.Of(owner.Trim()), "lane_add_repo"); // AB#10934
         if ((repo == null) == (path == null))
         {
             throw new ArgumentException("Pass either repo (a new worktree of that repo) or path (an existing worktree to adopt).");
@@ -303,12 +304,22 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
     }
 
     /// <summary>Sync-OctoEnvironment: refresh the snapshot of the base lane's feed and catalogs; refused like lane_build syncMain=true.</summary>
+    /// <summary>lane_takeover (AB#10934): makes owner and session the lane's owner, logged with the reason.</summary>
+    public LaneTakeoverResult TakeOver(string owner, string? session, string lane, string reason)
+    {
+        RequireOwner(owner);
+        supervisor.Removals.Refuse(lane); // AB#9673: a lane that is being removed is not taken over
+        var info = EnvironmentDiscovery.Find(store.Load(), lane);
+        var (before, after) = supervisor.LaneOwners.TakeOver(info, owner, session, reason);
+        return new LaneTakeoverResult(info.Name, before, after);
+    }
+
     public async Task<EnvironmentCommandResult> SyncAsync(string owner, string env, CancellationToken cancellationToken)
     {
         RequireOwner(owner);
         supervisor.Removals.Refuse(env); // AB#9673: a lane that is being removed is not synced
         var config = store.Load();
-        EnvironmentDiscovery.Find(config, env);
+        supervisor.LaneOwners.Require(EnvironmentDiscovery.Find(config, env), owner, LeaseSession.Of(owner.Trim()), "lane_sync"); // AB#10934
         var probed = await queue.Capabilities.GetAsync(ServicePlanner.OctoToolsPath(config), cancellationToken);
         if (!probed.Environments.Sync)
         {
@@ -595,6 +606,7 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
                 return await RollBackCreateAsync(owner, created, config, caps, command, data, notes, e.Message, cancellationToken);
             }
 
+            supervisor.LaneOwners.Record(created, owner, LeaseSession.Of(owner.Trim())); // AB#10934: only its owner or session changes it
             notes.Add($"Slot '{reserved.Name}' reserved: index {reserved.Index}, ports +{reserved.PortOffset}, prefix {reserved.Prefix} " +
                       "(stack_list shows its derived data names).");
             row = Row(created, await supervisor.SummariesAsync());
@@ -677,6 +689,7 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         var config = store.Load();
         var env = EnvironmentDiscovery.Discover(config).FirstOrDefault(e => e.Name == name)
                   ?? throw new InvalidOperationException($"Unknown lane '{name}' (lane_list).");
+        supervisor.LaneOwners.Require(env, owner, LeaseSession.Of(owner.Trim()), "lane_remove"); // AB#10934
         var probed = await queue.Capabilities.GetAsync(ServicePlanner.OctoToolsPath(config), cancellationToken);
         var caps = probed.Environments;
         if (!caps.Remove)
@@ -863,6 +876,11 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
             }
         }
 
+        if (success)
+        {
+            supervisor.LaneOwners.Forget(name); // AB#10934: a later lane of that name is recorded by its own lane_create
+        }
+
         logger?.LogInformation("{Owner} removed lane {Env}: {Result}", owner, name, success ? "ok" : $"failed ({exitCode})");
         return new EnvironmentCommandResult(success, exitCode, command, null, data, notes, success ? null : tail)
         {
@@ -930,6 +948,7 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         RequireOwner(owner);
         var config = store.Load();
         var info = EnvironmentDiscovery.Find(config, env);
+        supervisor.LaneOwners.Require(info, owner, LeaseSession.Of(owner.Trim()), "lane_remove_repo"); // AB#10934
         var probed = await queue.Capabilities.GetAsync(ServicePlanner.OctoToolsPath(config), cancellationToken);
         if (!probed.Environments.RemoveRepo)
         {

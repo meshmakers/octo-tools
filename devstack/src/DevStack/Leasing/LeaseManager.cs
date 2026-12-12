@@ -54,7 +54,8 @@ public sealed class LeaseHeldException(string message) : Exception(message);
 
 /// <summary>
 ///     One session at a time owns the stack. Changing calls take the lease implicitly when it is free and nobody waits
-///     ahead; every changing call of the holder renews it. Waiters are served first come, first served. The TTL is an idle
+///     ahead - unless <see cref="ExplicitAcquire"/> is set (the shared stack, AB#10934): then only lease_acquire takes it. Every
+///     changing call of the holder renews it. Waiters are served first come, first served. The TTL is an idle
 ///     timeout: the lease expires that long after the holder's last activity (unless a build pins it).
 /// </summary>
 public sealed class LeaseManager
@@ -81,6 +82,13 @@ public sealed class LeaseManager
 
     /// <summary>The stack slot this lease is for.</summary>
     public string Slot { get; }
+
+    /// <summary>
+    ///     A free lease is never taken by a changing call (AB#10934): the caller takes it first with lease_acquire, and every other
+    ///     changing call is refused until it holds it. The daemon sets it for the shared stack; a lane's stack (held by the lane)
+    ///     and the tests that exercise other behaviour keep the implicit take.
+    /// </summary>
+    public bool ExplicitAcquire { get; set; }
 
     /// <summary>"The shared stack" for the default slot, "The stack of slot 'x'" (a lane's slot is named after the lane) for another one.</summary>
     private string What => Slot == "default" ? "The shared stack" : $"The stack of slot '{Slot}'";
@@ -155,6 +163,13 @@ public sealed class LeaseManager
             if (_holder == null && _queue.First is { } first && !Same(first.Value.Owner, owner))
             {
                 throw new LeaseHeldException($"{What} is free but '{first.Value.Owner}' waits for it first. Queue with lease_acquire.");
+            }
+
+            if (_holder == null && ExplicitAcquire)
+            {
+                throw new LeaseHeldException(
+                    $"{What} is not leased to '{owner}': take its lease first with lease_acquire(owner, session, waitSeconds), then call again, and " +
+                    "lease_release when you are done. A changing call no longer takes a free lease by itself (AB#10934).");
             }
 
             result = GrantLocked(owner, purpose ?? _holder?.Purpose, ttl ?? HeldTtlLocked(owner), session ?? LeaseSession.Of(owner));

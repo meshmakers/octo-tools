@@ -53,7 +53,7 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
         "holds the leases its services need, owner is recorded.";
 
     private const string StopServicesDescription =
-        "Stop octo-devstack's services that run out of the build target first (needs the stack's lease; a lane's: any session of the lane).";
+        "Stop octo-devstack's services that run out of the build target first (needs the stack's lease; a lane's: the lane's owner or session).";
 
     private const string RestartServicesDescription =
         "Start the services the build stopped again after a successful build (a canceled build restarts them always).";
@@ -373,13 +373,13 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
 
     [McpServerTool(Name = "job_cancel", Destructive = true)]
     [Description("Cancels your own queued or running job (build or test run) - also one that was re-attached after a daemon restart: the process " +
-                 "tree the daemon started is terminated (its pid is verified first) and services the build stopped are started again. Any " +
-                 "session of a lane may cancel the lane's jobs (pass lane). A canceled range/all build may leave the base lane's nuget folder " +
+                 "tree the daemon started is terminated (its pid is verified first) and services the build stopped are started again. The " +
+                 "lane's owner or session may cancel the lane's jobs (pass lane). A canceled range/all build may leave the base lane's nuget folder " +
                  "partially updated.")]
     public BuildStatus Cancel(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(IdDescription)] string id,
-        [Description("The lane of the job: any session of it may cancel the lane's jobs.")] string? lane = null,
+        [Description("The lane of the job: its owner or session may cancel the lane's jobs.")] string? lane = null,
         [Description(StackTools.SessionDescription)] string? session = null) =>
         ToolGuard.Run(() =>
         {

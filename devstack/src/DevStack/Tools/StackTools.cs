@@ -69,7 +69,8 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
     internal const string LaneDescription =
         "Lane (lane_list): act on the lane's own stack - shifted ports, own system database, created on the first start - which runs " +
         "the lane's worktrees, and services of repos the lane does not hold from the base lane. The lane holds that stack's lease, so " +
-        "every session of the lane shares it; owner and session are still recorded. Leave it out for the shared stack.";
+        "every session of the lane shares it; " +
+        "only the lane's owner (the branch lane_create recorded) or its session may change it (AB#10934; anyone else is refused, lane_takeover hands it over, logged). Leave it out for the shared stack.";
 
     internal const string SessionDescription =
         "Your session's ListAgents name, e.g. 'meshmakers-07', so another session can SendMessage you about the lease or claim you hold. " +
@@ -84,7 +85,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
     ///     calling owner. Without lane everything passes through.
     /// </summary>
     private (string LeaseOwner, string? Slot, string? Checkout, EnvironmentScope? Scope) Bind(string owner, string? lane, string? slot, string? checkout = null,
-        bool changing = true)
+        bool changing = true, string action = "This call")
     {
         var config = store.Load();
         var scope = EnvironmentBinding.Resolve(config, lane, slot, checkout);
@@ -95,6 +96,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
                 // AB#9673: the slot of a lane that is being removed (its lease is released before the cmdlet runs) takes no start.
                 supervisor.Removals.Refuse(EnvironmentBinding.OfSlot(config, slot)?.Name);
                 supervisor.Removals.RefuseSlot(slot); // also once the lane's manifest is gone (the mark records the slot)
+                EnvironmentBinding.RequireSlotOwner(supervisor, config, slot, owner, action); // AB#10934: a lane's slot is the lane's
             }
 
             return (owner, slot, checkout, null);
@@ -102,7 +104,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
 
         if (changing)
         {
-            EnvironmentBinding.Claim(supervisor, scope, owner);
+            EnvironmentBinding.Claim(supervisor, scope, owner, action: action);
             logger?.LogInformation("{Owner} acts for lane {Lane} (slot {Slot})", owner, scope.Name, scope.Slot);
         }
 
@@ -253,8 +255,8 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
 
     [McpServerTool(Name = "stack_start")]
     [Description("Starts the shared stack (no lane) or a lane's stack (lane=<name>): the core .NET services and frontends Start-Octo runs. " +
-                 "The shared stack runs on the configured ports from the base lane; it needs the shared stack's lease (taken for 'owner' when " +
-                 "free) and claims the base lane's local stack (<lane>/.octo/claims/local-stack.md, naming owner and session). A lane's stack " +
+                 "The shared stack runs on the configured ports from the base lane; it needs the shared stack's lease (take it first with " +
+                 "lease_acquire; a free lease is not taken by the call) and claims the base lane's local stack (<lane>/.octo/claims/local-stack.md, naming owner and session). A lane's stack " +
                  "runs on shifted ports (+100 for the first lane) with its own system database, RabbitMQ/CrateDB/artifact prefixes and folders, " +
                  "from the lane's worktrees, and services of repos the lane does not hold from the base lane; the lane holds its lease. " +
                  "Frontends stay in the shared stack - except refineryStudio, which a lane stack serves from its build output on its own port " +
@@ -311,7 +313,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
             StartResult result;
             try
             {
-                bound = Bind(owner, lane, slot, baseLane);
+                bound = Bind(owner, lane, slot, baseLane, action: "stack_start");
                 result = await supervisor.StartStackAsync(bound.LeaseOwner,
                     new StartSpec
                     {
@@ -339,7 +341,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
 
     [McpServerTool(Name = "stack_stop", Destructive = true)]
     [Description("Stops every service of the shared stack (no lane) or of a lane's stack (lane=<name>): SIGTERM, SIGKILL after " +
-                 "stopTimeoutSeconds. Needs the stack's lease (a lane's: any session of the lane). The lease stays with you; call lease_release " +
+                 "stopTimeoutSeconds. Needs the stack's lease (a lane's: the lane's owner or session). The lease stays with you; call lease_release " +
                  "when you are done with the shared stack. A lane whose stack does not run is a no-op." + ToolGuard.LongCallNote)]
     public Task<object> Stop(
         [Description(OwnerDescription)] string owner,
@@ -353,6 +355,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
             var scope = EnvironmentBinding.Resolve(store.Load(), lane, slot);
             if (scope != null && (!supervisor.Registry.Known().Any(k => k.Slot.Name == scope.Slot) || !supervisor.Slot(scope.Slot).Active))
             {
+                supervisor.LaneOwners.Require(scope.Environment, owner, Leasing.LeaseSession.Of(owner.Trim()), "stack_stop"); // AB#10934: also the no-op
                 // Nothing runs: a no-op, not an error (and no lease is taken for it).
                 return new StopResult([], [], new StackStatus(false, null, null, null, null, supervisor.Leases.Get(scope.Slot).Snapshot(), [], [], ExternalSnapshot.Empty)
                     {
@@ -361,7 +364,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
                     { Note = $"The stack of lane '{scope.Name}' is not running (slot '{scope.Slot}'); nothing to stop." };
             }
 
-            var bound = Bind(owner, lane, slot);
+            var bound = Bind(owner, lane, slot, action: "stack_stop");
             return (await supervisor.StopServicesAsync(bound.LeaseOwner, null, token, bound.Slot)).Masked();
         }, cancellationToken);
 
@@ -387,7 +390,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
         {
             using var caller = Caller(session, owner, lane);
             CheckLaneSources(overrides);
-            var bound = Bind(owner, lane, slot);
+            var bound = Bind(owner, lane, slot, action: "service_start");
             return (await supervisor.StartServicesAsync(bound.LeaseOwner, services, overrides, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), token,
                 bound.Slot, new StackCaller(owner, session))).Masked();
         }, cancellationToken, new { overrides, waitForHealthy, timeoutSeconds });
@@ -404,7 +407,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
         ToolGuard.Long(operations, "service_stop", ToolGuard.StackTarget(lane, slot, services), owner, async token =>
         {
             using var caller = Caller(session, owner, lane);
-            var bound = Bind(owner, lane, slot);
+            var bound = Bind(owner, lane, slot, action: "service_stop");
             return (await supervisor.StopServicesAsync(bound.LeaseOwner, services, token, bound.Slot)).Masked();
         }, cancellationToken);
 
@@ -430,7 +433,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
         {
             using var caller = Caller(session, owner, lane);
             CheckLaneSources(overrides);
-            var bound = Bind(owner, lane, slot);
+            var bound = Bind(owner, lane, slot, action: "service_restart");
             return (await supervisor.RestartServicesAsync(bound.LeaseOwner, services, overrides, waitForHealthy, ToolGuard.Timeout(timeoutSeconds), token,
                 bound.Slot, new StackCaller(owner, session))).Masked();
         }, cancellationToken, new { overrides, waitForHealthy, timeoutSeconds });

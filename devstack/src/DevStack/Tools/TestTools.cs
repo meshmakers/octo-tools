@@ -25,7 +25,7 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "repository are stopped before the run and started again afterwards with their source, also after a failed or canceled run - " +
         "Invoke-OctoTestRun rebuilds the project of a running service, which fails with MSB3027 on Windows; the queued answer lists them in " +
         "stoppedServices, and while the run goes on no service starts from the repository. A lane test also stops the shared stack's services " +
-        "that run the lane's repository (source 'lane:<name>', UC-A) with the caller's lease of the shared stack, taken when free; when another " +
+        "that run the lane's repository (source 'lane:<name>', UC-A) with the caller's lease of the shared stack, which the caller must hold (lease_acquire); when another " +
         "session holds it the run is refused before a job exists, naming the services, the holder and the way out. Services of other lane " +
         "stacks that run from it are only named in a note. job_status 'evidence' records the repository's head and whether its work tree was clean at the start and the end. " +
         "Projects that start containers (Testcontainers) run one at a time on this machine: the run waits for the docker test lock and " +
@@ -110,7 +110,7 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
                  "A folder that holds no repository (no folder named octo-* or mm-*, e.g. a removed worktree or the worktree of a single repo) is " +
                  "refused before a job is created; a lane's worktree is tested with lane_test. It waits for a build or test run of the same base " +
                  "lane and for an exclusive base lane build. Its target stack is the shared stack: stopping its services needs the shared " +
-                 "stack's lease, taken when it is free; when another session holds it the run is refused before it is queued, naming the " +
+                 "stack's lease, which the caller must hold (lease_acquire); when another session holds it the run is refused before it is queued, naming the " +
                  "services and the holder. " + RunDetails + ToolGuard.LongCallNote)]
     public Task<object> BaseTest(
         [Description(StackTools.OwnerDescription)] string owner,

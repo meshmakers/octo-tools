@@ -441,6 +441,13 @@ public sealed partial class BuildQueue : IBuildGuard
     public async Task<BuildStatus> EnqueueAsync(BuildRequest request, CancellationToken cancellationToken = default)
     {
         Validate(request);
+        if (request.Environment != null)
+        {
+            // AB#10934: a lane's build or test run is the lane owner's (or its session's) - not any caller's that knows the name.
+            _supervisor.LaneOwners.Require(_store.Load(), request.Environment, request.Owner, LeaseSession.Of(request.Owner.Trim()),
+                request.Kind == BuildKind.Test ? "lane_test" : "lane_build");
+        }
+
         // The same test run asked for again while it waits or runs (an agent that retried after a timeout): no second run.
         if (request.Kind == BuildKind.Test && SameTestRun(request) is { } existing)
         {
@@ -741,6 +748,12 @@ public sealed partial class BuildQueue : IBuildGuard
         {
             throw new InvalidOperationException($"Job {id} belongs to '{job.Request.Owner}'" +
                                                 (job.Request.Environment != null ? $" (lane {job.Request.Environment}; pass lane to cancel it)." : "."));
+        }
+
+        if (sameEnvironment && !string.Equals(job.Request.Owner, owner, StringComparison.OrdinalIgnoreCase))
+        {
+            // AB#10934: "any session of the lane" - checked, not just claimed by naming the lane.
+            _supervisor.LaneOwners.Require(_store.Load(), env!, owner, LeaseSession.Of(owner.Trim()), "job_cancel");
         }
 
         // A queued job ends at once; the scheduler skips it. A running one is canceled through its token.
