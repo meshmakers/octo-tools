@@ -238,6 +238,8 @@ public sealed partial class BuildQueue
         var attachedAt = DateTimeOffset.Now;
         var testLogs = step.Spec.Kind == BuildKind.Test ? new TestLogActivity(() => TestResultsFolder(job, step), started, _options.TestLogScanInterval) : null;
         var idleTimeout = IdleTimeoutOf(job, step);
+        // A test step's events are read once per poll; the overall timeout and the idle watchdog both use that read.
+        var polled = new StepPollEvents(step.Spec.Kind == BuildKind.Test ? () => step.Read(false) : null, step.Spec.UsesEvents);
 
         bool Alive() => !step.ProcessGone && (process != null ? !process.HasExited : ProcessTree.IsAlive(pid, step.ProcessStart));
 
@@ -283,14 +285,15 @@ public sealed partial class BuildQueue
             }
 
             var now = DateTimeOffset.Now;
-            if (now - started - LockWaitOf(step, now) > step.Spec.Timeout)
+            var events = polled.Poll();
+            if (now - started - polled.LockWaited(now) > step.Spec.Timeout)
             {
                 await TerminateAsync();
                 return Ended(timedOut: true);
             }
 
             // A test run that waits for the machine-wide test lock is silent on purpose; the cmdlet has its own lock timeout.
-            if (watchIdle && !(step.Spec.Kind == BuildKind.Test && step.Read(false).LockWait != null))
+            if (watchIdle && events?.LockWait == null)
             {
                 DateTimeOffset Output() => new[] { started, attachedAt, BuildStepFiles.LastWrite(job.LogFile) ?? started, BuildStepFiles.LastWrite(step.EventsFile) ?? started }.Max();
                 var last = Output();
@@ -612,21 +615,6 @@ public sealed partial class BuildQueue
     }
 
     // ---------- test lock ----------
-
-    /// <summary>
-    ///     How long a test step waited for the docker test lock so far: the waits it finished (lockAcquired) and the one
-    ///     it is in (since its lockWait event). That time does not count against the step's overall timeout - a run queued behind
-    ///     one or two full integration runs would otherwise end before its own tests ran.
-    /// </summary>
-    private static TimeSpan LockWaitOf(StepRun step, DateTimeOffset now)
-    {
-        if (step.Spec.Kind != BuildKind.Test || !step.Spec.UsesEvents)
-        {
-            return TimeSpan.Zero;
-        }
-
-        return BuildEventReader.LockWaited(step.Read(false), now);
-    }
 
     /// <summary>The machine-wide docker test lock as Get-OctoTestLock -Json reports it (its data object).</summary>
     public async Task<System.Text.Json.Nodes.JsonNode> TestLockAsync(CancellationToken cancellationToken = default)

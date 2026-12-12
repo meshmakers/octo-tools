@@ -533,3 +533,35 @@ internal static class BuildLogPoller
         return result;
     }
 }
+
+/// <summary>
+///     The events of a running step as its watch loop sees them in one poll: a test step's events file is read once per
+///     poll (<see cref="Poll"/>), and the lock wait that does not count against the step's overall timeout
+///     (<see cref="LockWaited"/>) comes from that read - the timeout check adds no read of its own, and a step that is
+///     not a test run is never read here.
+/// </summary>
+internal sealed class StepPollEvents
+{
+    private readonly Func<StepEvents>? _read;
+    private readonly bool _countsLockWait;
+    private StepEvents? _last;
+
+    /// <param name="read">Reads the step's events; null for a step that is not a test run.</param>
+    /// <param name="countsLockWait">The step reports its lock waits as events (Invoke-OctoTestRun -EventsFile).</param>
+    public StepPollEvents(Func<StepEvents>? read, bool countsLockWait)
+    {
+        _read = read;
+        _countsLockWait = countsLockWait;
+    }
+
+    /// <summary>Reads the events once for this poll (a test step), or nothing (null).</summary>
+    public StepEvents? Poll()
+    {
+        _last = _read?.Invoke();
+        return _last;
+    }
+
+    /// <summary>The time the step waited for the docker test lock up to <paramref name="now"/>, from the last poll's events.</summary>
+    public TimeSpan LockWaited(DateTimeOffset now) =>
+        _countsLockWait && _last is { } events ? BuildEventReader.LockWaited(events, now) : TimeSpan.Zero;
+}

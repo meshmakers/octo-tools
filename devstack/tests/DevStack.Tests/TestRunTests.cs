@@ -943,6 +943,47 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
+    public void The_watch_loop_reads_a_test_steps_events_once_per_poll_and_never_for_other_steps()
+    {
+        // the lock-wait exemption of the overall timeout adds no events-file read of its own: the idle watchdog's read of
+        // the same poll serves both, so a busy machine sees no more file reads per poll than before the lock queue.
+        var start = DateTimeOffset.Parse("2026-12-12T20:00:00+01:00", System.Globalization.CultureInfo.InvariantCulture);
+        var reads = 0;
+        var current = new StepEvents { LockWait = "waiting for the docker test lock held by a test run", LockWaitSince = start };
+        var test = new StepPollEvents(() =>
+        {
+            reads++;
+            return current;
+        }, countsLockWait: true);
+
+        test.LockWaited(start.AddMinutes(10)).Should().Be(TimeSpan.Zero, "nothing was polled yet");
+        reads.Should().Be(0);
+
+        test.Poll()!.LockWait.Should().NotBeNull();
+        test.LockWaited(start.AddMinutes(10)).Should().Be(TimeSpan.FromMinutes(10));
+        test.LockWaited(start.AddMinutes(11)).Should().Be(TimeSpan.FromMinutes(11));
+        reads.Should().Be(1, "the timeout check uses the poll's read");
+
+        current = new StepEvents { LockWaitedSeconds = 1800 };
+        test.Poll()!.LockWait.Should().BeNull("the step holds the lock now");
+        test.LockWaited(start.AddHours(2)).Should().Be(TimeSpan.FromSeconds(1800));
+        test.LockWaited(start.AddHours(3)).Should().Be(TimeSpan.FromSeconds(1800), "a finished wait no longer grows");
+        reads.Should().Be(2, "one read per poll, also while the step holds the lock");
+
+        var build = new StepPollEvents(null, countsLockWait: true);
+        build.Poll().Should().BeNull("a step that is not a test run is not read");
+        build.LockWaited(start.AddHours(5)).Should().Be(TimeSpan.Zero);
+
+        var noEvents = new StepPollEvents(() =>
+        {
+            reads++;
+            return current;
+        }, countsLockWait: false);
+        noEvents.Poll();
+        noEvents.LockWaited(start.AddHours(5)).Should().Be(TimeSpan.Zero, "a step without events reports no lock wait");
+    }
+
+    [Fact]
     public void Lock_events_record_the_queue_place_and_the_time_waited()
     {
         var text = string.Join('\n',
