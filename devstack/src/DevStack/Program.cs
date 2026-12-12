@@ -274,7 +274,7 @@ builder.Services.AddSingleton(ownership);
 builder.Services.AddSingleton(sp => new StackSupervisor(store, lease, state, sp.GetRequiredService<ILogger<StackSupervisor>>(),
     sp.GetRequiredService<ExternalDetector>(), claims, sp.GetRequiredService<PreStartChecks>(), leases, ownership)
 {
-    LaneOwners = { Enforce = true } // AB#10934: a lane changes only for its owner or session (or after a logged lane_takeover)
+    LaneOwners = { Enforce = true } // AB#10934: a lane changes only for its owner (or after a logged lane_takeover)
 });
 var dockerVm = new DockerVm(store);
 builder.Services.AddSingleton(dockerVm);
@@ -458,7 +458,7 @@ internal static class ServerInstructions
         "service_logs(service, lane), stack_verify(lane), octo-cli --context local-<lane>_octosystem) -> lane_remove(owner, lane) after the merge " +
         "(refused, with the list, while a process it did not start holds files in the lane - an MSBuild node ends with `dotnet build-server " +
         "shutdown`; afterwards it drops the lane stack's data and deletes the lane's feature branches without commits - branches lists the " +
-        "kept ones with the command for after the merge, keepBranches=true keeps all). A lane holds its stack's lease itself, so every session of the lane shares it - but only the lane's owner (the branch lane_create recorded) or its session may change it (AB#10934; anyone else is refused, lane_takeover hands it over, logged) " +
+        "kept ones with the command for after the merge, keepBranches=true keeps all). A lane holds its stack's lease itself, so every session of the lane shares it - but only the lane's owner (the branch lane_create recorded) may change it; the session is recorded, it grants nothing (AB#10934; anyone else is refused, lane_takeover hands it over, logged) " +
         "(services[].startedBy names who started a service). The first start of a lane stack sets up its admin, octo-cli contexts and login " +
         "(stack_setup repeats a failed step). Without services, stack_start(lane) leaves out what cannot run in a lane stack - the frontends " +
         "and an adapter whose tenant another running stack serves - and leftOut says why and how to include one. " +

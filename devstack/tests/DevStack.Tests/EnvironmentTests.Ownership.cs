@@ -159,7 +159,7 @@ public sealed partial class EnvironmentTests
     }
 
     [Fact]
-    public async Task The_lanes_own_owner_and_its_session_keep_working()
+    public async Task The_lanes_own_owner_keeps_working_from_any_session()
     {
         var (supervisor, _, _, manager) = Guarded();
         Env("ab1-one", ["octo-a"]);
@@ -172,10 +172,10 @@ public sealed partial class EnvironmentTests
 
         supervisor.LaneOwners.Of(lane)!.Session.Should().Be("meshmakers-07", "the owner's first session is recorded");
 
-        // Another agent of the same session (a sub-agent that passes the lead's session) passes on the session.
-        using (StackTools.Caller("meshmakers-07", "agent-2", "ab1-one"))
+        // Another agent of the lane passes the lane's branch as owner, whatever its session is called.
+        using (StackTools.Caller("Daidalos", LaneOwner, "ab1-one"))
         {
-            (await manager.SyncAsync("agent-2", "ab1-one", Ct)).Success.Should().BeTrue();
+            (await manager.SyncAsync(LaneOwner, "ab1-one", Ct)).Success.Should().BeTrue();
         }
 
         // A lane without any recorded owner refuses until someone takes it explicitly.
@@ -185,6 +185,34 @@ public sealed partial class EnvironmentTests
             : throw new InvalidOperationException("no manifest");
         FluentActions.Invoking(() => supervisor.LaneOwners.Require(unowned, LaneOwner, null, "lane_build")).Should().Throw<LaneOwnedException>()
             .WithMessage("*records no owner*lane_takeover*");
+    }
+
+    [Fact]
+    public async Task The_lanes_session_name_alone_is_refused_for_another_owner()
+    {
+        // Session names are role names ('Daidalos', 'argos') and repeat across sessions: another session's agent with the same
+        // name and another branch must not reach the lane (Ariadne's F1 on PR 109).
+        var (supervisor, _, tools, manager) = Guarded();
+        Env("ab1-one", ["octo-a"]);
+        var lane = EnvironmentDiscovery.Find(_guardedStore!.Load(), "ab1-one");
+        using (StackTools.Caller("Daidalos", LaneOwner, "ab1-one"))
+        {
+            (await manager.SyncAsync(LaneOwner, "ab1-one", Ct)).Success.Should().BeTrue();
+        }
+
+        supervisor.LaneOwners.Of(lane)!.Session.Should().Be("Daidalos", "the session is recorded for audit and messages");
+        var calls = _fake.BuildCalls.Count;
+
+        using (StackTools.Caller("Daidalos", Foreign, "ab1-one"))
+        {
+            await FluentActions.Awaiting(() => manager.SyncAsync(Foreign, "ab1-one", Ct)).Should().ThrowAsync<LaneOwnedException>()
+                .WithMessage("lane_sync refused: lane 'ab1-one' belongs to owner 'reimar/AB#1234_x' (session Daidalos)*pass the lane's branch as owner*");
+        }
+
+        await FluentActions.Awaiting(() => tools.Start(Foreign, lane: "ab1-one", services: ["alpha"], waitForHealthy: false, timeoutSeconds: 1, session: "Daidalos",
+            cancellationToken: Ct)).Should().ThrowAsync<McpException>().WithMessage("stack_start refused:*session alone does not count*");
+        _fake.BuildCalls.Should().HaveCount(calls, "the same session name with another owner ran nothing");
+        supervisor.Slot("ab1-one", create: true).Pids().Should().BeEmpty();
     }
 
     private sealed class RecordingLogger : ILogger

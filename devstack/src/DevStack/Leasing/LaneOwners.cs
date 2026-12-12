@@ -17,13 +17,14 @@ public sealed record LaneTakeover(string FromOwner, string? FromSession, string 
 /// <summary>lane_takeover's answer: the lane, its record before (null: none) and after.</summary>
 public sealed record LaneTakeoverResult(string Lane, LaneOwnerRecord? Before, LaneOwnerRecord After);
 
-/// <summary>Thrown when a changing call names a lane that belongs to another owner and session.</summary>
+/// <summary>Thrown when a changing call names a lane that belongs to another owner.</summary>
 public sealed class LaneOwnedException(string message) : InvalidOperationException(message);
 
 /// <summary>
 ///     Who may change a lane (AB#10934). A lane's lease is held by the lane itself, so without this every session that knows a
 ///     lane's name could start, stop, build, test or sync it. A changing call on a lane passes only when its <c>owner</c> (the
-///     branch) or its <c>session</c> (the ListAgents name) is the lane's recorded one; anyone else is refused with the recorded
+///     branch) is the lane's recorded one; the <c>session</c> (a ListAgents name - often a role name such as 'Daidalos', not unique
+///     across sessions) is recorded for audit and messages and grants nothing. Anyone else is refused with the recorded
 ///     owner and the way to take the lane over (<see cref="TakeOver"/>, logged), which replaces an unreachable agent
 ///     (agent-operating-rules §4a.3). Read-only calls never ask. The record is the daemon's (<c>lane-owners.json</c> in its state
 ///     folder), written by lane_create and lane_takeover; a lane without one falls back to the owner its manifest names
@@ -84,8 +85,9 @@ public sealed class LaneOwners(Func<string?> stateDirectory, ILogger? logger = n
     }
 
     /// <summary>
-    ///     Throws <see cref="LaneOwnedException"/> unless <paramref name="owner"/> or <paramref name="session"/> is the lane's recorded
-    ///     one (with <see cref="Enforce"/> off nothing is checked). The first session the recorded owner names is recorded with it.
+    ///     Throws <see cref="LaneOwnedException"/> unless <paramref name="owner"/> is the lane's recorded owner (with <see cref="Enforce"/>
+    ///     off nothing is checked). The session grants nothing (role names repeat across sessions); the first one the recorded owner
+    ///     names is kept for audit and messages.
     /// </summary>
     /// <param name="action">The tool, for the message, e.g. "stack_start".</param>
     public void Require(EnvironmentInfo lane, string owner, string? session, string action)
@@ -108,7 +110,7 @@ public sealed class LaneOwners(Func<string?> stateDirectory, ILogger? logger = n
             }
 
             var ownerMatches = Same(record.Owner, owner);
-            if (ownerMatches || session != null && Same(record.Session, session))
+            if (ownerMatches)
             {
                 if (ownerMatches && record.Session == null && session != null)
                 {
@@ -124,8 +126,8 @@ public sealed class LaneOwners(Func<string?> stateDirectory, ILogger? logger = n
                 session ?? "none", lane.Name, record.Owner, record.Session ?? "none");
             throw new LaneOwnedException(
                 $"{action} refused: lane '{lane.Name}' belongs to owner '{record.Owner}'{(record.Session != null ? $" (session {record.Session})" : "")}, " +
-                $"not to owner '{owner}'{(session != null ? $" (session {session})" : "")}. Work in your own lane, or pass the lane's owner and session when you " +
-                $"work for it. Only when that session is gone and your lead hands the lane to you (agent-operating-rules §4a.3): " +
+                $"not to owner '{owner}'{(session != null ? $" (session {session})" : "")}. Work in your own lane, or pass the lane's branch as owner when you " +
+                $"work for it (the session alone does not count). Only when that session is gone and your lead hands the lane to you (agent-operating-rules §4a.3): " +
                 $"lane_takeover(owner, session, lane=\"{lane.Name}\", reason) - it is logged and makes you the lane's owner.");
         }
     }

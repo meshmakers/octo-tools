@@ -443,7 +443,7 @@ public sealed partial class BuildQueue : IBuildGuard
         Validate(request);
         if (request.Environment != null)
         {
-            // AB#10934: a lane's build or test run is the lane owner's (or its session's) - not any caller's that knows the name.
+            // AB#10934: a lane's build or test run is the lane owner's - not any caller's that knows the name.
             _supervisor.LaneOwners.Require(_store.Load(), request.Environment, request.Owner, LeaseSession.Of(request.Owner.Trim()),
                 request.Kind == BuildKind.Test ? "lane_test" : "lane_build");
         }
@@ -759,7 +759,7 @@ public sealed partial class BuildQueue : IBuildGuard
 
         if (sameEnvironment && !string.Equals(job.Request.Owner, owner, StringComparison.OrdinalIgnoreCase))
         {
-            // AB#10934: "any session of the lane" - checked, not just claimed by naming the lane.
+            // AB#10934: the lane's owner only - not anyone who names the lane.
             _supervisor.LaneOwners.Require(_store.Load(), env!, owner, LeaseSession.Of(owner.Trim()), "job_cancel");
         }
 

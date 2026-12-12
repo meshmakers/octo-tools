@@ -97,8 +97,8 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
     [McpServerTool(Name = "lane_takeover")]
     [Description("Makes you the owner of a lane another owner and session created (AB#10934). Every changing call on a lane - stack_*, service_*, " +
                  "stack_setup, lane_build, lane_test, lane_sync, lane_add_repo, lane_remove_repo, lane_remove, job_cancel of its jobs - passes only " +
-                 "for the lane's recorded owner (the branch lane_create was called with) or its session, and is refused for anyone else with " +
-                 "that owner and session named. Use this only when that session is gone and your lead handed the lane to you (agent-operating-rules " +
+                 "for the lane's recorded owner (the branch lane_create was called with; the session grants nothing), and is refused for anyone " +
+                 "else with that owner named. Use this only when that session is gone and your lead handed the lane to you (agent-operating-rules " +
                  "4a.3); a replacement that keeps the lane's branch passes that branch as owner and needs no takeover. The takeover is logged " +
                  "(daemon log, warning) and kept with the lane's record: previous owner and session, yours, the reason and the time. Read-only " +
                  "calls never need it.")]

@@ -125,7 +125,7 @@ lane_remove(owner, session, lane="ab8625-enum-null")                  # after th
 - A start that names its services (`stack_start(lane, services=[...])`, `service_start`) brings their `startAfter`
   dependencies that do not run yet: `services=["platformServices"]` is enough, `added` names `identityServices` and why.
 - The lane holds its stack's lease (`lane:<lane>`): the sessions of the lane may start, stop and restart it - only the
-  lane's owner (the `owner` lane_create recorded) or its session; see "Lane owner" (AB#10934) - and
+  lane's owner (the `owner` lane_create recorded); see "Lane owner" (AB#10934) - and
   `services[].startedBy` / `startedBySession` say who did. `stack_verify(lane)` checks that the stack's data is its own
   (`ok` is the verdict).
 - `lane_remove` stops the lane stack, removes the lane (refused while a worktree is dirty or unpushed, or while a process
@@ -482,7 +482,7 @@ the `admin_*` ones and the developer's `dashboard_open`, which it neither lists 
 Without `lane`, `stack_*`, `service_*` and `lease_*` act on the shared stack (or on the only other slot whose lease the
 owner holds; a `slot` parameter, for diagnostics only, names a slot that belongs to no lane). With `lane=<name>` they act
 on the lane stack: the lane holds that stack's lease (`lane:<name>`), so every session of the lane shares it; only the
-lane's owner or session acts for it ("Lane owner").
+lane's owner acts for it ("Lane owner").
 
 Every changing call takes an `owner` and, recommended, a `session`. A changing call never takes a free lease of the
 shared stack (AB#10934): it is refused, naming `lease_acquire`, until the caller took the lease with `lease_acquire`; other
@@ -1248,8 +1248,10 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   `lane_test`, `lane_sync`, `lane_add_repo`, `lane_remove_repo`, `lane_remove`, `job_cancel` of the lane's jobs, and a
   `slot` or profile slot that is a lane's, a `base_build`/`base_test` whose path or base lane is a lane's folder,
   `admin_lane_seed_cache` - passes only when its `owner` is the lane's recorded owner (the branch `lane_create` was
-  called with; for a lane created before, the manifest's `owner`) or its `session` is the lane's recorded session (the
-  first one its owner named). Anyone else is refused with the lane's owner and session and the way out. A lane is
+  called with; for a lane created before, the manifest's `owner`). The `session` is recorded (the first one the owner
+  names) for audit and messages but grants nothing: session names are role names such as `Daidalos` and repeat across
+  sessions; agents of the same lane pass the lane's branch as `owner`. Anyone else is refused with the lane's owner and
+  the way out. A lane is
   handed to another owner only with `lane_takeover(owner, session, lane, reason)` - for an unreachable agent whose lead
   hands the lane over (agent-operating-rules §4a.3); a replacement that keeps the lane's branch needs none. The takeover
   is logged (daemon log, warning) and kept in `<state>/lane-owners.json` with the previous owner and session, the reason

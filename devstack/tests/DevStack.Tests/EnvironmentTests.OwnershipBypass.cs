@@ -37,7 +37,7 @@ public sealed partial class EnvironmentTests
                 .Should().ThrowAsync<LaneOwnedException>().WithMessage("stack_setup refused:*");
         }
 
-        // job_cancel: naming the lane lets the lane's owner or session cancel its jobs - not anyone who knows the name.
+        // job_cancel: naming the lane lets the lane's owner cancel its jobs - not anyone who knows the name.
         BuildStatus job;
         using (StackTools.Caller("meshmakers-07", LaneOwner, "ab1-one"))
         {

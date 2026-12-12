@@ -73,7 +73,7 @@ public static class EnvironmentBinding
             throw new ArgumentException("owner is required (it is recorded for audit; the lane holds the lease).");
         }
 
-        // AB#10934: the lane holds its lease for every session of the lane - but only the lane's owner or session acts for it.
+        // AB#10934: the lane holds its lease for every session of the lane - but only the lane's owner acts for it.
         supervisor.LaneOwners.Require(scope.Environment, owner, LeaseSession.Of(owner.Trim()), action);
 
         if (!forRemoval)

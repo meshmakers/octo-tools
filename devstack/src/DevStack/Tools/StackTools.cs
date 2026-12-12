@@ -70,7 +70,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
         "Lane (lane_list): act on the lane's own stack - shifted ports, own system database, created on the first start - which runs " +
         "the lane's worktrees, and services of repos the lane does not hold from the base lane. The lane holds that stack's lease, so " +
         "every session of the lane shares it; " +
-        "only the lane's owner (the branch lane_create recorded) or its session may change it (AB#10934; anyone else is refused, lane_takeover hands it over, logged). Leave it out for the shared stack.";
+        "only the lane's owner (the branch lane_create recorded) may change it; the session is recorded, it grants nothing (AB#10934; anyone else is refused, lane_takeover hands it over, logged). Leave it out for the shared stack.";
 
     internal const string SessionDescription =
         "Your session's ListAgents name, e.g. 'meshmakers-07', so another session can SendMessage you about the lease or claim you hold. " +
@@ -356,7 +356,7 @@ public sealed class StackTools(StackSupervisor supervisor, ConfigStore store, IL
 
     [McpServerTool(Name = "stack_stop", Destructive = true)]
     [Description("Stops every service of the shared stack (no lane) or of a lane's stack (lane=<name>): SIGTERM, SIGKILL after " +
-                 "stopTimeoutSeconds. Needs the stack's lease (a lane's: the lane's owner or session). The lease stays with you; call lease_release " +
+                 "stopTimeoutSeconds. Needs the stack's lease (a lane's: the lane's owner). The lease stays with you; call lease_release " +
                  "when you are done with the shared stack. A lane whose stack does not run is a no-op." + ToolGuard.LongCallNote)]
     public Task<object> Stop(
         [Description(OwnerDescription)] string owner,

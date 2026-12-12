@@ -607,7 +607,7 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
                 return await RollBackCreateAsync(owner, created, config, caps, command, data, notes, e.Message, cancellationToken);
             }
 
-            supervisor.LaneOwners.Record(created, owner, LeaseSession.Of(owner.Trim())); // AB#10934: only its owner or session changes it
+            supervisor.LaneOwners.Record(created, owner, LeaseSession.Of(owner.Trim())); // AB#10934: only its owner changes it
             notes.Add($"Slot '{reserved.Name}' reserved: index {reserved.Index}, ports +{reserved.PortOffset}, prefix {reserved.Prefix} " +
                       "(stack_list shows its derived data names).");
             row = Row(created, await supervisor.SummariesAsync());
