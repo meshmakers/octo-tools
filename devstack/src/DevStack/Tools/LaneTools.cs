@@ -94,6 +94,26 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
             return await environments.SyncAsync(owner, lane, token);
         }, cancellationToken);
 
+    [McpServerTool(Name = "lane_takeover")]
+    [Description("Makes you the owner of a lane another owner and session created (AB#10934). Every changing call on a lane - stack_*, service_*, " +
+                 "stack_setup, lane_build, lane_test, lane_sync, lane_add_repo, lane_remove_repo, lane_remove, job_cancel of its jobs - passes only " +
+                 "for the lane's recorded owner (the branch lane_create was called with; the session grants nothing), and is refused for anyone " +
+                 "else with that owner named. Use this only when that session is gone and your lead handed the lane to you (agent-operating-rules " +
+                 "4a.3); a replacement that keeps the lane's branch passes that branch as owner and needs no takeover. The takeover is logged " +
+                 "(daemon log, warning) and kept with the lane's record: previous owner and session, yours, the reason and the time. Read-only " +
+                 "calls never need it.")]
+    public Task<object> TakeOver(
+        [Description(StackTools.OwnerDescription)] string owner,
+        [Description(LaneName)] string lane,
+        [Description("Why you take the lane over and on whose hand-over, e.g. 'Daidalos-2 gone after /reload-plugins; Odin hands the lane over'. Required.")]
+        string reason,
+        [Description(StackTools.SessionDescription)] string? session = null) =>
+        ToolGuard.Run(() =>
+        {
+            using var caller = StackTools.Caller(session, owner, lane);
+            return Task.FromResult<object>(environments.TakeOver(owner, session, lane, reason));
+        });
+
     [McpServerTool(Name = "lane_affected", ReadOnly = true)]
     [Description("Lists the repos a lane's changes reach (octo-tools Get-OctoAffectedRepos: package graph from the csproj files, transitive " +
                  "consumers of the feature repos, the ones on the path to 'target') - candidates for lane_add_repo role=consumer. Read-only.")]

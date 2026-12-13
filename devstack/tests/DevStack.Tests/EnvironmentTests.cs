@@ -2259,7 +2259,7 @@ public sealed partial class EnvironmentTests : IDisposable
             same.Queue!.WaitingFor.Should().Contain("one build or test run per lane").And.Contain("b3-104847");
             queue.ActiveFor("ab1-one").Select(b => b.Id).Should().Equal("b3-104847", same.Id);
 
-            // Its owner (or any session of its environment) ends it; then the waiting build runs.
+            // Its owner (or a caller naming its environment, lane owners not enforced here) ends it; then the waiting build runs.
             queue.Cancel("b3-104847", "a", env: "ab1-one");
             (await WaitAsync(queue, "b3-104847")).State.Should().Be("canceled");
             (await WaitAsync(queue, same.Id)).State.Should().Be("succeeded");

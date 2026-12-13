@@ -252,7 +252,8 @@ state.RemoveStaleTemps();
 var persisted = state.Load();
 // A lane's lease was held by "env:<lane>" before the lane vocabulary: a restored one keeps belonging to the lane.
 var restoredLeases = persisted.LeasesBySlot().ToDictionary(l => l.Key, l => l.Value with { Owner = EnvironmentDiscovery.CurrentLeaseOwner(l.Value.Owner) });
-var lease = new LeaseManager(restored: restoredLeases.GetValueOrDefault(SlotInfo.DefaultName));
+// AB#10934: the shared stack's lease is taken only with lease_acquire, never by a changing call that finds it free.
+var lease = new LeaseManager(restored: restoredLeases.GetValueOrDefault(SlotInfo.DefaultName)) { ExplicitAcquire = true };
 var leases = new LeaseRegistry(lease, restoredLeases);
 leases.Changed += state.SaveLease;
 var claims = new LaneClaims { CurrentLease = lease.Current };
@@ -271,7 +272,10 @@ builder.Services.AddSingleton<ExternalDetector>();
 builder.Services.AddSingleton<IPwshRunner, PwshProcessRunner>();
 builder.Services.AddSingleton(ownership);
 builder.Services.AddSingleton(sp => new StackSupervisor(store, lease, state, sp.GetRequiredService<ILogger<StackSupervisor>>(),
-    sp.GetRequiredService<ExternalDetector>(), claims, sp.GetRequiredService<PreStartChecks>(), leases, ownership));
+    sp.GetRequiredService<ExternalDetector>(), claims, sp.GetRequiredService<PreStartChecks>(), leases, ownership)
+{
+    LaneOwners = { Enforce = true } // AB#10934: a lane changes only for its owner (or after a logged lane_takeover)
+});
 var dockerVm = new DockerVm(store);
 builder.Services.AddSingleton(dockerVm);
 var diskSpace = new DiskSpace(store, docker: dockerVm);
@@ -454,7 +458,7 @@ internal static class ServerInstructions
         "service_logs(service, lane), stack_verify(lane), octo-cli --context local-<lane>_octosystem) -> lane_remove(owner, lane) after the merge " +
         "(refused, with the list, while a process it did not start holds files in the lane - an MSBuild node ends with `dotnet build-server " +
         "shutdown`; afterwards it drops the lane stack's data and deletes the lane's feature branches without commits - branches lists the " +
-        "kept ones with the command for after the merge, keepBranches=true keeps all). A lane holds its stack's lease itself, so every session of the lane shares it " +
+        "kept ones with the command for after the merge, keepBranches=true keeps all). A lane holds its stack's lease itself (shared within the lane) - but only the lane's owner (the branch lane_create recorded) may change it; the session is recorded, it grants nothing (AB#10934; anyone else is refused, lane_takeover hands it over, logged) " +
         "(services[].startedBy names who started a service). The first start of a lane stack sets up its admin, octo-cli contexts and login " +
         "(stack_setup repeats a failed step). Without services, stack_start(lane) leaves out what cannot run in a lane stack - the frontends " +
         "and an adapter whose tenant another running stack serves - and leftOut says why and how to include one. " +
@@ -467,7 +471,7 @@ internal static class ServerInstructions
         "UC-A, a lane's service in the shared stack: lane_build, then take the shared stack's lease (lease_status; lease_acquire(owner, session, " +
         "waitSeconds) queues while another session holds it), service_restart(owner, services=[s], overrides={s: {source: 'lane:<lane>'}}), " +
         "verify, switch back with overrides={s: {}} and lease_release. Every change of the shared stack (stack_start/stop, service_*, builds " +
-        "with stopServices) needs that lease; it expires 30 minutes after the holder's last changing call (lease_status: lastActivityAt, " +
+        "with stopServices) needs that lease, taken with lease_acquire (a changing call never takes a free one); it expires 30 minutes after the holder's last changing call (lease_status: lastActivityAt, " +
         "idleMinutes). " +
         "UC-C, roles: one lane per work item, created and owned by the task's lead; its developer agents work in that lane only. " +
         "Waiting: lane_build, base_build, lane_test and base_test return a job at once; job_status(id, waitSeconds=50) answers when the job " +

@@ -167,10 +167,11 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
 
         if (target.Environment != null)
         {
-            EnvironmentBinding.Claim(supervisor, EnvironmentBinding.Resolve(store.Load(), target.Environment)!, owner);
+            EnvironmentBinding.Claim(supervisor, EnvironmentBinding.Resolve(store.Load(), target.Environment)!, owner, action: "stack_setup");
         }
         else
         {
+            EnvironmentBinding.RequireSlotOwner(supervisor, store.Load(), target.Slot.Name, owner, "stack_setup"); // AB#10934
             supervisor.Leases.Get(target.Slot.Name).Require(owner);
         }
     }

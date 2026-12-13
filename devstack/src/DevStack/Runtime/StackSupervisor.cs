@@ -269,6 +269,7 @@ public sealed class StackSupervisor
         State = state;
         Leases = leases ?? new LeaseRegistry(lease);
         Ownership = ownership;
+        LaneOwners = new LaneOwners(() => State.Paths.StateDirectory, logger);
         Registry = new SlotRegistry(store, state, ownership);
         Validator = new SlotValidator(() => Runs);
         Artifacts = new SlotArtifacts();
@@ -283,6 +284,9 @@ public sealed class StackSupervisor
     public string StateDirectory => State.Paths.StateDirectory;
 
     public LeaseRegistry Leases { get; }
+
+    /// <summary>Who may change which lane: its recorded owner, or who took it over (AB#10934).</summary>
+    public LaneOwners LaneOwners { get; }
 
     /// <summary>The lanes lane_remove is removing right now: nothing new starts on them (AB#9673).</summary>
     public LaneRemovals Removals { get; } = new();

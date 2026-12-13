@@ -441,6 +441,13 @@ public sealed partial class BuildQueue : IBuildGuard
     public async Task<BuildStatus> EnqueueAsync(BuildRequest request, CancellationToken cancellationToken = default)
     {
         Validate(request);
+        if (request.Environment != null)
+        {
+            // AB#10934: a lane's build or test run is the lane owner's - not any caller's that knows the name.
+            _supervisor.LaneOwners.Require(_store.Load(), request.Environment, request.Owner, LeaseSession.Of(request.Owner.Trim()),
+                request.Kind == BuildKind.Test ? "lane_test" : "lane_build");
+        }
+
         // The same test run asked for again while it waits or runs (an agent that retried after a timeout): no second run.
         if (request.Kind == BuildKind.Test && SameTestRun(request) is { } existing)
         {
@@ -458,6 +465,13 @@ public sealed partial class BuildQueue : IBuildGuard
         // a lane build writes GiB (bin/obj, feed, cache): refused below the hard free-space threshold, warned below the soft one.
         var diskWarning = request.Kind == BuildKind.Env ? _options.Disk?.Guard("lane_build") : null;
         var planned = await _planner.PlanAsync(request, forPlanTool: false, cancellationToken);
+        if (request.Environment == null && planned.Environment != null)
+        {
+            // AB#10934: a base_build / base_test whose path or checkout is a lane's folder builds into that lane: the lane's owner only.
+            _supervisor.LaneOwners.Require(_store.Load(), planned.Environment, request.Owner, LeaseSession.Of(request.Owner.Trim()),
+                request.Kind == BuildKind.Test ? "base_test" : "base_build");
+        }
+
         string? rerunNote = null;
         if (request.Kind == BuildKind.Test && request.RerunFailed)
         {
@@ -731,7 +745,10 @@ public sealed partial class BuildQueue : IBuildGuard
         }
     }
 
-    /// <param name="env">The environment the caller works in: every session of an environment may cancel its builds.</param>
+    /// <param name="env">
+    ///     The lane the caller works in: the lane's owner (its branch) may cancel the lane's jobs; with lane owners enforced anyone else
+    ///     is refused (AB#10934).
+    /// </param>
     public BuildStatus Cancel(string id, string owner, string? env = null)
     {
         var job = Find(id);
@@ -741,6 +758,12 @@ public sealed partial class BuildQueue : IBuildGuard
         {
             throw new InvalidOperationException($"Job {id} belongs to '{job.Request.Owner}'" +
                                                 (job.Request.Environment != null ? $" (lane {job.Request.Environment}; pass lane to cancel it)." : "."));
+        }
+
+        if (sameEnvironment && !string.Equals(job.Request.Owner, owner, StringComparison.OrdinalIgnoreCase))
+        {
+            // AB#10934: the lane's owner only - not anyone who names the lane.
+            _supervisor.LaneOwners.Require(_store.Load(), env!, owner, LeaseSession.Of(owner.Trim()), "job_cancel");
         }
 
         // A queued job ends at once; the scheduler skips it. A running one is canceled through its token.

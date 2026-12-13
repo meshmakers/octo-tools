@@ -723,7 +723,7 @@ public sealed class BuildRestartTests : IDisposable
 
         var foreign = () => queue.Cancel("b3-104847", "s1");
         foreign.Should().Throw<InvalidOperationException>();
-        queue.Cancel("b3-104847", "someone", env: "ab8797").State.Should().Be("running", "any session of the environment may cancel it; the kill follows");
+        queue.Cancel("b3-104847", "someone", env: "ab8797").State.Should().Be("running", "naming the environment cancels it (lane owners not enforced in this test); the kill follows");
         (await WaitAsync(queue, "b3-104847")).State.Should().Be("canceled");
         await process.WaitForExitAsync(Ct);
         (await WaitAsync(queue, lane.Id)).State.Should().Be("succeeded");

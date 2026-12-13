@@ -4,6 +4,8 @@ using Meshmakers.Octo.DevStack.Discovery;
 using Meshmakers.Octo.DevStack.Leasing;
 using ModelContextProtocol.Server;
 
+using Meshmakers.Octo.DevStack.Runtime;
+
 namespace Meshmakers.Octo.DevStack.Tools;
 
 public sealed record LeaseAcquireResult(bool Granted, LeaseInfo? Lease, LeaseSnapshot State);
@@ -43,11 +45,11 @@ public sealed class LeaseTools(LeaseRegistry leases, ConfigStore store)
 
     [McpServerTool(Name = "lease_acquire")]
     [Description("Takes the shared stack's lease before a series of changes there (stack_start/stop, service_*, base_build kind=range/all, builds " +
-                 "with stopServices), optionally waiting in a first-come-first-served queue (waitSeconds, max 900). Changing calls also take a " +
-                 "free lease implicitly; every changing call of the holder renews it, and it expires ttlMinutes (default 30) after the holder's " +
+                 "with stopServices), optionally waiting in a first-come-first-served queue (waitSeconds, max 900). Changing calls do not take a " +
+                 "free lease by themselves (AB#10934) - they are refused until you hold it; every changing call of the holder renews it, and it expires ttlMinutes (default 30) after the holder's " +
                  "last activity. Release it with lease_release when you are done. A lane's " +
-                 "stack has its own lease that belongs to the lane ('lane:<name>', shared by every session of the lane): a session gets it by " +
-                 "passing lane=<name> to stack_*, service_*, lane_build or lane_test, not with lease_acquire.")]
+                 "stack has its own lease that belongs to the lane ('lane:<name>', shared within the lane): the lane's owner (its branch) gets it by " +
+                 "passing lane=<name> to stack_*, service_*, lane_build or lane_test, not with lease_acquire (a lane's slot is refused there, AB#10934).")]
     public Task<LeaseAcquireResult> Acquire(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(StackTools.SessionDescription)] string? session = null,
@@ -61,6 +63,7 @@ public sealed class LeaseTools(LeaseRegistry leases, ConfigStore store)
         CancellationToken cancellationToken = default) =>
         ToolGuard.Run(async () =>
         {
+            RefuseLaneSlot(slot, "lease_acquire");
             var lease = Of(slot);
             var granted = await lease.AcquireAsync(owner, purpose, TimeSpan.FromMinutes(Math.Clamp(ttlMinutes, 5, 720)),
                 TimeSpan.FromSeconds(Math.Clamp(waitSeconds, 0, 900)), cancellationToken, session);
@@ -80,6 +83,7 @@ public sealed class LeaseTools(LeaseRegistry leases, ConfigStore store)
         ToolGuard.Run(() =>
         {
             using var caller = LeaseSession.Use(session, owner);
+            RefuseLaneSlot(slot, "lease_release");
             var lease = Of(slot);
             var release = lease.Release(owner, force);
             var after = lease.Snapshot();
@@ -94,4 +98,18 @@ public sealed class LeaseTools(LeaseRegistry leases, ConfigStore store)
                           : $"{Who(after.Holder)} holds it now.");
             return new LeaseReleaseResult(release.Former != null, release.Former, after.Holder, after.Queue, note);
         });
+
+    /// <summary>
+    ///     A lane's lease belongs to the lane ('lane:&lt;name&gt;'): lease_acquire / lease_release with its slot would hand it to any
+    ///     owner and let slot-less stack calls reach the lane's stack (AB#10934). The lane's owner acts with lane=&lt;name&gt;.
+    /// </summary>
+    private void RefuseLaneSlot(string? slot, string action)
+    {
+        if (slot != null && EnvironmentBinding.OfSlot(store.Load(), slot.Trim()) is { } lane)
+        {
+            throw new ArgumentException($"{action} refused: slot '{slot}' is the stack of lane '{lane.Name}', whose lease the lane holds; its owner (the " +
+                                        $"lane's branch as owner - the session grants nothing) passes lane=\"{lane.Name}\" to stack_*, service_*, lane_build or lane_test " +
+                                        "instead (AB#10934).");
+        }
+    }
 }

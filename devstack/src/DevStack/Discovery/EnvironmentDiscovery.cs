@@ -51,7 +51,7 @@ public sealed record EnvironmentInfo(
     public IReadOnlyDictionary<string, string> RepoPaths() =>
         (Manifest?.Repos ?? []).GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Path, StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The lease holder of the environment's slot: the environment itself, so every session of the feature shares it.</summary>
+    /// <summary>The lease holder of the environment's slot: the environment itself, shared within the lane (its owner acts for it, AB#10934).</summary>
     public string LeaseOwner => EnvironmentDiscovery.LeaseOwnerOf(Name);
 }
 
@@ -73,7 +73,7 @@ public static class EnvironmentDiscovery
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { ReadCommentHandling = JsonCommentHandling.Skip };
 
-    /// <summary>The lease holder of a lane's stack: "lane:&lt;name&gt;", shared by every session of the lane.</summary>
+    /// <summary>The lease holder of a lane's stack: "lane:&lt;name&gt;", shared within the lane (its owner acts for it, AB#10934).</summary>
     public static string LeaseOwnerOf(string env) => LeasePrefix + env;
 
     /// <summary>A lease owner as it is named now: a lane's older "env:&lt;name&gt;" becomes "lane:&lt;name&gt;", every other owner stays.</summary>

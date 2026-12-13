@@ -124,7 +124,8 @@ lane_remove(owner, session, lane="ab8625-enum-null")                  # after th
   dev server (`ng serve`, live reload) stays in the shared stack.
 - A start that names its services (`stack_start(lane, services=[...])`, `service_start`) brings their `startAfter`
   dependencies that do not run yet: `services=["platformServices"]` is enough, `added` names `identityServices` and why.
-- The lane holds its stack's lease (`lane:<lane>`): every session of the lane may start, stop and restart it, and
+- The lane holds its stack's lease (`lane:<lane>`): only the lane's owner (the `owner` lane_create recorded, i.e. the
+  lane's branch; the session grants nothing) may start, stop and restart it; see "Lane owner" (AB#10934) - and
   `services[].startedBy` / `startedBySession` say who did. `stack_verify(lane)` checks that the stack's data is its own
   (`ok` is the verdict).
 - `lane_remove` stops the lane stack, removes the lane (refused while a worktree is dirty or unpushed, or while a process
@@ -147,7 +148,8 @@ service_restart(owner, session, services=["meshAdapter"], overrides={"meshAdapte
 lease_release(owner, session)                                                  # released, formerHolder, holder (a waiter gets it at once)
 ```
 
-- Every change of the shared stack needs its lease; another owner is refused with the holder's owner and session, and
+- Every change of the shared stack needs its lease, taken first with `lease_acquire` (a changing call never takes a free
+  one, AB#10934); another owner is refused with the holder's owner and session, and
   `lease_acquire(waitSeconds)` queues. The lease expires 30 minutes after the holder's last changing call.
 - `source: "lane:<lane>"` runs that lane's worktree of the service's repo; a lane that does not hold the repo is refused
   with the lanes that do. While it runs there, `lane_test` of that repo stops and restarts it too, with your lease of the
@@ -440,7 +442,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | Base lane | `base_build(owner, kind = repo \| range \| all \| profile, path, baseLane, from, to, include, exclude, profile, publish, confirm, stopServices, restartServices, ..., session)` | Builds of the base lane (see "Builds"); `range` (`publish=true`) and `all` (`confirm=true`) only with the developer's go |
 | | `base_test(owner, repo, baseLane?, project, filter, rerunFailed, includeSlow, ..., session)` | `Invoke-OctoTestRun` of one repo of the base lane as a job (slow categories as `lane_test`) |
 | Jobs | `job_status(id, waitSeconds, repo, project, errorsOnly, include, live, includePassed)` | A build or test run in a compact shape (progress, ETA, seconds per repo and phase, parsed errors; a test run's failed tests by name); `waitSeconds` (max 50, a longer value is capped with a note) waits until the job ends and says `timedOut` when it did not. An operation id (`op12-093015`, "Long calls are operations" above) shows that operation the same way. `job_status` / `job_output` / `job_cancel` take the full id (`b351-081503`) or the short one (`b351`, `351`; exactly that sequence, an ambiguous one is refused) |
-| | `job_list(lane?, limit=20)` / `job_cancel(owner, id, lane?, session)` | One line per job the daemon knows (also of earlier daemon runs), newest first - id, kind, state, lane, target, summary, queued, seconds, owner; cancel your own (any session of a lane cancels the lane's jobs) |
+| | `job_list(lane?, limit=20)` / `job_cancel(owner, id, lane?, session)` | One line per job the daemon knows (also of earlier daemon runs), newest first - id, kind, state, lane, target, summary, queued, seconds, owner; cancel your own (the lane's owner - its branch - cancels the lane's jobs; the session grants nothing) |
 | | `job_output(id, repo?, lines)` / `job_refusals` | Up to 5000 log lines of one repo or the job (`GET /api/builds/<id>/output`); the builds refused in the last 2 hours with their conflicts |
 | | `job_stats(repo?)` | What repository builds and test projects usually take on this machine (median, p90, max, last, the overdue limit), slowest first - see "Usual durations and overdue jobs" |
 | | `build_plan(kind \| lane, ...)` | What a `base_build` or `lane_build` would do, read-only: order and mode per repo, the predicted action per repo of a lane, stale flags, conflicts with running services, warnings, gates (see "Builds") |
@@ -479,9 +481,11 @@ the `admin_*` ones and the developer's `dashboard_open`, which it neither lists 
 
 Without `lane`, `stack_*`, `service_*` and `lease_*` act on the shared stack (or on the only other slot whose lease the
 owner holds; a `slot` parameter, for diagnostics only, names a slot that belongs to no lane). With `lane=<name>` they act
-on the lane stack: the lane holds that stack's lease (`lane:<name>`), so every session of the lane shares it.
+on the lane stack: the lane holds that stack's lease (`lane:<name>`), so it is shared within the lane; only the
+lane's owner acts for it ("Lane owner").
 
-Every changing call takes an `owner` and, recommended, a `session`. The first changing call takes a free lease; other
+Every changing call takes an `owner` and, recommended, a `session`. A changing call never takes a free lease of the
+shared stack (AB#10934): it is refused, naming `lease_acquire`, until the caller took the lease with `lease_acquire`; other
 sessions are refused with the holder's owner and session until it calls `lease_release`, the lease expires or they queue
 with `lease_acquire(waitSeconds)`. The lease is an idle timeout: it expires 30 minutes (`lease_acquire(ttlMinutes)`:
 5-720) after the holder's last activity - its last changing call, or the end of a build that pinned it - and
@@ -534,12 +538,12 @@ and log paths. `include=["raw"]` adds the cmdlets' `-Json` documents and the out
 |---|---|---|
 | `repo` on a worktree (folder with a `.git` file) | `Invoke-Build` | every session, no lease; runs next to other worktree builds and lane builds (below) |
 | `repo` on a worktree below `<repo>/.claude/worktrees/` | - | refused before it runs (NU5118, below) |
-| `repo` on a lane repo | `Invoke-Build` | every session; the lease and `stopServices=true` only when octo-devstack's services run out of it |
+| `repo` on a lane repo | `Invoke-Build` | every session for a base-lane repo; a lane's repo (path or checkout in a lane folder) only its owner (AB#10934); the lease and `stopServices=true` only when octo-devstack's services run out of it |
 | `range` | `Invoke-BuildRange` | the lease holder with `publish=true` - it changes `<lane>/nuget` and the lane's caches for every session |
 | `range` with `packages=private` (deprecated) | `Invoke-BuildRange -feedPath` | the lease holder with `publish=true`; packages go into a feed of the owner under the state folder |
 | `all` | `Invoke-BuildAll` | the lease holder (plus the lane claim) with `confirm=true`, only when the developer asks; 30-90 min, wipes `<lane>/nuget` and `meshmakers.*/999.0.0` in the caches the lane restores into (every lane has its own cache, `RestorePackagesPath` in its `Octo.User.props`) |
 | `profile` | `Invoke-Build` per stale repo | every session; the lease when services must be stopped or `restartServices=true` |
-| `lane_build` (kind `lane` in `job_list`) | `Invoke-BuildEnvironment -env <lane>` | every session with `lane`; the lane stack's lease (held by the lane) only when its services must be stopped |
+| `lane_build` (kind `lane` in `job_list`) | `Invoke-BuildEnvironment -env <lane>` | the lane's owner (its branch) with `lane` - the session grants nothing; the lane stack's lease (held by the lane) only when its services must be stopped |
 
 - **Worktree builds** (WP-C): a `base_build` kind=repo of a plain git worktree - a folder with a `.git` file that is neither a
   repo folder of the base lane (`<base lane>/<repo>`) nor of a lane, built with `Invoke-Build` (or with nothing to build),
@@ -804,11 +808,11 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   whose folder lies in the tested repository (the lane's repo folder, or the base lane's for the shared stack) before
   the run, and starts them again afterwards with their previous source, also after a failed or canceled run; the
   queued answer lists them in `stoppedServices` and says so in a note. Stopping them needs the stack's lease, as a
-  build with `stopServices`: the lane holds its own (`lane:<name>`); the shared stack's is taken when it is free, and
+  build with `stopServices`: the lane holds its own (`lane:<name>`); the shared stack's the caller must hold, and
   when another session holds it the run is refused before a job exists, naming the services and the holder. A
   `lane_test` also stops the shared stack's services that run the lane's repository (UC-A: `service_restart` with
-  `source: "lane:<name>"`): with the caller's lease of the shared stack - the caller's `owner`, not the lane - taken when
-  it is free; when another session holds it, the run is refused before a job exists with the services, the holder
+  `source: "lane:<name>"`): with the caller's lease of the shared stack - the caller's `owner`, not the lane - which the
+  caller must hold; when another session holds it, the run is refused before a job exists with the services, the holder
   (with session) and the way out (switch them back with `overrides={"<service>": {}}`, or take the lease). Services
   that start while the run waits are stopped when it starts. While the run goes on no service starts from the tested
   repository (a start is refused naming the job and `job_status(id, waitSeconds)`). Services of other lane stacks that
@@ -1240,7 +1244,22 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   it succeeds with `restartServices=true` (default false) or is canceled; after a failed build, or a successful one
   without `restartServices`, they stay stopped until `service_start` / `service_restart`. `stack_stop(lane)` of an environment that is
   not running is a no-op.
-- **Lease**: the lane holds its stack's lease (`lane:<name>`), so every session of the lane shares it; the `owner`
+- **Lane owner** (AB#10934): every changing call on a lane - `stack_*`, `service_*`, `stack_setup`, `lane_build`,
+  `lane_test`, `lane_sync`, `lane_add_repo`, `lane_remove_repo`, `lane_remove`, `job_cancel` of the lane's jobs, and a
+  `slot` or profile slot that is a lane's, a `base_build`/`base_test` whose path or base lane is a lane's folder,
+  `admin_lane_seed_cache` - passes only when its `owner` is the lane's recorded owner (the branch `lane_create` was
+  called with; for a lane created before, the manifest's `owner`). The `session` is recorded (the first one the owner
+  names) for audit and messages but grants nothing: session names are role names such as `Daidalos` and repeat across
+  sessions; agents of the same lane pass the lane's branch as `owner`. Anyone else is refused with the lane's owner and
+  the way out. A lane is
+  handed to another owner only with `lane_takeover(owner, session, lane, reason)` - for an unreachable agent whose lead
+  hands the lane over (agent-operating-rules §4a.3); a replacement that keeps the lane's branch needs none. The takeover
+  is logged (daemon log, warning) and kept in `<state>/lane-owners.json` with the previous owner and session, the reason
+  and the time. A lane with no recorded owner refuses every changing call until someone takes it. Read-only calls
+  (`stack_status`, `lane_list`, `build_plan`, `job_status`, ...) never ask. The daemon enforces it (`Program.cs`);
+  tests that exercise other behaviour run without it.
+  `lease_acquire` and `lease_release` refuse a lane's slot: its lease belongs to the lane and is used through `lane=`.
+- **Lease**: the lane holds its stack's lease (`lane:<name>`), shared within the lane (its owner only, see "Lane owner"); the `owner`
   of each call is still required and recorded in the lease's purpose ("last change by ...") and the daemon log, the
   `session` next to the owner. A session that uses the slot without `lane` does not hold it.
 - **`lane` parameter**: resolves slot, folder and lease holder. Do not pass `slot` or `baseLane` next to it (a different
@@ -1403,7 +1422,7 @@ before - is refused with who removes it. The check runs again under each stack's
 that passed it before the mark was set, for a `service_restart` without overrides that keeps a lane source, for a source
 given as a folder of the lane, and for the restart after a job (that service stays stopped, the job's notes say why);
 `lane_remove` waits for every stack's gate once after setting the mark, so such a start has either finished - its services
-are stopped with the lane stack or found by the process check - or starts nothing. Every session of a lane acts as the lane (`lane:<name>`), so the lease alone cannot tell them apart. The mark ends
+are stopped with the lane stack or found by the process check - or starts nothing. Every call of the lane's owner acts as the lane (`lane:<name>`), so the lease alone cannot tell them apart. The mark ends
 when the call ends, also after a failure (the lane is usable again then); it lives in the daemon's memory, so a daemon
 restart clears it. A failure after `Remove-OctoEnvironment` succeeded (the lane is gone) is reported in the answer's notes
 and `leftovers`, not as an error. In this order:

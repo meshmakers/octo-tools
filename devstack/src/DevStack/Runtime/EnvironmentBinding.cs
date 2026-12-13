@@ -1,6 +1,7 @@
 using Meshmakers.Octo.DevStack.Common;
 using Meshmakers.Octo.DevStack.Configuration;
 using Meshmakers.Octo.DevStack.Discovery;
+using Meshmakers.Octo.DevStack.Leasing;
 
 namespace Meshmakers.Octo.DevStack.Runtime;
 
@@ -12,8 +13,9 @@ public sealed record EnvironmentScope(EnvironmentInfo Environment, string Slot, 
 
 /// <summary>
 ///     Binds a feature environment to its stack slot: the slot is named after the environment (manifest "slot"), created on
-///     the first start with the next free index, and its lease is held by the environment ("env:&lt;name&gt;") so every session
-///     of the feature shares it. The calling session's owner is kept for audit in the lease purpose and the daemon log.
+///     the first start with the next free index, and its lease is held by the lane ("lane:&lt;name&gt;"), shared within the lane;
+///     only the lane's owner (its branch) acts for it (AB#10934, <see cref="Leasing.LaneOwners"/>). The caller's owner and session
+///     are kept for audit in the lease purpose and the daemon log.
 /// </summary>
 public static class EnvironmentBinding
 {
@@ -64,12 +66,16 @@ public static class EnvironmentBinding
     ///     another holder (a session that used the slot without env) has it.
     /// </summary>
     /// <param name="forRemoval">lane_remove's own claim: the lane's removal mark is its own.</param>
-    public static void Claim(StackSupervisor supervisor, EnvironmentScope scope, string owner, bool forRemoval = false)
+    /// <param name="action">The tool, for the refusal when the lane is not the caller's (AB#10934).</param>
+    public static void Claim(StackSupervisor supervisor, EnvironmentScope scope, string owner, bool forRemoval = false, string action = "This call")
     {
         if (string.IsNullOrWhiteSpace(owner))
         {
             throw new ArgumentException("owner is required (it is recorded for audit; the lane holds the lease).");
         }
+
+        // AB#10934: the lane holds its own lease - but only the lane's owner (its branch) acts for it; the session grants nothing.
+        supervisor.LaneOwners.Require(scope.Environment, owner, LeaseSession.Of(owner.Trim()), action);
 
         if (!forRemoval)
         {
@@ -77,6 +83,18 @@ public static class EnvironmentBinding
         }
 
         supervisor.Leases.Get(scope.Slot).Require(scope.LeaseOwner, Purpose(scope, owner.Trim()));
+    }
+
+    /// <summary>
+    ///     A changing call that names a lane's slot instead of the lane (slot=&lt;lane slot&gt;) is checked like one that names the lane
+    ///     (AB#10934): otherwise the slot parameter would be a way around the lane's owner check.
+    /// </summary>
+    public static void RequireSlotOwner(StackSupervisor supervisor, DevStackConfig config, string? slot, string owner, string action)
+    {
+        if (slot != null && OfSlot(config, slot) is { } lane)
+        {
+            supervisor.LaneOwners.Require(lane, owner, LeaseSession.Of(owner.Trim()), action);
+        }
     }
 
     /// <summary>The environment whose slot is <paramref name="slot"/>, or null.</summary>
