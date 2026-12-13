@@ -238,6 +238,8 @@ public sealed partial class BuildQueue
         var attachedAt = DateTimeOffset.Now;
         var testLogs = step.Spec.Kind == BuildKind.Test ? new TestLogActivity(() => TestResultsFolder(job, step), started, _options.TestLogScanInterval) : null;
         var idleTimeout = IdleTimeoutOf(job, step);
+        // A test step's events are read once per poll; the overall timeout and the idle watchdog both use that read.
+        var polled = new StepPollEvents(step.Spec.Kind == BuildKind.Test ? () => step.Read(false) : null, step.Spec.UsesEvents);
 
         bool Alive() => !step.ProcessGone && (process != null ? !process.HasExited : ProcessTree.IsAlive(pid, step.ProcessStart));
 
@@ -283,14 +285,16 @@ public sealed partial class BuildQueue
             }
 
             var now = DateTimeOffset.Now;
-            if (now - started > step.Spec.Timeout)
+            var events = polled.Poll();
+            // Lock wait does not count against the timeout, but at most the timeout again: a test step ends after 2 x Timeout.
+            if (now - started - polled.LockWaited(now, step.Spec.Timeout) > step.Spec.Timeout)
             {
                 await TerminateAsync();
                 return Ended(timedOut: true);
             }
 
             // A test run that waits for the machine-wide test lock is silent on purpose; the cmdlet has its own lock timeout.
-            if (watchIdle && !(step.Spec.Kind == BuildKind.Test && step.Read(false).LockWait != null))
+            if (watchIdle && events?.LockWait == null)
             {
                 DateTimeOffset Output() => new[] { started, attachedAt, BuildStepFiles.LastWrite(job.LogFile) ?? started, BuildStepFiles.LastWrite(step.EventsFile) ?? started }.Max();
                 var last = Output();
@@ -632,21 +636,37 @@ public sealed partial class BuildQueue
     }
 
     /// <summary>
-    ///     The lock's owner in the agents' words: octo-tools' lane (the folder of the run, the base lane) is baseLane, its
-    ///     environment (the feature environment) is lane.
+    ///     The lock's owner and the runs in its queue in the agents' words: octo-tools' lane (the folder of the run,
+    ///     the base lane) is baseLane, its environment (the feature environment) is lane.
     /// </summary>
     internal static System.Text.Json.Nodes.JsonNode InLaneWords(System.Text.Json.Nodes.JsonNode data)
     {
-        if (data["owner"] is System.Text.Json.Nodes.JsonObject owner)
+        static System.Text.Json.Nodes.JsonObject Renamed(System.Text.Json.Nodes.JsonObject run)
         {
             var renamed = new System.Text.Json.Nodes.JsonObject();
-            foreach (var (key, value) in owner.ToList())
+            foreach (var (key, value) in run.ToList())
             {
-                owner.Remove(key);
+                run.Remove(key);
                 renamed[key switch { "lane" => "baseLane", "environment" => "lane", _ => key }] = value;
             }
 
-            data["owner"] = renamed;
+            return renamed;
+        }
+
+        if (data["owner"] is System.Text.Json.Nodes.JsonObject owner)
+        {
+            data["owner"] = Renamed(owner);
+        }
+
+        if (data["queue"] is System.Text.Json.Nodes.JsonArray queue)
+        {
+            for (var i = 0; i < queue.Count; i++)
+            {
+                if (queue[i] is System.Text.Json.Nodes.JsonObject waiting)
+                {
+                    queue[i] = Renamed(waiting);
+                }
+            }
         }
 
         return data;

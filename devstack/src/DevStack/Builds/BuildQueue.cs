@@ -1211,7 +1211,7 @@ public sealed partial class BuildQueue : IBuildGuard
         {
             // Detached: the step survives a daemon restart; the daemon only watches its exit marker, events and log.
             step.Begin(BuildStepFiles.Length(job.LogFile));
-            var launched = _launcher.Start(new BuildLaunch(octoTools, body, job.LogFile, step.ExitFile, step.Spec.Environment));
+            var launched = _launcher.Start(new BuildLaunch(octoTools, body, job.LogFile, step.ExitFile, LaunchEnvironment(job, step)));
             using var process = launched.Process;
             step.SetProcess(launched.Pid, launched.ProcessStart);
             job.Pid = launched.Pid;
@@ -1230,7 +1230,7 @@ public sealed partial class BuildQueue : IBuildGuard
             LogFile = job.LogFile,
             Timeout = step.Spec.Timeout,
             IdleTimeout = IdleTimeoutOf(job, step),
-            Environment = step.Spec.Environment,
+            Environment = LaunchEnvironment(job, step),
             LastActivity = fresh =>
             {
                 // The events file is read after the (possibly forced) test-log scan, so an event written during the scan counts.
@@ -1246,6 +1246,27 @@ public sealed partial class BuildQueue : IBuildGuard
         };
         return StepResult.From(await _pwsh.RunAsync(octoTools, body, options, token));
     }
+
+    /// <summary>
+    ///     The outcome of a test step the daemon ended while it still waited for the docker test lock: who holds the lock,
+    ///     how long the run waited and how long it ran in all.
+    /// </summary>
+    internal static string LockTimeoutSummary(TimeSpan timeout, DateTimeOffset? startedAt, StepEvents events, string holder, DateTimeOffset now)
+    {
+        var waited = BuildEventReader.LockWaited(events, now);
+        var ran = startedAt is { } started ? now - started : (TimeSpan?)null;
+        var place = events.LockPosition is { } position
+            ? $" (position {position}{(events.LockQueueLength is { } length && length >= position ? $" of {length}" : "")} in the queue)"
+            : "";
+        return $"still waiting for the docker test lock held by {holder}{place} after {waited.TotalMinutes:0} min of waiting" +
+               (ran is { } total ? $" and {total.TotalMinutes:0} min in all" : "") +
+               $"; the test step leaves out at most {timeout.TotalMinutes:0} min of lock wait from its " +
+               $"{timeout.TotalMinutes:0} min timeout - the run was terminated while it waited";
+    }
+
+    /// <summary>The lock wait a timed-out test step had left out of its timeout, as a note for the outcome ("" when none).</summary>
+    private static string LockWaitNote(StepEvents events) =>
+        events.LockWaitedSeconds >= 60 ? $" of work after {events.LockWaitedSeconds / 60:0} min waiting for the docker test lock" : "";
 
     /// <summary>Reads the step's last state, decides success (cmdlet JSON AND exit code), records durations and snapshots errors.</summary>
     private void FinalizeStep(BuildJob job, StepRun step, StepResult result)
@@ -1278,6 +1299,14 @@ public sealed partial class BuildQueue : IBuildGuard
             success = false;
             summary = "canceled while running";
         }
+        else if (result.TimedOut && step.Spec.Kind == BuildKind.Test && events.LockWait is { } holder)
+        {
+            // The step timeout ended a run that still waited for the docker test lock (its lock wait reached the cap, or
+            // the cmdlet hung while it waited): a lock timeout that names the holder, not a test failure.
+            success = false;
+            failedStep = "lock";
+            summary = LockTimeoutSummary(step.Spec.Timeout, step.StartedAt, events, holder, DateTimeOffset.Now);
+        }
         else if (result.TimedOut || result.IdleTimedOut)
         {
             success = false;
@@ -1285,7 +1314,7 @@ public sealed partial class BuildQueue : IBuildGuard
             failedStep = "timeout";
             summary = result.IdleTimedOut
                 ? IdleSummary(job, step)
-                : $"timed out after {step.Spec.Timeout.TotalMinutes:0} min; the build was terminated";
+                : $"timed out after {step.Spec.Timeout.TotalMinutes:0} min{LockWaitNote(events)}; the build was terminated";
         }
         else if (result.ExitCode == null)
         {
@@ -2108,21 +2137,50 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
     /// </summary>
     private static string LockWaitText(BuildJob job, StepEvents waiting)
     {
+        // waiting runs queue in request order; the cmdlet reports the run's place when it changes.
+        var place = waiting.LockPosition is { } position
+            ? $"; position {position}{(waiting.LockQueueLength is { } length && length >= position ? $" of {length}" : "")} in the queue"
+            : "";
         var (read, owner) = BuildEventReader.CurrentLock(waiting.LockPath);
         if (!read)
         {
-            return $"waiting for the docker test lock held by {waiting.LockWait}";
+            return $"waiting for the docker test lock held by {waiting.LockWait}{place}";
         }
 
         if (owner == null)
         {
-            return "the docker test lock is free; the run takes it now";
+            return waiting.LockPosition is > 1
+                ? $"the docker test lock is free; the runs in front of this one take it first{place}"
+                : "the docker test lock is free; the run takes it now";
         }
 
-        return job.Planned.Lane is { } lane && BuildPlanner.Str(owner["lane"]) is { } holderLane &&
-               string.Equals(PathScope.Normalize(holderLane), PathScope.Normalize(lane), StringComparison.OrdinalIgnoreCase)
-            ? "the run takes the docker test lock now"
-            : $"waiting for the docker test lock held by {BuildEventReader.LockOwner(owner)}";
+        if (job.Planned.Lane is { } lane && BuildPlanner.Str(owner["lane"]) is { } holderLane &&
+            string.Equals(PathScope.Normalize(holderLane), PathScope.Normalize(lane), StringComparison.OrdinalIgnoreCase))
+        {
+            return "the run takes the docker test lock now";
+        }
+
+        var overdue = BuildEventReader.LockOverdue(owner, DateTimeOffset.Now);
+        return $"waiting for the docker test lock held by {BuildEventReader.LockOwner(owner)}{place}{(overdue != null ? "; " + overdue : "")}";
+    }
+
+    /// <summary>
+    ///     The environment of a step's process: the step's own, and for a test run the job, its owner and session, which
+    ///     Invoke-OctoTestRun records in the docker test lock and its queue ticket, so an overdue holder names who ends it and how.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string?> LaunchEnvironment(BuildJob job, StepRun step)
+    {
+        if (step.Spec.Kind != BuildKind.Test)
+        {
+            return step.Spec.Environment;
+        }
+
+        return new Dictionary<string, string?>(step.Spec.Environment)
+        {
+            ["OCTO_DEVSTACK_JOB"] = job.Id,
+            ["OCTO_DEVSTACK_OWNER"] = job.Request.Owner,
+            ["OCTO_DEVSTACK_SESSION"] = job.Request.Session
+        };
     }
 
     /// <summary>

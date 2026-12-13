@@ -80,7 +80,7 @@ public sealed class TestRunTests : IDisposable
 
     private BuildQueue Create(FakePwsh? fake = null, Func<ConfigStore, DockerVm>? docker = null, TimeSpan? probeRetry = null,
         IBuildLauncher? launcher = null, TimeSpan? idleTimeout = null, TimeSpan? testLogScanInterval = null, TimeSpan? busyCpu = null,
-        TimeSpan? cpuSampleInterval = null, Func<string, string, TimeSpan?>? wslCpu = null)
+        TimeSpan? cpuSampleInterval = null, Func<string, string, TimeSpan?>? wslCpu = null, TimeSpan? testTimeout = null)
     {
         _checkout.Repo("octo-a");
         _checkout.Repo("octo-b");
@@ -113,7 +113,7 @@ public sealed class TestRunTests : IDisposable
                 EarlyProbeRetry = probeRetry ?? TimeSpan.FromSeconds(60), IdleTimeout = idleTimeout ?? TimeSpan.FromMinutes(20),
                 TestLogScanInterval = testLogScanInterval ?? TimeSpan.FromMilliseconds(50),
                 BusyCpu = busyCpu ?? TimeSpan.FromSeconds(2), CpuSampleInterval = cpuSampleInterval ?? TimeSpan.FromSeconds(30),
-                WslCpu = wslCpu ?? ((_, _) => null)
+                WslCpu = wslCpu ?? ((_, _) => null), TestTimeout = testTimeout ?? TimeSpan.FromHours(3)
             }, () => Task.FromResult(ExternalSnapshot.Empty), launcher: launcher);
     }
 
@@ -846,6 +846,213 @@ public sealed class TestRunTests : IDisposable
         (await WaitAsync(queue, job.Id)).Tests!.LockWait.Should().BeNull();
     }
 
+    // octo-tools whose Invoke-OctoTestRun queues for the lock (-lockMaxHoldSeconds came with the queue).
+    private static readonly string QueueParams = FakePwsh.TestParams.Replace("\"lockTimeoutSeconds\",", "\"lockTimeoutSeconds\",\"lockMaxHoldSeconds\",");
+
+    [Fact]
+    public async Task A_waiting_run_shows_its_place_in_the_lock_queue_as_it_moves_up()
+    {
+        // Acceptance: the queue position is visible in job_status.
+        var lockFile = Path.Combine(Directory.CreateDirectory(Path.Combine(_checkout.StateDirectory, "locks-q")).FullName, "docker-tests.lock");
+        var since = DateTimeOffset.UtcNow.AddMinutes(-5).ToString("o");
+        File.WriteAllText(lockFile, JsonSerializer.Serialize(new { schemaVersion = 1, pid = 5150, since, maxHoldSeconds = 10800, command = "Invoke-OctoTestRun", environment = "ab9776", repo = "octo-c" }));
+        var moved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.Build = async (body, _, _) =>
+        {
+            Event(body, "plan", "\"repo\":\"octo-a\",\"environment\":null,\"projects\":[{\"project\":\"A.Tests\",\"docker\":true,\"noBuild\":true,\"skip\":false}],\"count\":1");
+            Event(body, "lockWait", "\"path\":" + JsonSerializer.Serialize(lockFile) + ",\"timeoutSeconds\":-1,\"position\":3,\"queueLength\":3,\"ahead\":2,\"owner\":null");
+            await moved.Task;
+            Event(body, "lockQueue", "\"path\":" + JsonSerializer.Serialize(lockFile) + ",\"position\":2,\"queueLength\":2,\"ahead\":1");
+            await release.Task;
+            Event(body, "lockAcquired", "\"path\":" + JsonSerializer.Serialize(lockFile) + ",\"waitedSeconds\":3");
+            return FakePwsh.Ok("Invoke-OctoTestRun", Passed);
+        };
+        var queue = Create();
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var waiting = await WaitAsync(queue, job.Id, s => s.Tests?.LockWait != null);
+        waiting.Progress!.Phase.Should().Be("lock");
+        waiting.Tests!.LockWait.Should().StartWith("waiting for the docker test lock held by Invoke-OctoTestRun of ab9776 octo-c (pid 5150, since ")
+            .And.EndWith("; position 3 of 3 in the queue").And.NotContain("OVERDUE");
+
+        moved.SetResult();
+        (await WaitAsync(queue, job.Id, s => s.Tests?.LockWait?.Contains("position 2") == true)).Tests!.LockWait.Should().EndWith("; position 2 of 2 in the queue");
+
+        // The lock is free, but a run in front of this one takes it first - never "the run takes it now".
+        File.Delete(lockFile);
+        queue.Get(job.Id).Tests!.LockWait.Should().Be("the docker test lock is free; the runs in front of this one take it first; position 2 of 2 in the queue");
+
+        release.SetResult();
+        (await WaitAsync(queue, job.Id)).Tests!.LockWait.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_waiting_run_flags_an_overdue_holder_with_who_ends_it_and_how()
+    {
+        // Acceptance: a holder past its max hold time is named with its lane, job, owner, session and the end command.
+        var lockFile = Path.Combine(Directory.CreateDirectory(Path.Combine(_checkout.StateDirectory, "locks-o")).FullName, "docker-tests.lock");
+        var since = DateTimeOffset.UtcNow.AddMinutes(-95).ToString("o");
+        File.WriteAllText(lockFile, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1, pid = 5150, since, maxHoldSeconds = 3600, command = "Invoke-OctoTestRun", environment = "ab1-identity", repo = "octo-identity-services",
+            job = "b2770-202800", devstackOwner = "dev/feature-x", session = "session-03"
+        }));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.Build = async (body, _, _) =>
+        {
+            Event(body, "plan", "\"repo\":\"octo-a\",\"environment\":null,\"projects\":[{\"project\":\"A.Tests\",\"docker\":true,\"noBuild\":true,\"skip\":false}],\"count\":1");
+            Event(body, "lockWait", "\"path\":" + JsonSerializer.Serialize(lockFile) + ",\"timeoutSeconds\":-1,\"position\":1,\"queueLength\":1,\"ahead\":0,\"owner\":null");
+            await release.Task;
+            return FakePwsh.Ok("Invoke-OctoTestRun", Passed);
+        };
+        var queue = Create();
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var waiting = await WaitAsync(queue, job.Id, s => s.Tests?.LockWait != null);
+        waiting.Tests!.LockWait.Should().Contain("of ab1-identity octo-identity-services (pid 5150, since ")
+            .And.Contain("job b2770-202800, owner dev/feature-x, session session-03)")
+            .And.Contain("; OVERDUE: held 95 min, more than its max hold time of 60 min")
+            .And.EndWith("its owner ends it with job_cancel(id=\"b2770-202800\") - by owner dev/feature-x, session session-03");
+
+        // Without a job (a suite started by hand) the end command is Stop-Process in the session that started it.
+        File.WriteAllText(lockFile, JsonSerializer.Serialize(new { schemaVersion = 1, pid = 5150, since = DateTimeOffset.UtcNow.AddHours(-4).ToString("o"), user = "dev", host = "host-1", command = "Invoke-OctoTestRun", environment = "ab1", repo = "octo-c" }));
+        queue.Get(job.Id).Tests!.LockWait.Should().Contain("more than its max hold time of 180 min").And
+            .EndWith("its owner ends it with Stop-Process -Id 5150 - by user dev on host-1, in the session that started it");
+
+        release.SetResult();
+        await WaitAsync(queue, job.Id);
+    }
+
+    [Fact]
+    public void Time_spent_waiting_for_the_docker_test_lock_is_counted_apart_from_the_run()
+    {
+        // a run queued behind a full integration run keeps its own 3 h for its tests.
+        var start = DateTimeOffset.Parse("2026-12-12T20:00:00+01:00", System.Globalization.CultureInfo.InvariantCulture);
+        var events = new StepEvents();
+        BuildEventReader.LockWaited(events, start).Should().Be(TimeSpan.Zero);
+
+        events.LockWait = "waiting for the docker test lock held by a test run";
+        events.LockWaitSince = start;
+        BuildEventReader.LockWaited(events, start.AddMinutes(93)).Should().Be(TimeSpan.FromMinutes(93), "the wait in progress counts");
+
+        events.LockWait = null;
+        events.LockWaitSince = null;
+        events.LockWaitedSeconds = 5580;
+        BuildEventReader.LockWaited(events, start.AddHours(4)).Should().Be(TimeSpan.FromSeconds(5580), "a finished wait counts with the cmdlet's waitedSeconds");
+    }
+
+    [Fact]
+    public void StepPollEvents_reads_a_test_steps_events_once_per_poll_never_for_other_steps_and_caps_the_lock_wait()
+    {
+        // the lock-wait exemption of the overall timeout adds no events-file read of its own: the idle watchdog's read of
+        // the same poll serves both. The exemption is capped, so a step that hangs in its lock wait still ends.
+        var start = DateTimeOffset.Parse("2026-12-12T20:00:00+01:00", System.Globalization.CultureInfo.InvariantCulture);
+        var ceiling = TimeSpan.FromHours(3);
+        var reads = 0;
+        var current = new StepEvents { LockWait = "waiting for the docker test lock held by a test run", LockWaitSince = start };
+        var test = new StepPollEvents(() =>
+        {
+            reads++;
+            return current;
+        }, countsLockWait: true);
+
+        test.LockWaited(start.AddMinutes(10), ceiling).Should().Be(TimeSpan.Zero, "nothing was polled yet");
+        reads.Should().Be(0);
+
+        test.Poll()!.LockWait.Should().NotBeNull();
+        test.LockWaited(start.AddMinutes(10), ceiling).Should().Be(TimeSpan.FromMinutes(10));
+        test.LockWaited(start.AddMinutes(11), ceiling).Should().Be(TimeSpan.FromMinutes(11));
+        test.LockWaited(start.AddHours(9), ceiling).Should().Be(ceiling, "a wait that never ends counts at most the ceiling");
+        reads.Should().Be(1, "the timeout check uses the poll's read");
+
+        current = new StepEvents { LockWaitedSeconds = 1800 };
+        test.Poll()!.LockWait.Should().BeNull("the step holds the lock now");
+        test.LockWaited(start.AddHours(2), ceiling).Should().Be(TimeSpan.FromSeconds(1800));
+        test.LockWaited(start.AddHours(3), ceiling).Should().Be(TimeSpan.FromSeconds(1800), "a finished wait no longer grows");
+        reads.Should().Be(2, "one read per poll, also while the step holds the lock");
+
+        var build = new StepPollEvents(null, countsLockWait: true);
+        build.Poll().Should().BeNull("a step that is not a test run is not read");
+        build.LockWaited(start.AddHours(5), ceiling).Should().Be(TimeSpan.Zero);
+
+        var noEvents = new StepPollEvents(() =>
+        {
+            reads++;
+            return current;
+        }, countsLockWait: false);
+        noEvents.Poll();
+        reads.Should().Be(3, "a test step without lock events is still read once per poll, for the idle watchdog");
+        noEvents.LockWaited(start.AddHours(5), ceiling).Should().Be(TimeSpan.Zero, "a step without events reports no lock wait");
+    }
+
+    [Fact]
+    public void Lock_events_record_the_queue_place_and_the_time_waited()
+    {
+        var text = string.Join('\n',
+            """{"schemaVersion":1,"ts":"2026-12-12T19:00:00Z","command":"Invoke-OctoTestRun","event":"lockWait","path":"/l","position":2,"queueLength":4,"owner":null}""",
+            """{"schemaVersion":1,"ts":"2026-12-12T19:10:00Z","command":"Invoke-OctoTestRun","event":"lockQueue","path":"/l","position":1,"queueLength":3}""");
+        var waiting = BuildEventReader.Parse(text, []);
+        waiting.LockWait.Should().NotBeNull();
+        waiting.LockPosition.Should().Be(1);
+        waiting.LockQueueLength.Should().Be(3);
+        waiting.LockWaitSince.Should().Be(DateTimeOffset.Parse("2026-12-12T19:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+
+        var acquired = BuildEventReader.Parse(text + "\n" + """{"schemaVersion":1,"ts":"2026-12-12T19:30:00Z","command":"Invoke-OctoTestRun","event":"lockAcquired","path":"/l","waitedSeconds":1800}""", []);
+        acquired.LockWait.Should().BeNull();
+        acquired.LockPosition.Should().BeNull();
+        acquired.LockWaitedSeconds.Should().Be(1800);
+    }
+
+    [Fact]
+    public async Task Lane_test_passes_the_lock_timeout_and_the_job_owner_and_session_to_the_cmdlet()
+    {
+        _fake.Capabilities = QueueParams;
+        Env("ab1-one", "octo-a");
+        PwshRunOptions? options = null;
+        _fake.Build = (_, o, _) =>
+        {
+            options = o;
+            return Task.FromResult(FakePwsh.Ok("Invoke-OctoTestRun", Passed));
+        };
+        var queue = Create();
+
+        var job = await queue.EnqueueAsync(Tests("octo-a", "ab1-one") with { LockTimeoutSeconds = -1, Session = "session-07" }, Ct);
+        await WaitAsync(queue, job.Id);
+
+        _fake.BuildCalls.Single().Should().Contain("-lockTimeoutSeconds -1");
+        options!.Environment!["OCTO_DEVSTACK_JOB"].Should().Be(job.Id);
+        options.Environment["OCTO_DEVSTACK_OWNER"].Should().Be("s1");
+        options.Environment["OCTO_DEVSTACK_SESSION"].Should().Be("session-07");
+    }
+
+    [Fact]
+    public async Task A_lock_timeout_is_refused_by_an_octo_tools_without_the_lock_queue()
+    {
+        var queue = Create();
+        var act = () => queue.EnqueueAsync(Tests("octo-a") with { LockTimeoutSeconds = -1 }, Ct);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*has no queue for the docker test lock*");
+        _fake.BuildCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_test_lock_tool_shows_the_queue_in_lane_words()
+    {
+        _fake.TestLock = """{"locked":true,"stale":false,"ownerAlive":true,"overdue":false,"maxHoldSeconds":10800,"path":"/state/docker-tests.lock","queuePath":"/state/docker-tests.lock.queue","owner":{"pid":4711,"lane":"/root/wt-ab8797","environment":"ab8797","repo":"octo-b","overdue":false,"endCommand":"job_cancel(id=\"b1\")"},"queue":[{"position":1,"alive":true,"pid":5150,"lane":"/root/wt-ab2-other","environment":"ab2-other","repo":"octo-c"},{"position":0,"alive":false,"pid":6000,"lane":"/root/branches/main","environment":null,"repo":"octo-d"}]}""";
+        var queue = Create();
+
+        var lockState = await new TestTools(queue).Lock(Ct);
+
+        lockState["overdue"]!.GetValue<bool>().Should().BeFalse();
+        lockState["owner"]!["endCommand"]!.GetValue<string>().Should().Be("job_cancel(id=\"b1\")");
+        var waiting = lockState["queue"]!.AsArray();
+        waiting.Should().HaveCount(2);
+        waiting[0]!["lane"]!.GetValue<string>().Should().Be("ab2-other");
+        waiting[0]!["baseLane"]!.GetValue<string>().Should().Be("/root/wt-ab2-other");
+        waiting[0]!["position"]!.GetValue<int>().Should().Be(1);
+        waiting[1]!["alive"]!.GetValue<bool>().Should().BeFalse();
+    }
+
     [Fact]
     public void The_selection_of_a_test_run_says_what_it_runs()
     {
@@ -939,7 +1146,8 @@ public sealed class TestRunTests : IDisposable
     ///     script: on a loaded machine pwsh may take longer to start than the idle limit, and that start is not what these
     ///     tests are about.
     /// </summary>
-    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null, bool rootBusy = false)
+    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null, bool rootBusy = false,
+        bool lockWait = false, bool printResult = true)
         : IBuildLauncher
     {
         public List<int> Pids { get; } = [];
@@ -965,6 +1173,15 @@ public sealed class TestRunTests : IDisposable
                 started.Add($$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","event":"testProjectStart","project":"A.Tests","docker":false,"noBuild":true}""");
             }
 
+            // lockWait: the run waits for the docker test lock from its launch and writes nothing more (a hung waiter). The
+            // plan and lockWait events are written here, before the process starts, not by the pwsh script: on a loaded
+            // machine pwsh may start later than a test's short step timeout, and that start is not what these tests are about.
+            if (lockWait)
+            {
+                var waiting = $$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","command":"Invoke-OctoTestRun","event":"lockWait","path":"/l","position":1,"queueLength":1,"owner":null}""";
+                File.AppendAllText(events, plan + "\n" + waiting + "\n");
+            }
+
             var json = FakePwsh.Ok("Invoke-OctoTestRun", Passed).Output.Trim();
             var steps = (int)Math.Ceiling(seconds / 0.2);
             // busy: silent, but a child process (as the test host is) works until the time is up (AB#9812). rootBusy: the pwsh
@@ -978,12 +1195,12 @@ public sealed class TestRunTests : IDisposable
                     ? burn
                     : $"for ($i = 0; $i -lt {steps}; $i++) {{ Start-Sleep -Milliseconds 200 }}";
             var script = string.Join("; ", [
-                $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(plan)} + [char]10)",
+                ..(lockWait ? Array.Empty<string>() : [$"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(plan)} + [char]10)"]),
                 ..started.Select(e => $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(e)} + [char]10)"),
                 $"[void][IO.Directory]::CreateDirectory({TestProcess.PwshLiteral(run)})",
                 wait,
-                ..json.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => $"[Console]::Out.WriteLine({TestProcess.PwshLiteral(l.TrimEnd('\r'))})"),
-                "exit 0"
+                ..(printResult ? json.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => $"[Console]::Out.WriteLine({TestProcess.PwshLiteral(l.TrimEnd('\r'))})") : []),
+                printResult ? "exit 0" : "exit 3"
             ]);
             var launcher = new DetachedBuildLauncher(_ => TestProcess.PwshCommand(script));
             var launched = launcher.Start(launch);
@@ -1050,6 +1267,60 @@ public sealed class TestRunTests : IDisposable
         var forced = activity.Last(force: true);
         forced.Should().NotBeNull("a forced scan reads the folder now");
         activity.Last().Should().Be(forced, "the forced scan is the new cached value");
+    }
+
+    [Fact]
+    public async Task A_test_step_that_hangs_while_it_waits_for_the_lock_still_ends_at_its_timeout_plus_the_capped_lock_wait()
+    {
+        // The cmdlet writes lockWait and then nothing for 60 s (a hung waiter). The idle watchdog rests while a run waits for
+        // the lock and lock wait does not count against the timeout - but only up to the timeout again, so the step ends
+        // after about 2 x 3 s instead of running until the process gives up, and it is reported as a lock timeout.
+        var launcher = new QuietTestLauncher(_checkout.Lane, 60, writeTestLog: false, lockWait: true);
+        var timeout = TimeSpan.FromSeconds(3);
+        var queue = Create(launcher: launcher, testTimeout: timeout);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be("failed", "a step stuck in its lock wait is bounded ({0})", done.Outcome?.Summary);
+        done.Outcome!.FailedStep.Should().Be("lock", "the run still waited for the lock: a lock timeout, not a test failure");
+        done.Outcome.Summary.Should().StartWith("still waiting for the docker test lock held by another test run (position 1 of 1 in the queue)");
+        clock.Elapsed.Should().BeGreaterThan(timeout * 1.5, "the lock wait (its ts is the launch) is left out of the timeout, up to the cap");
+        clock.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(45), "the step does not wait for its 60 s process");
+    }
+
+    [Fact]
+    public void A_lock_timeout_names_the_holder_the_wait_and_the_whole_run()
+    {
+        var start = DateTimeOffset.Parse("2026-12-12T20:00:00+01:00", System.Globalization.CultureInfo.InvariantCulture);
+        var events = new StepEvents
+        {
+            LockWait = "Invoke-OctoTestRun of ab10903 octo-identity-services (since 20:28)", LockWaitSince = start.AddMinutes(5),
+            LockPosition = 2, LockQueueLength = 4
+        };
+
+        BuildQueue.LockTimeoutSummary(TimeSpan.FromHours(3), start, events, events.LockWait, start.AddHours(6)).Should().Be(
+            "still waiting for the docker test lock held by Invoke-OctoTestRun of ab10903 octo-identity-services (since 20:28) " +
+            "(position 2 of 4 in the queue) after 355 min of waiting and 360 min in all; the test step leaves out at most 180 min " +
+            "of lock wait from its 180 min timeout - the run was terminated while it waited");
+    }
+
+    [Fact]
+    public async Task A_test_step_whose_process_dies_while_it_waits_for_the_lock_ends_at_once()
+    {
+        // The run waits for the lock and its process exits without a result: the step ends with the process, not at the
+        // (here 1 h) timeout.
+        var launcher = new QuietTestLauncher(_checkout.Lane, 1, writeTestLog: false, lockWait: true, printResult: false);
+        var queue = Create(launcher: launcher, testTimeout: TimeSpan.FromHours(1));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be("failed", "a run without a result failed ({0})", done.Outcome?.Summary);
+        done.Outcome!.FailedStep.Should().NotBe("timeout", "the dead process ended the step, no timeout");
+        clock.Elapsed.Should().BeLessThan(TimeSpan.FromMinutes(2));
     }
 
     [Fact]

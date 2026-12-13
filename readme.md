@@ -259,9 +259,14 @@ Get-OctoTestLock
   in the output.
 - **Docker-heavy suites run one at a time on the machine.** A test project with a `Testcontainers` package reference
   (its own or one of a project it references) runs under a machine-wide lock, so the containers of two sessions do
-  not starve each other and tests do not fail falsely. A second run waits (`-lockTimeoutSeconds`, default 30
-  minutes) and says who holds the lock; projects that need no Docker run first, without waiting. `Get-OctoTestLock`
-  shows the owner (pid, since when, which run). A lock whose owner process is gone is replaced by the next run;
+  not starve each other and tests do not fail falsely. Waiting runs queue and take the lock in request order
+ ; a run waits as long as the queue moves (`-lockTimeoutSeconds -1`, the default; 0 = no wait, a number
+  = at most that many seconds) and says who holds the lock and its place in the queue; projects that need no Docker
+  run first, without waiting. A holder that keeps the lock longer than its max hold time (default 3 h,
+  `-lockMaxHoldSeconds`, `OCTO_TEST_LOCK_MAX_HOLD_SECONDS`) is flagged as overdue with the command its owner runs to
+  end it, and the runs waiting for it give up with `failedStep: lock` - nothing ends another session's run on its
+  own. `Get-OctoTestLock` shows the owner (pid, since when, which run, octo-devstack job, owner and session) and the
+  queue. A lock whose owner process is gone is replaced by the next run;
   `Remove-OctoTestLock` removes it at once - and refuses while the owner still runs. `-dockerLock Always` takes the
   lock for a project the marker misses, `-dockerLock Never` skips it.
 - **Test containers do not starve the local stack.** On Docker Desktop the test containers and the kind cluster of
@@ -324,7 +329,12 @@ it, write the complete object to a file of another name in the same folder and m
 overwriting** (hard link + unlink, or a rename that fails when the target exists); when the move fails, somebody else
 holds it. To release it, delete the file if its `id` is yours. A lock is stale when no process has `pid`, or the
 process with that `pid` started at another time than `processStartTime` (2 seconds tolerance); only then may it be
-replaced. The owner must live as long as the tests run - record the pid of the process that waits for them.
+replaced. The owner must live as long as the tests run - record the pid of the process that waits for them. Optional
+fields: `maxHoldSeconds`, `job`, `devstackOwner`, `session`. Waiting runs queue in the folder
+`<lock path>.queue`: a ticket `<n>.ticket` (exclusive create, `n` = highest number + 1; JSON with `id`, `pid`,
+`processStartTime`, `requestedAt` and the run fields), its write time refreshed at least every 300 s; a caller takes
+the lock only while no live ticket with a lower number exists (`docs/running-tests.md`). A caller that ignores the
+queue still works, but can overtake queued runs.
 
 **Integration tests in WSL (Windows).** Docker-heavy test projects can run in a WSL 2 distro instead of on Windows.
 `Test-OctoWslTestHost` checks the one-time setup - the distro, the .NET SDK inside it, Docker from inside it

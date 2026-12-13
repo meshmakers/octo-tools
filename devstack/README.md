@@ -57,7 +57,7 @@ say the same in short. Every changing call takes the same two values every time:
 
 - `owner`: the branch `<user>/AB#<id>_<desc>` of the work (e.g. `reimar/AB#8625_enum-null`). Leases and jobs are
   recorded under it.
-- `session`: the caller's `ListAgents` name (e.g. `meshmakers-07`). Leases, lane claims and the services a call starts
+- `session`: the caller's `ListAgents` name (e.g. `session-07`). Leases, lane claims and the services a call starts
   (`startedBy`, `startedBySession`) record it, so another session can `SendMessage` the one that holds or started
   something.
 
@@ -424,7 +424,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | **lane stack** | A lane's own stack (its slot): shifted ports, own system database and prefixes. |
 | **slot** | Internal word for a stack's port offset, prefixes and state; only admin tools and diagnostics show it. |
 | **owner** | The octo-claude-pm branch `<user>/AB#<id>_<desc>` of the caller, the same value in every call. Leases and jobs are recorded under it. |
-| **session** | The caller's `ListAgents` name (e.g. `meshmakers-07`), so another session can message the holder of a lease or claim. Optional, recommended. |
+| **session** | The caller's `ListAgents` name (e.g. `session-07`), so another session can message the holder of a lease or claim. Optional, recommended. |
 | **envVars** | Environment variables for services. No parameter is called `env`: a lane is `lane`. |
 | **job** | A build or a test run in the daemon's queue. |
 
@@ -464,7 +464,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | | `setup_check` | What this machine still needs, each with its fix: octo-tools (found, describes the workspace), base lane, `installations.json`, pwsh, .NET 10 SDK, lsof (macOS; Linux reads `/proc` without it), trusted dev certificate, Docker, kind infrastructure, octo-cli contexts, whether octo-cli resolves on the daemon's own PATH (its process environment, not the caller's: a daemon started from a shell with an old PATH keeps it - restart it from a new shell with `Start-OctoDevStackDaemon -Restart`), stale paths (checkout and repository folders the daemon's state or a lane's manifest still names but that no longer exist - a checkout that moved), the Claude Code registration, and the build variables the repos of the base lane need, as the daemon's builds see them (names only), and on Windows the WSL test host (distro, .NET SDK, Docker, mongodump, rsync - "Integration tests in WSL"). Run it first on a new machine, and when a lane stack's setup fails |
 | | `infra_status` | `Get-OctoKubernetesStatus -SkipS3Probe -Json`, pods summarized, plus `docker` (the Docker VM with its free disk) and `diskWarning`; fails fast with `reason` (see "infra_status") |
 | Developer | `dashboard_open(view?, lane?)` | Open the status page in the developer's default browser (only when the developer asks; the command `/mcp__octo-devstack__dashboard`): `url`, `opened`, `note` - see "Status page". Changes nothing, takes no owner; not in the agent view |
-| | `test_lock` | Who holds the machine-wide docker test lock (see "Test runs"; the owner's `baseLane` and `lane`) |
+| | `test_lock` | Who holds the machine-wide docker test lock and who waits for it in which order (see "Test runs"; the owner's `baseLane` and `lane`, `overdue`, `endCommand`, `queue`) |
 | Admin (the developer's go) | `admin_profile_save` / `admin_profile_delete` | Save a profile from a spec or capture the running stack (`capture="daemon"` or an external group key); delete one (refused while extended) |
 | | `admin_config_inspect` | The configuration as the status page's config view shows it (`GET /api/config`): what services resolve to, profiles merged, slots with ports and derivations, retired slots, lane manifests |
 | | `admin_config_set_defaults(owner, baseLane, configuration, stopTimeoutSeconds)` | The base lane (`defaultCheckout`), configuration and stop timeout of devstack.yaml |
@@ -836,7 +836,19 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   10:48)"); the idle timeout is suspended meanwhile. The holder is read from the lock file on every status call (AB#9841):
   when the holder changes while the run waits, `lockWait` names the current one; no lock file reads "the docker test
   lock is free; the run takes it now", a file that names the run's own lane "the run takes the docker test lock now",
-  and an unreadable or empty file falls back to the holder the cmdlet named when the wait started. `test_lock` returns `Get-OctoTestLock` (locked, stale, owner).
+  and an unreadable or empty file falls back to the holder the cmdlet named when the wait started. Waiting runs queue
+  and take the lock in request order: `lockWait` ends with the run's place ("; position 2 of 3 in the queue",
+  from the cmdlet's `lockWait` / `lockQueue` events), a free lock with runs in front reads "the docker test lock is
+  free; the runs in front of this one take it first", and a holder past its max hold time (default 3 h) adds
+  "OVERDUE: held N min, more than its max hold time of M min - waiting runs give up; its owner ends it with
+  job_cancel(id=...) - by owner ..., session ..." (or `Stop-Process -Id <pid>` for a run started by hand). The daemon
+  passes `OCTO_DEVSTACK_JOB`, `OCTO_DEVSTACK_OWNER` and `OCTO_DEVSTACK_SESSION` to the test run, which records them in
+  the lock file. `lockTimeoutSeconds` of `lane_test` / `base_test` sets the cmdlet's `-lockTimeoutSeconds` (-1 = as
+  long as the queue moves, the default of an octo-tools with the queue; refused by an older one). Time spent waiting
+  for the lock does not count against the run's 3 h timeout, up to 3 h of waiting: a test run ends after 6 h at the
+  latest, also when its cmdlet hangs while it waits; a run ended while it still waits reports `failedStep: lock` and
+  names the holder, its queue place and how long it waited. `test_lock` returns `Get-OctoTestLock` (locked, stale,
+  overdue, maxHoldSeconds, owner with `endCommand`, and `queue`, owner and queue entries in lane words).
 - **Selection**: `tests.selection` says what the run runs - the projects it names (or every test project), its
   `filter`, `rerunFailed`, or every test - in .NET test projects without the slow categories, unless `includeSlow` or
   the lane's octo-tools predates AB#9829. The dashboard shows it
