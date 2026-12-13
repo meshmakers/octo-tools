@@ -434,3 +434,257 @@ Describe 'Invoke-OctoTestRun for an app' {
         $doc.data.error | Should -BeLike '*notes*'
     }
 }
+
+Describe 'A workspace with several ng projects (AB#10972)' {
+    # agent-incident: AB#10972 - one `ng test` call for a workspace of ten library projects reported only the last
+    # project's JUnit file: every project wrote the same --output-file (b1195 hid 2 failed tests of octo-ui).
+    BeforeEach {
+        $script:lane = New-TestLane
+        Set-Content -Path (Join-Path $lane.App 'angular.json') -Value @'
+{
+  "projects": {
+    "@meshmakers/shared-ui": { "root": "projects/meshmakers/shared-ui", "architect": { "build": {}, "test": {} } },
+    "@meshmakers/shared-ui-legacy": { "root": "projects/meshmakers/shared-ui-legacy", "architect": { "build": {} } },
+    "@meshmakers/octo-ui": { "root": "projects/meshmakers/octo-ui", "architect": { "build": {}, "test": {} } },
+    "@meshmakers/octo-meshboard": { "root": "projects/meshmakers/octo-meshboard", "targets": { "test": {} } }
+  }
+}
+'@
+        $script:Calls = [System.Collections.Generic.List[object]]::new()
+        $script:Reports = @{ '@meshmakers/shared-ui' = 'workspace-shared-ui.junit.xml'; '@meshmakers/octo-ui' = 'workspace-octo-ui-failed.junit.xml'; '@meshmakers/octo-meshboard' = 'workspace-octo-meshboard.junit.xml' }
+        $script:ExitCodes = @{ '@meshmakers/octo-ui' = 1 }
+        Mock -ModuleName OctoTests Invoke-OctoFrontendTest {
+            $name = if ($arguments.Count -gt 2 -and $arguments[2] -notlike '--*') { [string]$arguments[2] } else { $null }
+            $script:Calls.Add([pscustomobject]@{ Project = $name; Arguments = @($arguments) })
+            $output = (@($arguments | Where-Object { $_ -like '--output-file=*' }) | Select-Object -First 1).Substring('--output-file='.Length)
+            if ($name -and $script:Reports[$name]) { Copy-Item -Path (Join-Path $script:Fixtures $script:Reports[$name]) -Destination $output }
+            return [int]$script:ExitCodes[$name]
+        }
+        Mock -ModuleName OctoTests Invoke-OctoDotnetTest { throw 'dotnet test must not run for a frontend project' }
+    }
+
+    It 'calls ng test once per project with a test target, each with its own report, and sums every project' {
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -Json)
+
+        @($script:Calls.Project) | Should -Be @('@meshmakers/shared-ui', '@meshmakers/octo-ui', '@meshmakers/octo-meshboard')
+        ($script:Calls[1].Arguments -join ' ') | Should -Match '^ng test @meshmakers/octo-ui --watch=false --reporters=junit --output-file=.+results\.meshmakers_octo-ui\.junit\.xml --reporters=default$'
+        # The failure of octo-ui does not stop the projects after it, and the last (green) project does not hide it.
+        $doc.data.totals.total | Should -Be 19
+        $doc.data.totals.passed | Should -Be 15
+        $doc.data.totals.failed | Should -Be 2
+        $doc.data.totals.skipped | Should -Be 2
+        $doc.data.success | Should -BeFalse
+        $project = $doc.data.projects[0]
+        $project.state | Should -Be 'failed'
+        @($project.trx) | Should -HaveCount 3
+        @($project.failedTests.name) | Should -Be @(
+            'projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels.spec.ts :: entity form seed labels > translates the seeded attribute labels',
+            'projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels.spec.ts :: entity form seed labels > translates the seeded group titles')
+        @($project.ngProjects.project) | Should -Be @('@meshmakers/shared-ui', '@meshmakers/octo-ui', '@meshmakers/octo-meshboard')
+        ($project.ngProjects | Where-Object project -eq '@meshmakers/octo-ui').failed | Should -Be 2
+        $project.note | Should -Be '3 ng projects: @meshmakers/shared-ui 3 passed; @meshmakers/octo-ui 1 passed, 2 failed; @meshmakers/octo-meshboard 11 passed, 2 skipped'
+
+        # last-result.json carries the counts and failed names of all projects (-rerunFailed reads it).
+        $last = Get-Content (Join-Path $lane.Main 'logFiles/test-results/my-app/web/last-result.json') -Raw | ConvertFrom-Json
+        $last.total | Should -Be 19
+        @($last.failedTests) | Should -HaveCount 2
+    }
+
+    It 'reruns only the projects that hold a failed spec file' {
+        $null = Invoke-OctoTestRun -branch branches/main -repo my-app -Json
+        $script:Calls.Clear()
+
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -rerunFailed -Json)
+
+        @($script:Calls.Project) | Should -Be @('@meshmakers/octo-ui')
+        ($script:Calls[0].Arguments -join ' ') | Should -Match ' --include projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels\.spec\.ts$'
+        $doc.data.projects[0].rerunCount | Should -Be 2
+        @($doc.data.projects[0].ngProjects.project) | Should -Be @('@meshmakers/octo-ui')
+    }
+
+    It 'names a project that wrote no report, and the run is an error without failed tests' {
+        $script:Reports.Remove('@meshmakers/octo-ui')
+        $script:ExitCodes = @{ '@meshmakers/octo-ui' = 1 }
+
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -Json)
+
+        $doc.data.projects[0].state | Should -Be 'error'
+        $doc.data.projects[0].exitCode | Should -Be 1
+        $doc.data.projects[0].note | Should -BeLike '*@meshmakers/octo-ui no report (exit 1)*'
+        $doc.data.totals.passed | Should -Be 14
+    }
+
+    It 'lists one call per project in the plan' {
+        $plan = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -WhatIf -Json)
+        @($plan.data.projects[0].ngProjects) | Should -Be @('@meshmakers/shared-ui', '@meshmakers/octo-ui', '@meshmakers/octo-meshboard')
+        $script:Calls | Should -HaveCount 0
+    }
+
+    It 'keeps the single call without a project name for a workspace with one test project' {
+        Set-Content -Path (Join-Path $lane.App 'angular.json') -Value '{ "projects": { "web": { "root": "", "architect": { "test": {} } }, "lib": { "root": "projects/lib", "architect": { "build": {} } } } }'
+        $script:Reports = @{}
+        $script:ExitCodes = @{}
+        Mock -ModuleName OctoTests Invoke-OctoFrontendTest {
+            $script:Calls.Add([pscustomobject]@{ Project = $null; Arguments = @($arguments) })
+            $output = (@($arguments | Where-Object { $_ -like '--output-file=*' }) | Select-Object -First 1).Substring('--output-file='.Length)
+            Copy-Item -Path (Join-Path $script:Fixtures 'workspace-shared-ui.junit.xml') -Destination $output
+            return 0
+        }
+
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -Json)
+
+        $script:Calls | Should -HaveCount 1
+        ($script:Calls[0].Arguments -join ' ') | Should -Match '^ng test --watch=false --reporters=junit --output-file=.+results\.junit\.xml --reporters=default$'
+        $doc.data.projects[0].state | Should -Be 'passed'
+        @($doc.data.projects[0].ngProjects) | Should -HaveCount 0
+    }
+
+    It 'gives a rerun spec file no project root holds to one call with every file, as before' {
+        InModuleScope OctoTests -Parameters @{ app = $lane.App } {
+            $calls = @(Get-OctoNgTestCalls -directory $app -rerun $true -rerunFiles @('projects/meshmakers/octo-ui/a.spec.ts', 'src/elsewhere.spec.ts'))
+            $calls | Should -HaveCount 1
+            $calls[0].Project | Should -BeNullOrEmpty
+            @($calls[0].Files) | Should -Be @('projects/meshmakers/octo-ui/a.spec.ts', 'src/elsewhere.spec.ts')
+            # The longest root holds the file: projects/meshmakers/shared-ui-x is not projects/meshmakers/shared-ui.
+            (Get-OctoAngularTestTargets -directory $app).Name | Should -Be @('@meshmakers/shared-ui', '@meshmakers/octo-ui', '@meshmakers/octo-meshboard')
+            @(Get-OctoNgTestCalls -directory $app -rerun $true -rerunFiles @('projects/meshmakers/shared-ui-x/a.spec.ts')) | ForEach-Object Project | Should -BeNullOrEmpty
+        }
+    }
+}
+
+Describe 'Check projects of an Angular workspace (AB#10969)' {
+    BeforeEach {
+        $script:lane = New-TestLane
+        Set-Content -Path (Join-Path $lane.App 'package.json') -Value '{ "name": "web", "scripts": { "test": "ng test", "lint": "npm run i18n:check && ng lint", "i18n:check": "node scripts/i18n-check.mjs" } }'
+        $script:CheckFixtures = Join-Path $PSScriptRoot 'fixtures/frontend-checks'
+        $script:CheckCalls = [System.Collections.Generic.List[string]]::new()
+        $script:CheckLogs = @{ 'lint' = 'lint-failed.txt'; 'i18n:check' = 'i18n-check-failed.txt' }
+        $script:CheckExit = @{ 'lint' = 1; 'i18n:check' = 1 }
+        $script:TestCalls = 0
+        Mock -ModuleName OctoTests Invoke-OctoFrontendCheck {
+            $script:CheckCalls.Add($script)
+            $fixture = $script:CheckLogs[$script]
+            if ($fixture -and (Test-Path -LiteralPath $fixture)) { $text = Get-Content -LiteralPath $fixture -Raw }
+            elseif ($fixture) { $text = (Get-Content -LiteralPath (Join-Path $script:CheckFixtures $fixture) -Raw) -replace '\{workspace\}', $directory }
+            else { $text = '' }
+            Add-Content -LiteralPath $logFile -Value $text
+            return [int]$script:CheckExit[$script]
+        }
+        Mock -ModuleName OctoTests Invoke-OctoFrontendTest {
+            $script:TestCalls++
+            $output = (@($arguments | Where-Object { $_ -like '--output-file=*' }) | Select-Object -First 1).Substring('--output-file='.Length)
+            Copy-Item -Path (Join-Path $script:Fixtures 'workspace-shared-ui.junit.xml') -Destination $output
+            return 0
+        }
+        Mock -ModuleName OctoTests Invoke-OctoDotnetTest { throw 'dotnet test must not run for a frontend project' }
+    }
+
+    It 'finds <workspace>.lint and <workspace>.i18n-check, also in a workspace without a test script' {
+        $tools = New-TestApp $lane.AppRepo 'tools' -noTestScript
+        Set-Content -Path (Join-Path $tools 'package.json') -Value '{ "name": "tools", "scripts": { "lint": "ng lint" } }'
+
+        InModuleScope OctoTests -Parameters @{ repo = $lane.AppRepo } {
+            $checks = @(Get-OctoFrontendCheckProjects -repositoryPath $repo)
+            @($checks.Name) | Should -Be @('tools.lint', 'web.lint', 'web.i18n-check')
+            ($checks | Where-Object Name -eq 'web.i18n-check').Script | Should -Be 'i18n:check'
+            ($checks | Where-Object Name -eq 'web.lint').RelativePath | Should -Be 'src/web/package.json#lint'
+            Test-OctoFrontendCheckProject $checks[0] | Should -BeTrue
+            Test-OctoFrontendTestProject $checks[0] | Should -BeFalse
+            # The package.json path still names the test project.
+            (Resolve-OctoTestProject -name 'src/web/package.json' -projects (@(Get-OctoFrontendTestProjects -repositoryPath $repo) + $checks)).Name | Should -Be 'web'
+        }
+    }
+
+    It 'runs the tests, the lint and the i18n check in a plain run and reports every finding like a build error' {
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -Json)
+
+        $script:TestCalls | Should -Be 1
+        @($script:CheckCalls) | Should -Be @('lint', 'i18n:check')
+        $doc.data.success | Should -BeFalse
+        $doc.data.failedProject | Should -Be 'web.lint'
+        $doc.data.failedStep | Should -Be 'tests'
+        $doc.data.totals.failed | Should -Be 4
+        $doc.data.totals.passed | Should -Be 3
+
+        $lint = $doc.data.projects | Where-Object project -eq 'web.lint'
+        $lint.runner | Should -Be 'npm'
+        $lint.state | Should -Be 'failed'
+        $lint.noBuild | Should -BeTrue
+        $lint.logFile | Should -BeLike '*npm-check.log'
+        @($lint.failedTests.name) | Should -Be @(
+            'src/app/tenants/data/files/files-page.component.ts:12:10 @typescript-eslint/no-unused-vars',
+            'src/app/tenants/data/files/files-page.component.html:6:4 @meshmakers/i18n-text')
+        $lint.failedTests[0].message | Should -Be "'unusedHelper' is defined but never used"
+        $lint.failedTests[0].stackFrame | Should -Be 'src/app/tenants/data/files/files-page.component.ts:12:10'
+        $lint.note | Should -Be 'npm run lint failed (exit 1) with 2 finding(s)'
+
+        $i18n = $doc.data.projects | Where-Object project -eq 'web.i18n-check'
+        $i18n.state | Should -Be 'failed'
+        @($i18n.failedTests.name) | Should -Be @(
+            'i18n-check :: missing: "files.uploadHint" (used in src/app/tenants/data/files/files-page.component.html) is in no en.json namespace file',
+            'i18n-check :: ratchet: src/app/tenants has 412 hard-coded UI strings, baseline 410 — externalise new texts (<namespace>/en.json + de.json)')
+
+        ($doc.data.projects | Where-Object project -eq 'web').state | Should -Be 'passed'
+    }
+
+    It 'counts a passing check as one passed test and names its warnings' {
+        $script:CheckLogs = @{ 'lint' = 'lint-passed.txt'; 'i18n:check' = $null }
+        $script:CheckExit = @{}
+
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -Json)
+
+        $doc.data.success | Should -BeTrue
+        $lint = $doc.data.projects | Where-Object project -eq 'web.lint'
+        $lint.state | Should -Be 'passed'
+        $lint.total | Should -Be 1
+        $lint.passed | Should -Be 1
+        @($lint.failedTests) | Should -HaveCount 0
+        $lint.note | Should -Be 'npm run lint passed (1 warning(s))'
+        ($doc.data.projects | Where-Object project -eq 'web.i18n-check').note | Should -Be 'npm run i18n:check passed'
+    }
+
+    It 'runs only the lint with -project lint' {
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -project lint -Json)
+
+        @($doc.data.projects.project) | Should -Be @('web.lint')
+        @($script:CheckCalls) | Should -Be @('lint')
+        $script:TestCalls | Should -Be 0
+    }
+
+    It 'leaves the checks out of a run with a filter' {
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -filter 'TreeView' -Json)
+
+        $script:CheckCalls | Should -HaveCount 0
+        $lint = $doc.data.projects | Where-Object project -eq 'web.lint'
+        $lint.state | Should -Be 'skipped'
+        $lint.note | Should -BeLike 'a check runs whole; -filter does not apply*'
+        $doc.data.success | Should -BeTrue
+    }
+
+    It 'reports a failed check without a finding in a known format as an error with the lines of its log' {
+        $odd = Join-Path $TestDrive "odd-$([Guid]::NewGuid().ToString('N')).log"
+        Set-Content -Path $odd -Value "> web@0.0.0 check:dialog-actions`nError: check-dialog-actions: 1 dialog without actions in src/app/a.component.html"
+        $script:CheckLogs = @{ 'lint' = $odd; 'i18n:check' = $null }
+        $script:CheckExit = @{ 'lint' = 1 }
+
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -Json)
+
+        $lint = $doc.data.projects | Where-Object project -eq 'web.lint'
+        $lint.state | Should -Be 'error'
+        $lint.errors | Should -Contain 'Error: check-dialog-actions: 1 dialog without actions in src/app/a.component.html'
+        $lint.note | Should -BeLike '*no finding in a known format*'
+        $doc.data.success | Should -BeFalse
+    }
+
+    It 'reruns a failed check and skips a passed one' {
+        $script:CheckExit = @{ 'lint' = 1 }
+        $script:CheckLogs = @{ 'lint' = 'lint-failed.txt'; 'i18n:check' = $null }
+        $null = Invoke-OctoTestRun -branch branches/main -repo my-app -Json
+        $script:CheckCalls.Clear()
+
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -rerunFailed -Json)
+
+        @($script:CheckCalls) | Should -Be @('lint')
+        ($doc.data.projects | Where-Object project -eq 'web.i18n-check').note | Should -Be 'the check passed in the last result'
+    }
+}

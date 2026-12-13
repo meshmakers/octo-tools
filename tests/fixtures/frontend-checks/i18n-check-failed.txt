@@ -1,0 +1,8 @@
+
+> octo-mesh-refinery-studio@0.0.0 i18n:check
+> node scripts/i18n-check.mjs
+
+  warning: unused: "files.legacyTitle"
+i18n-check: 2 error(s)
+  - missing: "files.uploadHint" (used in src/app/tenants/data/files/files-page.component.html) is in no en.json namespace file
+  - ratchet: src/app/tenants has 412 hard-coded UI strings, baseline 410 — externalise new texts (<namespace>/en.json + de.json)

@@ -17,7 +17,13 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "repositories' local full suite does (wall-clock tests that fail on a busy machine, AB#10482) - includeSlow=true runs them too; a " +
         "filter or rerunFailed runs what it names. Frontend tests too: an Angular workspace of the repository with a 'test' script is a test project named after " +
         "its folder; it runs ng test headless, 'filter' is then a regular expression over suite and test names, and a failed test is named " +
-        "'<spec file> :: <test name>'. Pester too: tests/*.Tests.ps1 is the test project 'Pester', which runs whole files - its 'filter' " +
+        "'<spec file> :: <test name>'; a workspace with several projects that have a test target (octo-frontend-libraries) runs ng test once per " +
+        "project, the counts and failed tests are summed over all of them and the note lists each project's counts. Lint and i18n checks too " +
+        "(AB#10969): per Angular workspace with a 'lint' or 'i18n:check' npm script the check projects '<workspace>.lint' (npm run lint) and " +
+        "'<workspace>.i18n-check' (npm run i18n:check), runner npm - they run in every run without filter and rerunFailed, alone with " +
+        "project=['lint'] or ['i18n-check'], are skipped with a filter; a passing check counts as one passed test, a failing one lists every " +
+        "finding as a failed test ('<file>:<line>:<col> <rule>' for ESLint, 'i18n-check :: <message>'), a failing one without a known finding " +
+        "is state error with its log lines. Pester too: tests/*.Tests.ps1 is the test project 'Pester', which runs whole files - its 'filter' " +
         "is a file selection (project=['Pester'], filter='StartOctoJobHost' or 'tests/A.Tests.ps1, B*'), the note names the files that ran, " +
         "and a selection that matches no file is noMatch with a note naming the known files. Returns a job at once - wait with job_status(id, waitSeconds); job_status lists the failed tests by " +
         "name. No full rebuild: a project whose build is current runs with --no-build, otherwise dotnet test builds it incrementally " +

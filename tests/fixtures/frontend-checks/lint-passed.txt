@@ -1,0 +1,14 @@
+
+> octo-mesh-refinery-studio@0.0.0 lint
+> npm run i18n:check && ng lint
+
+i18n-check: OK — 2310 keys (en = de), 2290 referenced, 410 raw UI strings (ratchet), formats clean
+
+Linting "octo-mesh-refinery-studio"...
+
+{workspace}/src/app/app.component.ts
+  40:5  warning  Unexpected console statement  no-console
+
+✖ 1 problem (0 errors, 1 warning)
+
+All files pass linting.

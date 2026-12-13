@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="3" failures="2" errors="0" time="0.03">
+    <testsuite name="projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels.spec.ts" timestamp="2026-12-13T12:31:05.000Z" hostname="test" tests="3" failures="2" errors="0" skipped="0" time="0.03">
+        <testcase classname="projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels.spec.ts" name="entity form seed labels &gt; keeps the English label without a translation" time="0.01">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels.spec.ts" name="entity form seed labels &gt; translates the seeded attribute labels" time="0.01">
+            <failure message="expected &apos;Name&apos; to be &apos;Bezeichnung&apos; // Object.is equality" type="AssertionError">
+AssertionError: expected &apos;Name&apos; to be &apos;Bezeichnung&apos; // Object.is equality
+ ❯ projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels.spec.ts:48:31
+            </failure>
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels.spec.ts" name="entity form seed labels &gt; translates the seeded group titles" time="0.01">
+            <failure message="expected &apos;General&apos; to be &apos;Allgemein&apos; // Object.is equality" type="AssertionError">
+AssertionError: expected &apos;General&apos; to be &apos;Allgemein&apos; // Object.is equality
+ ❯ projects/meshmakers/octo-ui/entity-forms/src/core/entity-form-seed-labels.spec.ts:61:29
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>

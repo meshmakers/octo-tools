@@ -738,6 +738,17 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   `<spec file> :: <test name>`, and `rerunFailed` runs the spec files that failed (octo-tools AB#8819). When two
   workspaces of a repository share a folder name, their project names are the repository-relative paths with dots
   (`apps.web`); pass that name as `project`.
+  A workspace with several projects that have a test target (octo-frontend-libraries) runs `ng test <project>` once per
+  project with its own JUnit report; the counts and failed tests are summed over all of them and the note lists each
+  project's counts (AB#10972; before, only the last project's report was read).
+- **Lint and i18n checks** (AB#10969): per Angular workspace with a `lint` or `i18n:check` npm script, `lane_test` has the
+  check projects `<workspace>.lint` (`npm run lint`) and `<workspace>.i18n-check` (`npm run i18n:check`), runner `npm`. They
+  run in every run without `filter` and `rerunFailed` - so one test job is the evidence for tests, lint and the i18n check
+  (verify_record `--test-job`) - alone with `project=['lint']` / `['i18n-check']`, and are skipped with a filter. A passing
+  check counts as one passed test; a failing one lists each finding as a failed test (`<file>:<line>:<col> <rule>` for
+  ESLint, `i18n-check :: <message>`), a failing one without a known finding is state `error` with its log lines. Studio's
+  `lane_build` already runs `ng lint` (its build.ps1 runs `npm run build:clean`), the libraries' build lints each library;
+  the check projects add the rest of the repositories' `lint` scripts and the i18n check.
 - **Runners, filters, states** (octo-tools AB#8832): every project says its `runner` (`vstest`, `mtp` = Microsoft.Testing.Platform
   with TUnit or xunit.v3, `ng`, `pester`; known when the run ended). `filter` is handed over as given and never translated: VSTest takes
   an expression (`FullyQualifiedName~X`), TUnit and xunit.v3 on MTP a tree filter (`/*/*/Class/*`); a project whose runner
