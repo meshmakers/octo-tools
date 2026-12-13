@@ -38,10 +38,73 @@ Describe 'profile.ps1 imports every module' {
         }
     }
 
+    It 'keeps the optional Codex roles loader outside the $modulePath import list' {
+        $script:Imported | Should -Not -Contain 'CodexRoles.psm1'
+    }
+
     It 'exposes Invoke-IdentityOverlay' {
         $script:Imported | Should -Contain 'Invoke-IdentityOverlay.psm1'
         Import-Module (Join-Path $script:Modules 'OctoJsonOutput.psm1') -Force
         $module = Import-Module (Join-Path $script:Modules 'Invoke-IdentityOverlay.psm1') -Force -PassThru
         $module.ExportedFunctions.Keys | Should -Contain 'Invoke-IdentityOverlay'
+    }
+}
+
+Describe 'profile.ps1 loads the optional Codex roles module' {
+    # Runs only the loader loop of profile.ps1 (found by its AST) against a temporary root folder, never the profile.
+    BeforeAll {
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($script:Profile, [ref]$null, [ref]$null)
+        $script:Loader = @($ast.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.ForEachStatementAst] -and
+                    $node.Extent.Text -match 'CodexRoles\.psm1'
+                }, $false))
+        function Invoke-CodexLoader([string]$root) {
+            $rootPath = $root
+            . ([scriptblock]::Create($script:Loader[0].Extent.Text))
+        }
+        function New-FakeCodexRoles([string]$root, [string]$relativeDir, [string]$marker) {
+            $dir = Join-Path $root $relativeDir
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            Set-Content -Path (Join-Path $dir 'CodexRoles.psm1') -Value "function Get-FakeCodexMarker { '$marker' }; Export-ModuleMember -Function Get-FakeCodexMarker"
+        }
+    }
+
+    BeforeEach {
+        $script:Root = Join-Path ([System.IO.Path]::GetTempPath()) ("codex-loader-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $script:Root | Out-Null
+        Remove-Module CodexRoles -ErrorAction SilentlyContinue
+    }
+
+    AfterEach {
+        Remove-Module CodexRoles -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $script:Root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'has exactly one loader loop' {
+        $script:Loader.Count | Should -Be 1
+    }
+
+    It 'imports nothing and fails nothing without an octo-claude-pm checkout' {
+        { Invoke-CodexLoader $script:Root } | Should -Not -Throw
+        Get-Module CodexRoles | Should -BeNullOrEmpty
+    }
+
+    It 'imports the module of a checkout under <dir>' -ForEach @(
+        @{ dir = 'octo-claude-pm/scripts' }
+        @{ dir = 'main/octo-claude-pm/scripts' }
+        @{ dir = 'branches/main/octo-claude-pm/scripts' }
+    ) {
+        New-FakeCodexRoles $script:Root $dir 'found'
+        Invoke-CodexLoader $script:Root
+        (Get-Module CodexRoles).Path | Should -Be (Join-Path (Join-Path $script:Root $dir) 'CodexRoles.psm1')
+    }
+
+    It 'imports only the first checkout found, beside octo-tools before main' {
+        New-FakeCodexRoles $script:Root 'octo-claude-pm/scripts' 'beside'
+        New-FakeCodexRoles $script:Root 'main/octo-claude-pm/scripts' 'main'
+        Invoke-CodexLoader $script:Root
+        @(Get-Module CodexRoles).Count | Should -Be 1
+        (Get-Module CodexRoles).Path | Should -Be (Join-Path $script:Root 'octo-claude-pm/scripts/CodexRoles.psm1')
     }
 }

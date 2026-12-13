@@ -45,6 +45,13 @@ in this repo — they live in a per-developer config file outside of git.
    `modules/profile.ps1` sources this file at the end of its bootstrap, so
    anything set here wins over the config-file defaults.
 
+4. **Codex role shortcuts (optional).** When an `octo-claude-pm` checkout sits
+   beside `octo-tools` (`octo-claude-pm/`, `main/octo-claude-pm/` or
+   `branches/main/octo-claude-pm/` below the root folder), `modules/profile.ps1`
+   imports its `scripts/CodexRoles.psm1` - the first path that exists wins - and
+   the session gets the Codex role commands that module exports. Without such a
+   checkout the profile loads as before.
+
 # Fast local loop (partial DebugL rebuilds)
 
 `Invoke-BuildAll -configuration DebugL` is the full reset: it wipes `<lane>/nuget`, deletes the
