@@ -1,0 +1,7 @@
+
+> @meshmakers/frontend-libraries@0.0.0 i18n:check
+> node scripts/i18n-check.mjs
+
+i18n-check: 2 problem(s)
+  - octo-ui: "octo.ui.entityForm.seedLabel" is in en.json but not in de.json
+  - shared-ui: "shared.ui.list.count" placeholders differ (en: count, de: -)

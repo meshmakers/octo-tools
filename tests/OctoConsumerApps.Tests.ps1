@@ -676,6 +676,21 @@ Describe 'Check projects of an Angular workspace (AB#10969)' {
         $doc.data.success | Should -BeFalse
     }
 
+    It 'reads the i18n check of the libraries, which counts problem(s) instead of error(s)' {
+        $script:CheckLogs = @{ 'lint' = 'lint-passed.txt'; 'i18n:check' = 'i18n-check-libraries-failed.txt' }
+        $script:CheckExit = @{ 'i18n:check' = 1 }
+
+        $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo my-app -Json)
+
+        $doc.data.success | Should -BeFalse
+        $i18n = $doc.data.projects | Where-Object project -eq 'web.i18n-check'
+        $i18n.state | Should -Be 'failed'
+        @($i18n.failedTests.name) | Should -Be @(
+            'i18n-check :: octo-ui: "octo.ui.entityForm.seedLabel" is in en.json but not in de.json',
+            'i18n-check :: shared-ui: "shared.ui.list.count" placeholders differ (en: count, de: -)')
+        $i18n.note | Should -Be 'npm run i18n:check failed (exit 1) with 2 finding(s)'
+    }
+
     It 'reruns a failed check and skips a passed one' {
         $script:CheckExit = @{ 'lint' = 1 }
         $script:CheckLogs = @{ 'lint' = 'lint-failed.txt'; 'i18n:check' = $null }
@@ -686,5 +701,27 @@ Describe 'Check projects of an Angular workspace (AB#10969)' {
 
         @($script:CheckCalls) | Should -Be @('lint')
         ($doc.data.projects | Where-Object project -eq 'web.i18n-check').note | Should -Be 'the check passed in the last result'
+    }
+}
+
+Describe 'Invoke-OctoFrontendCheck without npm (AB#10969)' {
+    It 'fails a check closed when npm is not on PATH, whatever the last exit code was' {
+        $workspace = Join-Path $TestDrive "ws-$([Guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path (Join-Path $workspace 'node_modules') -Force
+        $emptyBin = Join-Path $TestDrive "bin-$([Guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path $emptyBin -Force
+        $log = Join-Path $TestDrive "check-$([Guid]::NewGuid().ToString('N')).log"
+        $savedPath = $env:PATH
+        try {
+            $env:PATH = $emptyBin
+            $global:LASTEXITCODE = 0
+            $exit = InModuleScope OctoTests -Parameters @{ d = $workspace; l = $log } {
+                Invoke-OctoFrontendCheck -directory $d -script 'lint' -logFile $l
+            }
+        }
+        finally { $env:PATH = $savedPath }
+
+        $exit | Should -Not -Be 0
+        Get-Content -LiteralPath $log -Raw | Should -BeLike '*npm is not on PATH*'
     }
 }

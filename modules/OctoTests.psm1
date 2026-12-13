@@ -1204,6 +1204,12 @@ function Invoke-OctoFrontendCheck {
         [Parameter(Mandatory = $true)] [string]$script,
         [Parameter(Mandatory = $true)] [string]$logFile
     )
+    # Without npm, `& npm` sets no $LASTEXITCODE and the function would return a stale value (0 after an earlier
+    # successful native call): a check that never ran would count as passed. Fail closed instead.
+    if (-not (Get-Command -Name npm -CommandType Application -ErrorAction SilentlyContinue)) {
+        'Invoke-OctoTestRun: npm is not on PATH; the check did not run' | Add-Content -LiteralPath $logFile
+        return 127
+    }
     Push-Location -LiteralPath $directory
     try {
         if (-not (Test-Path -LiteralPath (Join-Path $directory 'node_modules') -PathType Container)) {
@@ -1222,7 +1228,8 @@ function Read-OctoFrontendCheckLog {
         The findings in the log of a check project (AB#10969), as failed tests (Name, DisplayName, Outcome, Message,
         StackFrame, DurationSeconds): ESLint's stylish format (ng lint prints a file path, then one line per finding
         '  12:10  error  message  rule') becomes '<file>:<line>:<col> <rule>' with the file relative to the workspace;
-        the i18n check's error list ('i18n-check: N error(s)' followed by '  - <message>' lines) becomes
+        the i18n check's error list ('i18n-check: N error(s)' in Studio, 'i18n-check: N problem(s)' in the libraries,
+        followed by '  - <message>' lines) becomes
         'i18n-check :: <message>'. Errors only; ESLint warnings are counted (Warnings), and listed only when the log holds
         no error finding (a lint run with --max-warnings fails on them). ANSI colour codes are removed first.
     #>
@@ -1252,7 +1259,7 @@ function Read-OctoFrontendCheckLog {
             }
             $inI18n = $false
         }
-        if ($line -match '^i18n-check: \d+ error\(s\)\s*$') { $inI18n = $true; $currentFile = $null; continue }
+        if ($line -match '^i18n-check: \d+ (?:error|problem)\(s\)\s*$') { $inI18n = $true; $currentFile = $null; continue }
         if ($line -match '^(?:/|[A-Za-z]:[\\/]|\\\\)\S.*$') { $currentFile = $line.Trim(); continue }
         if ($currentFile -and $line -match '^\s+(?<line>\d+):(?<col>\d+)\s+(?<sev>error|warning)\s+(?<msg>.+?)(?:\s{2,}(?<rule>@?[\w-]+(?:/[\w-]+)*))?\s*$') {
             $file = $currentFile
