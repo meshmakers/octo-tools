@@ -146,6 +146,12 @@ Azure Pipelines definition `devstack/azure-pipelines.yml` runs these tests on ev
   of the daemon anyway). Build tests pass `FakePwsh` (canned probe, dry-run and cmdlet output; it writes events files
   itself) and an external snapshot instead of the ps scan. Anything that drops data goes through `SlotDataStores`; tests pass
   `FakeSlotData` and never reach MongoDB, RabbitMQ, CrateDB, `~/.octo-cli` or `installations.json`.
+- **A test whose outcome depends on the processor time a real process gets within seconds** (the idle watchdog's CPU
+  sampling against busy or sleeping `pwsh` processes) goes into the collection `CpuSensitiveCollection`
+  (`[Collection(CpuSensitiveCollection.Name)]`, `DisableParallelization = true`; today `TestRunTests.CpuWatchdog`): it runs
+  alone after the parallel tests, so the full suite neither starves it nor is slowed by its busy processes (AB#10984).
+  Keep its margins so that it still proves its claim (a silent run longer than the idle limit, kept alive only by
+  processor time); never loosen the assertion to make it pass.
 - Apps (frontends of consumer repositories) are configuration, not code: a service block with `slot` (how it runs in a
   non-default slot), `files` (generated into `<state>/slots/<slot>/services/<service>`, never into a repository),
   `identityClients` (slot overlay; `tenant` for a client outside the system tenant) and `requiresRepos`. Never add an

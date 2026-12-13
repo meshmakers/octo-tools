@@ -1021,19 +1021,16 @@ function Get-OctoTestProjects {
     return $projects
 }
 
-function Get-OctoFrontendTestProjects {
+function Get-OctoAngularWorkspaces {
     <#
-        The frontend test projects of a repository (AB#8819): every folder (outside node_modules/dist/..., at most four
-        levels deep) that holds an angular.json and a package.json with a "test" script; the search goes on below a
-        workspace without one. Each entry has the shape of Get-OctoTestProjects plus Kind = 'frontend': Name (the folder
-        name; the folder path relative to the repository, with dots, when two workspaces share a folder name), Path (its
-        package.json), Directory.
+        The Angular workspaces of a repository: every folder (outside node_modules/dist/..., at most four levels deep)
+        that holds an angular.json and a package.json. The search does not go below a workspace with a "test" script
+        (it holds no further one) and goes on below every other folder. Each entry: Name (the folder name), Directory,
+        Package (its package.json), Scripts (the "scripts" object or $null), HasTest.
     #>
-    param([Parameter(Mandatory = $true)] [string]$repositoryPath)
-    # Relative to $PWD (AB#8954): [IO.Path]::GetFullPath would resolve against the process start directory.
-    $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($repositoryPath)))
+    param([Parameter(Mandatory = $true)] [string]$root)
     $skip = @('node_modules', 'dist', 'bin', 'obj', '.git', '.angular', 'coverage', 'artifacts', 'test-results', '.claude')
-    $projects = @()
+    $found = @()
     $queue = [System.Collections.Generic.Queue[object]]::new()
     $queue.Enqueue([pscustomobject]@{ Path = $root; Depth = 0 })
     while ($queue.Count -gt 0) {
@@ -1042,34 +1039,244 @@ function Get-OctoFrontendTestProjects {
         if ((Test-Path -LiteralPath $package -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $item.Path 'angular.json') -PathType Leaf)) {
             $scripts = $null
             try { $scripts = (Get-Content -LiteralPath $package -Raw | ConvertFrom-Json).scripts } catch { $scripts = $null }
-            if ($scripts -and $scripts.PSObject.Properties['test']) {
-                $projects += [pscustomobject]@{
-                    Kind = 'frontend'; Name = (Split-Path -Leaf $item.Path); Path = $package
-                    RelativePath = ([IO.Path]::GetRelativePath($root, $package) -replace '\\', '/'); Directory = $item.Path
-                    AssemblyName = (Split-Path -Leaf $item.Path); Docker = $false; DockerReason = $null; ProjectReferences = @()
-                }
-                continue   # an Angular workspace with tests holds no further one
-            }
+            $hasTest = [bool]($scripts -and $scripts.PSObject.Properties['test'])
+            $found += [pscustomobject]@{ Name = (Split-Path -Leaf $item.Path); Directory = $item.Path; Package = $package; Scripts = $scripts; HasTest = $hasTest }
+            if ($hasTest) { continue }   # an Angular workspace with tests holds no further one
         }
         if ($item.Depth -ge 4) { continue }
         foreach ($child in @(Get-ChildItem -LiteralPath $item.Path -Directory -ErrorAction SilentlyContinue | Where-Object { $skip -notcontains $_.Name -and -not $_.LinkType } | Sort-Object Name)) {
             $queue.Enqueue([pscustomobject]@{ Path = $child.FullName; Depth = $item.Depth + 1 })
         }
     }
+    return $found
+}
+
+function Set-OctoUniqueWorkspaceNames {
     # Two workspaces in folders of the same name (apps/web, tools/web) would share the results folder, last-result.json
     # and the -project name: those get their folder path relative to the repository as the name (apps.web, tools.web).
-    foreach ($group in @($projects | Group-Object Name | Where-Object Count -gt 1)) {
+    param([object[]]$entries, [Parameter(Mandatory = $true)] [string]$root, [string]$property = 'Name')
+    foreach ($group in @($entries | Where-Object { $_ } | Group-Object $property | Where-Object Count -gt 1)) {
         foreach ($entry in $group.Group) {
             $relative = ([IO.Path]::GetRelativePath($root, $entry.Directory) -replace '[\\/]+', '.').Trim('.')
-            if ($relative) { $entry.Name = $relative; $entry.AssemblyName = $relative }
+            if ($relative) { $entry.$property = $relative }
         }
     }
+}
+
+function Get-OctoFrontendTestProjects {
+    <#
+        The frontend test projects of a repository (AB#8819): every Angular workspace (Get-OctoAngularWorkspaces) whose
+        package.json has a "test" script. Each entry has the shape of Get-OctoTestProjects plus Kind = 'frontend': Name
+        (the folder name; the folder path relative to the repository, with dots, when two workspaces share a folder
+        name), Path (its package.json), Directory.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$repositoryPath)
+    # Relative to $PWD (AB#8954): [IO.Path]::GetFullPath would resolve against the process start directory.
+    $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($repositoryPath)))
+    $projects = @(Get-OctoAngularWorkspaces -root $root | Where-Object HasTest | ForEach-Object {
+            [pscustomobject]@{
+                Kind = 'frontend'; Name = $_.Name; Path = $_.Package
+                RelativePath = ([IO.Path]::GetRelativePath($root, $_.Package) -replace '\\', '/'); Directory = $_.Directory
+                AssemblyName = $_.Name; Docker = $false; DockerReason = $null; ProjectReferences = @()
+            }
+        })
+    Set-OctoUniqueWorkspaceNames -entries $projects -root $root
+    foreach ($entry in $projects) { $entry.AssemblyName = $entry.Name }
     return $projects
 }
 
 function Test-OctoFrontendTestProject {
     param($project)
     return ($null -ne $project.PSObject.Properties['Kind'] -and $project.Kind -eq 'frontend')
+}
+
+# The npm scripts of an Angular workspace that run as check projects (AB#10969): the repository's own definition of its
+# lint (Studio: the check:* scripts, i18n:check and ng lint; the libraries: check:system-ck, i18n:check and ng lint of
+# every project) and the i18n check on its own, so a failing i18n check does not hide the lint findings.
+$script:OctoFrontendChecks = @(
+    [pscustomobject]@{ Script = 'lint'; Suffix = 'lint' }
+    [pscustomobject]@{ Script = 'i18n:check'; Suffix = 'i18n-check' }
+)
+
+function Get-OctoFrontendCheckProjects {
+    <#
+        The check projects of a repository (AB#10969): per Angular workspace (Get-OctoAngularWorkspaces, also one without
+        a "test" script) one project per npm script of $script:OctoFrontendChecks it has - '<workspace>.lint' runs
+        `npm run lint`, '<workspace>.i18n-check' runs `npm run i18n:check`. Kind = 'check', Script = the npm script,
+        Workspace = the workspace name, Path = its package.json, RelativePath = '<package.json>#<suffix>' (unique, so
+        -project with the package.json path still names the test project).
+    #>
+    param([Parameter(Mandatory = $true)] [string]$repositoryPath)
+    $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($repositoryPath)))
+    $workspaces = @(Get-OctoAngularWorkspaces -root $root | Where-Object {
+            $scripts = $_.Scripts
+            $scripts -and @($script:OctoFrontendChecks | Where-Object { $scripts.PSObject.Properties[$_.Script] }).Count -gt 0
+        })
+    Set-OctoUniqueWorkspaceNames -entries $workspaces -root $root
+    $projects = @()
+    foreach ($workspace in $workspaces) {
+        foreach ($check in $script:OctoFrontendChecks) {
+            if (-not $workspace.Scripts.PSObject.Properties[$check.Script]) { continue }
+            $name = "$($workspace.Name).$($check.Suffix)"
+            $projects += [pscustomobject]@{
+                Kind = 'check'; Name = $name; Script = $check.Script; Workspace = $workspace.Name; Path = $workspace.Package
+                RelativePath = (([IO.Path]::GetRelativePath($root, $workspace.Package) -replace '\\', '/') + '#' + $check.Suffix)
+                Directory = $workspace.Directory; AssemblyName = $name; Docker = $false; DockerReason = $null; ProjectReferences = @()
+            }
+        }
+    }
+    return $projects
+}
+
+function Test-OctoFrontendCheckProject {
+    param($project)
+    return ($null -ne $project.PSObject.Properties['Kind'] -and $project.Kind -eq 'check')
+}
+
+function Get-OctoAngularTestTargets {
+    <#
+        The projects of an Angular workspace with a test target (AB#10972), in the order of angular.json: Name and Root
+        (forward slashes, no trailing slash). `ng test` without a project runs every one of them in turn, and each one
+        writes the same --output-file, so the runner calls `ng test <project>` once per project when there are several.
+        An angular.json that cannot be read gives none (the runner then makes one call, as before).
+    #>
+    param([Parameter(Mandatory = $true)] [string]$directory)
+    $file = Join-Path $directory 'angular.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return @() }
+    try { $json = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json }
+    catch { return @() }
+    if ($null -eq $json -or $null -eq $json.PSObject.Properties['projects'] -or $null -eq $json.projects) { return @() }
+    $targets = @()
+    foreach ($entry in $json.projects.PSObject.Properties) {
+        $value = $entry.Value
+        if ($null -eq $value) { continue }
+        $architect = if ($value.PSObject.Properties['architect']) { $value.architect } elseif ($value.PSObject.Properties['targets']) { $value.targets } else { $null }
+        if ($null -eq $architect -or -not $architect.PSObject.Properties['test']) { continue }
+        $projectRoot = if ($value.PSObject.Properties['root']) { ([string]$value.root -replace '\\', '/').Trim('/') } else { '' }
+        $targets += [pscustomobject]@{ Name = $entry.Name; Root = $projectRoot }
+    }
+    return $targets
+}
+
+function Get-OctoNgTestCalls {
+    <#
+        The `ng test` calls of a frontend test project (AB#10972): one call without a project name when the workspace has
+        at most one project with a test target (as before), else one call per such project. A rerun (-rerunFailed) gives
+        each spec file to the project whose root holds it and calls only those projects; a spec file that no project root
+        holds makes it one call with every file, as before. Each call: Project ($null for the single call), Files (the
+        spec files for --include), OutputFile (the JUnit file name in the run folder).
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$directory,
+        [string[]]$rerunFiles = @(),
+        [bool]$rerun = $false
+    )
+    $single = @([pscustomobject]@{ Project = $null; Files = @($rerunFiles | Where-Object { $_ }); OutputFile = 'results.junit.xml' })
+    $targets = @(Get-OctoAngularTestTargets -directory $directory)
+    if ($targets.Count -le 1) { return $single }
+    $calls = [System.Collections.Generic.List[object]]::new()
+    $assigned = @{}
+    foreach ($target in $targets) {
+        $files = @()
+        if ($rerun) {
+            # The longest root wins (projects/a and projects/a-b): the file belongs to the project whose folder holds it.
+            $files = @($rerunFiles | Where-Object { $_ } | Where-Object {
+                    $file = ([string]$_ -replace '\\', '/')
+                    $owner = @($targets | Where-Object { $_.Root -and $file.StartsWith($_.Root + '/', [StringComparison]::Ordinal) } | Sort-Object { $_.Root.Length } -Descending | Select-Object -First 1)
+                    $owner.Count -eq 1 -and $owner[0].Name -eq $target.Name
+                })
+            foreach ($file in $files) { $assigned[[string]$file] = $true }
+            if ($files.Count -eq 0) { continue }
+        }
+        $safe = ($target.Name -replace '[^A-Za-z0-9._-]+', '_').Trim('_')
+        if (-not $safe) { $safe = 'project' }
+        $calls.Add([pscustomobject]@{ Project = $target.Name; Files = $files; OutputFile = "results.$safe.junit.xml" })
+    }
+    if ($rerun -and @($rerunFiles | Where-Object { $_ -and -not $assigned.ContainsKey([string]$_) }).Count -gt 0) { return $single }
+    return @($calls)
+}
+
+function Invoke-OctoFrontendCheck {
+    # The one place that starts a check project (tests mock it): `npm run <script>` in the workspace folder, after
+    # `npm ci` when it has no node_modules. All output goes to the log; returns the exit code.
+    param(
+        [Parameter(Mandatory = $true)] [string]$directory,
+        [Parameter(Mandatory = $true)] [string]$script,
+        [Parameter(Mandatory = $true)] [string]$logFile
+    )
+    # Without npm, `& npm` sets no $LASTEXITCODE and the function would return a stale value (0 after an earlier
+    # successful native call): a check that never ran would count as passed. Fail closed instead.
+    if (-not (Get-Command -Name npm -CommandType Application -ErrorAction SilentlyContinue)) {
+        'Invoke-OctoTestRun: npm is not on PATH; the check did not run' | Add-Content -LiteralPath $logFile
+        return 127
+    }
+    Push-Location -LiteralPath $directory
+    try {
+        if (-not (Test-Path -LiteralPath (Join-Path $directory 'node_modules') -PathType Container)) {
+            'Invoke-OctoTestRun: npm ci (no node_modules)' | Add-Content -LiteralPath $logFile
+            & npm ci *>> $logFile
+            if ($LASTEXITCODE -ne 0) { return $LASTEXITCODE }
+        }
+        & npm run $script *>> $logFile
+        return $LASTEXITCODE
+    }
+    finally { Pop-Location }
+}
+
+function Read-OctoFrontendCheckLog {
+    <#
+        The findings in the log of a check project (AB#10969), as failed tests (Name, DisplayName, Outcome, Message,
+        StackFrame, DurationSeconds): ESLint's stylish format (ng lint prints a file path, then one line per finding
+        '  12:10  error  message  rule') becomes '<file>:<line>:<col> <rule>' with the file relative to the workspace;
+        the i18n check's error list ('i18n-check: N error(s)' in Studio, 'i18n-check: N problem(s)' in the libraries,
+        followed by '  - <message>' lines) becomes
+        'i18n-check :: <message>'. Errors only; ESLint warnings are counted (Warnings), and listed only when the log holds
+        no error finding (a lint run with --max-warnings fails on them). ANSI colour codes are removed first.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$logFile,
+        [string]$directory
+    )
+    $errors = [System.Collections.Generic.List[object]]::new()
+    $warnings = [System.Collections.Generic.List[object]]::new()
+    if (-not (Test-Path -LiteralPath $logFile -PathType Leaf)) { return [pscustomobject]@{ Findings = @(); Warnings = 0 } }
+    $root = if ($directory) { [IO.Path]::TrimEndingDirectorySeparator($directory) } else { $null }
+    $currentFile = $null
+    $inI18n = $false
+    $newFinding = {
+        param([string]$name, [string]$message, [string]$frame)
+        if ($message.Length -gt $script:MaxMessageLength) { $message = $message.Substring(0, $script:MaxMessageLength) + ' ...' }
+        [pscustomobject]@{ Name = $name; DisplayName = $name; Outcome = 'Failed'; Message = $message; StackFrame = $frame; DurationSeconds = $null }
+    }
+    foreach ($raw in [IO.File]::ReadAllLines($logFile)) {
+        $line = ($raw -replace '\x1B\[[0-9;?]*[A-Za-z]', '').TrimEnd()
+        if ($inI18n) {
+            if ($line -match '^\s+- (?<msg>.+)$') {
+                $message = $Matches['msg'].Trim()
+                $short = if ($message.Length -gt 300) { $message.Substring(0, 300) + ' ...' } else { $message }
+                $errors.Add((& $newFinding "i18n-check :: $short" $message $null))
+                continue
+            }
+            $inI18n = $false
+        }
+        if ($line -match '^i18n-check: \d+ (?:error|problem)\(s\)\s*$') { $inI18n = $true; $currentFile = $null; continue }
+        if ($line -match '^(?:/|[A-Za-z]:[\\/]|\\\\)\S.*$') { $currentFile = $line.Trim(); continue }
+        if ($currentFile -and $line -match '^\s+(?<line>\d+):(?<col>\d+)\s+(?<sev>error|warning)\s+(?<msg>.+?)(?:\s{2,}(?<rule>@?[\w-]+(?:/[\w-]+)*))?\s*$') {
+            $file = $currentFile
+            if ($root -and $file.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $file = [IO.Path]::GetRelativePath($root, $file) }
+            $file = $file -replace '\\', '/'
+            $rule = if ($Matches['rule']) { $Matches['rule'] } else { 'eslint' }
+            $place = "${file}:$($Matches['line']):$($Matches['col'])"
+            $finding = & $newFinding "$place $rule" $Matches['msg'].Trim() $place
+            if ($Matches['sev'] -eq 'error') { $errors.Add($finding) } else { $warnings.Add($finding) }
+            continue
+        }
+        if ($line -eq '') { continue }
+        # Anything else ends a file block of the stylish format (the "N problems" summary, the next "Linting ..." line).
+        if ($line -notmatch '^\s') { $currentFile = $null }
+    }
+    $findings = if ($errors.Count -gt 0) { @($errors) } else { @($warnings) }
+    return [pscustomobject]@{ Findings = $findings; Warnings = $warnings.Count }
 }
 
 function Get-OctoPesterTestProjects {
@@ -2153,8 +2360,8 @@ function Invoke-OctoTestRun {
         if (-not (Test-Path -LiteralPath $target.RepoPath -PathType Container)) { throw "Repository folder $($target.RepoPath) does not exist." }
         $repo = $target.Repo
         $allProjects = @(Get-OctoTestProjects -repositoryPath $target.RepoPath) + @(Get-OctoFrontendTestProjects -repositoryPath $target.RepoPath) +
-            @(Get-OctoPesterTestProjects -repositoryPath $target.RepoPath)
-        if ($allProjects.Count -eq 0) { throw "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference, and no Angular workspace with a ""test"" script in its package.json, and no tests/*.Tests.ps1, below $($target.RepoPath))." }
+            @(Get-OctoPesterTestProjects -repositoryPath $target.RepoPath) + @(Get-OctoFrontendCheckProjects -repositoryPath $target.RepoPath)
+        if ($allProjects.Count -eq 0) { throw "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference, no Angular workspace with a ""test"", ""lint"" or ""i18n:check"" script in its package.json, and no tests/*.Tests.ps1, below $($target.RepoPath))." }
         $selected = $allProjects
         if (@($project | Where-Object { $_ }).Count -gt 0) {
             $names = @($project | Where-Object { $_ } | ForEach-Object { (Resolve-OctoTestProject -name $_ -projects $allProjects).Name })
@@ -2183,7 +2390,19 @@ function Invoke-OctoTestRun {
         $excluded = @()
         $excludeNote = $null
         $pesterEntry = Test-OctoPesterTestProject $entry
-        if ($pesterEntry) {
+        $checkEntry = Test-OctoFrontendCheckProject $entry
+        $ngCalls = @()
+        if ($checkEntry) {
+            # A check runs whole (AB#10969): a filter selects tests, not checks, and a rerun repeats a check that failed.
+            if ($filter) { $skip = "a check runs whole; -filter does not apply - run it with -project $($entry.Name) and no filter" }
+            elseif ($rerunFailed) {
+                $last = Read-OctoTestLastResult -projectResultsPath $projectResults
+                if ($null -eq $last) { $skip = 'no previous result - run the project without -rerunFailed first' }
+                elseif ($last['state'] -notin @('failed', 'error')) { $skip = 'the check passed in the last result' }
+                else { $rerunCount = @($last['failedTests'] | Where-Object { $_ }).Count }
+            }
+        }
+        elseif ($pesterEntry) {
             # Pester runs whole test files: its filter is a file selection, and the failed tests of a last result do not
             # reach it (a file reruns with -filter <file>).
             if ($rerunFailed) { $skip = 'Pester runs whole test files; -rerunFailed does not apply - rerun a file with -filter <file name>' }
@@ -2220,10 +2439,15 @@ function Invoke-OctoTestRun {
             if ($callPlan.PSObject.Properties['Excluded']) { $excluded = @($callPlan.Excluded) }
             if ($callPlan.PSObject.Properties['ExcludeNote']) { $excludeNote = $callPlan.ExcludeNote }
         }
+        # AB#10972: one `ng test <project>` call per project with a test target, each with its own JUnit file.
+        if ($frontendEntry -and -not $skip) { $ngCalls = @(Get-OctoNgTestCalls -directory $entry.Directory -rerunFiles $rerunFiles -rerun ($null -ne $rerunCount)) }
         # A Pester selection reads as the files it runs.
-        $filters = if ($frontendEntry) { @($filter) } elseif ($pesterEntry) { @($pesterFiles | ForEach-Object { Split-Path -Leaf $_ }) } else { @($calls | ForEach-Object { $_.Display }) }
+        $filters = if ($frontendEntry) { @($filter) } elseif ($pesterEntry) { @($pesterFiles | ForEach-Object { Split-Path -Leaf $_ }) } elseif ($checkEntry) { @() } else { @($calls | ForEach-Object { $_.Display }) }
         $buildState = if (Test-OctoFrontendTestProject $entry) {
             [pscustomobject]@{ Current = $false; Reason = 'frontend tests: ng test builds the test bundle itself' }
+        }
+        elseif ($checkEntry) {
+            [pscustomobject]@{ Current = $true; Reason = "check: npm run $($entry.Script), nothing to build" }
         }
         elseif ($pesterEntry) {
             [pscustomobject]@{ Current = $true; Reason = 'Pester tests: nothing to build' }
@@ -2242,7 +2466,8 @@ function Invoke-OctoTestRun {
             Filters     = $filters
             Calls       = $calls
             NoMatch     = $noMatch
-            Runner      = if ($frontendEntry) { 'ng' } elseif ($pesterEntry) { 'pester' } elseif ($entry.PSObject.Properties['Runner']) { $entry.Runner } else { 'vstest' }
+            Runner      = if ($frontendEntry) { 'ng' } elseif ($pesterEntry) { 'pester' } elseif ($checkEntry) { 'npm' } elseif ($entry.PSObject.Properties['Runner']) { $entry.Runner } else { 'vstest' }
+            NgCalls     = $ngCalls
             RerunFiles  = $rerunFiles
             PesterFiles = $pesterFiles
             Excluded    = $excluded
@@ -2335,6 +2560,8 @@ function Invoke-OctoTestRun {
                 runner       = $_.Runner
                 host         = $_.TestHost
                 noMatch      = $_.NoMatch
+                ngProjects   = @($_.NgCalls | Where-Object { $_.Project } | ForEach-Object { $_.Project })
+                script       = if (Test-OctoFrontendCheckProject $_.Project) { $_.Project.Script } else { $null }
             }
         })
     $wslRunnable = @($runnable | Where-Object { $_.TestHost -like 'wsl:*' })
@@ -2381,7 +2608,10 @@ function Invoke-OctoTestRun {
             if ($item.Skip) { Write-Host "    skipped: $($item.Skip)" -ForegroundColor Yellow; continue }
             if ($item.NoMatch) { Write-Host "    not run: $($item.NoMatch)" -ForegroundColor Yellow; continue }
             Write-Host "    $(if ($item.NoBuild) { '--no-build' } else { 'builds first' }): $($item.BuildReason)"
-            if ($null -ne $item.RerunCount -and (Test-OctoFrontendTestProject $item.Project)) {
+            $ngProjects = @($item.NgCalls | Where-Object { $_.Project } | ForEach-Object { $_.Project })
+            if ($ngProjects.Count -gt 0) { Write-Host "    npx ng test once per project ($($ngProjects.Count)): $($ngProjects -join ', ')" }
+            if (Test-OctoFrontendCheckProject $item.Project) { Write-Host "    check: npm run $($item.Project.Script) in $($item.Project.Directory)$(if ($null -ne $item.RerunCount) { ' (failed in the last result)' })" }
+            elseif ($null -ne $item.RerunCount -and (Test-OctoFrontendTestProject $item.Project)) {
                 Write-Host "    reruns $($item.RerunCount) failed test(s): npx ng test with --include for $(@($item.RerunFiles).Count) spec file(s)"
                 foreach ($file in @($item.RerunFiles)) { Write-Host "      --include $file" }
             }
@@ -2505,6 +2735,7 @@ function Invoke-OctoTestRun {
                 resultsPath     = $null
                 trx             = @()
                 logFile         = $null
+                ngProjects      = @()
             }
             if ($item.Skip) {
                 $results.Add($result)
@@ -2612,10 +2843,12 @@ function Invoke-OctoTestRun {
             $pesterResult = Join-Path $runPath 'pester-result.json'
             $pesterMissing = $null
             $pesterNote = $null
-            $logFile = Join-Path $runPath $(if ($frontend) { 'ng-test.log' } elseif ($pester) { 'pester-test.log' } else { 'dotnet-test.log' })
+            $check = Test-OctoFrontendCheckProject $item.Project
+            $ngParts = [System.Collections.Generic.List[object]]::new()
+            $logFile = Join-Path $runPath $(if ($frontend) { 'ng-test.log' } elseif ($pester) { 'pester-test.log' } elseif ($check) { 'npm-check.log' } else { 'dotnet-test.log' })
             $result.resultsPath = $runPath
             $result.logFile = $logFile
-            & $emit 'testProjectStart' ([ordered]@{ repo = $repo; project = $name; index = $index; count = $plan.Count; runner = $item.Runner; docker = $item.Docker; noBuild = $item.NoBuild; buildReason = $item.BuildReason; calls = $(if ($frontend) { 1 } else { @($item.Calls).Count }) })
+            & $emit 'testProjectStart' ([ordered]@{ repo = $repo; project = $name; index = $index; count = $plan.Count; runner = $item.Runner; docker = $item.Docker; noBuild = $item.NoBuild; buildReason = $item.BuildReason; calls = $(if ($frontend) { [Math]::Max(1, @($item.NgCalls).Count) } elseif ($check) { 1 } else { @($item.Calls).Count }) })
             if (-not $Json) {
                 $mode = if ($item.NoBuild) { '--no-build' } else { "builds first: $($item.BuildReason)" }
                 Write-Host "==> $name ($mode)$(if ($item.Docker) { ' [test lock held]' })" -ForegroundColor Cyan
@@ -2625,12 +2858,27 @@ function Invoke-OctoTestRun {
             $call = 0
             $zeroTestCalls = 0
             if ($frontend) {
-                # One `ng test` call: headless (no watch), the JUnit report first (--output-file belongs to the first reporter).
-                $arguments = @('ng', 'test', '--watch=false', '--reporters=junit', "--output-file=$(Join-Path $runPath 'results.junit.xml')", '--reporters=default')
-                if ($filter) { $arguments += @('--filter', $filter) }
-                foreach ($file in @($item.RerunFiles)) { $arguments += @('--include', $file) }
-                "Invoke-OctoTestRun: npx $($arguments -join ' ') (in $($item.Project.Directory))" | Add-Content -LiteralPath $logFile
-                $exitCode = Invoke-OctoFrontendTest -directory $item.Project.Directory -arguments $arguments -logFile $logFile
+                # One `ng test` call per project with a test target (AB#10972; one call without a project name when the
+                # workspace has a single one): headless (no watch), the JUnit report first (--output-file belongs to the
+                # first reporter), each call its own report. Every call runs, also after a failed one.
+                $ngCallList = @($item.NgCalls)
+                if ($ngCallList.Count -eq 0) { $ngCallList = @([pscustomobject]@{ Project = $null; Files = @($item.RerunFiles); OutputFile = 'results.junit.xml' }) }
+                foreach ($ngCall in $ngCallList) {
+                    $output = Join-Path $runPath $ngCall.OutputFile
+                    $arguments = @('ng', 'test')
+                    if ($ngCall.Project) { $arguments += $ngCall.Project }
+                    $arguments += @('--watch=false', '--reporters=junit', "--output-file=$output", '--reporters=default')
+                    if ($filter) { $arguments += @('--filter', $filter) }
+                    foreach ($file in @($ngCall.Files)) { $arguments += @('--include', $file) }
+                    "Invoke-OctoTestRun: npx $($arguments -join ' ') (in $($item.Project.Directory))" | Add-Content -LiteralPath $logFile
+                    $callExit = Invoke-OctoFrontendTest -directory $item.Project.Directory -arguments $arguments -logFile $logFile
+                    if ($callExit -ne 0 -and $exitCode -eq 0) { $exitCode = $callExit }
+                    if ($ngCall.Project) { $ngParts.Add([pscustomobject]@{ Project = $ngCall.Project; File = $output; ExitCode = $callExit }) }
+                }
+            }
+            elseif ($check) {
+                "Invoke-OctoTestRun: npm run $($item.Project.Script) (in $($item.Project.Directory))" | Add-Content -LiteralPath $logFile
+                $exitCode = Invoke-OctoFrontendCheck -directory $item.Project.Directory -script $item.Project.Script -logFile $logFile
             }
             elseif ($pester) {
                 if (-not (Test-OctoPester5)) {
@@ -2699,15 +2947,17 @@ function Invoke-OctoTestRun {
             }
             $projectWatch.Stop()
 
-            $trxFiles = @(Get-ChildItem -LiteralPath $runPath -Recurse -File -Filter $(if ($frontend) { '*.junit.xml' } else { '*.trx' }) -ErrorAction SilentlyContinue | Sort-Object FullName)
+            $trxFiles = if ($check) { @() } else { @(Get-ChildItem -LiteralPath $runPath -Recurse -File -Filter $(if ($frontend) { '*.junit.xml' } else { '*.trx' }) -ErrorAction SilentlyContinue | Sort-Object FullName) }
             $failedTests = [System.Collections.Generic.List[object]]::new()
             $passedTests = [System.Collections.Generic.List[string]]::new()
             # One more than is reported, so `passedTruncated` can tell that there were more.
             $passedLimit = if ($includePassed) { [Math]::Max(0, $maxPassed) + 1 } else { 0 }
             $errors = [System.Collections.Generic.List[string]]::new()
+            $reportCounts = @{}
             foreach ($file in $trxFiles) {
                 try { $trx = if ($frontend) { Read-OctoJUnitFile -path $file.FullName } else { Read-OctoTrxFile -path $file.FullName -maxPassed $passedLimit } }
                 catch { $errors.Add("Cannot read $($file.FullName): $($_.Exception.Message)"); continue }
+                $reportCounts[$file.Name] = $trx
                 $result.total += $trx.Total; $result.passed += $trx.Passed; $result.failed += $trx.Failed; $result.skipped += $trx.Skipped
                 foreach ($test in $trx.FailedTests) { $failedTests.Add($test) }
                 if ($trx.PSObject.Properties['PassedTests']) { foreach ($test in @($trx.PassedTests)) { if ($passedTests.Count -lt $passedLimit) { $passedTests.Add([string]$test) } } }
@@ -2730,6 +2980,40 @@ function Invoke-OctoTestRun {
                 }
                 catch { $errors.Add("Cannot read $($pesterResult): $($_.Exception.Message)") }
             }
+            $checkNote = $null
+            if ($check) {
+                # A check counts as one test when it passes; when it fails, every finding it printed is a failed test
+                # (AB#10969). A failure without a finding the parser knows is state error with the log's error lines.
+                $parsed = Read-OctoFrontendCheckLog -logFile $logFile -directory $item.Project.Directory
+                if ($exitCode -eq 0) {
+                    $result.total = 1; $result.passed = 1
+                    $checkNote = "npm run $($item.Project.Script) passed$(if ($parsed.Warnings -gt 0) { " ($($parsed.Warnings) warning(s))" })"
+                }
+                else {
+                    foreach ($finding in @($parsed.Findings)) { $failedTests.Add($finding) }
+                    $result.total = $failedTests.Count; $result.failed = $failedTests.Count
+                    $checkNote = "npm run $($item.Project.Script) failed (exit $exitCode)$(if ($failedTests.Count -gt 0) { " with $($failedTests.Count) finding(s)" } else { ' - no finding in a known format, see errors and the log' })"
+                }
+            }
+            # AB#10972: the counts of every ng project of a workspace, so a report shows what each one contributed.
+            $ngProjectReport = @()
+            if ($ngParts.Count -gt 0) {
+                $ngProjectReport = @($ngParts | ForEach-Object {
+                        $leaf = Split-Path -Leaf $_.File
+                        $counts = if ($reportCounts.ContainsKey($leaf)) { $reportCounts[$leaf] } else { $null }
+                        [ordered]@{
+                            project = $_.Project; exitCode = $_.ExitCode; report = [bool]$counts
+                            total = if ($counts) { $counts.Total } else { 0 }; passed = if ($counts) { $counts.Passed } else { 0 }
+                            failed = if ($counts) { $counts.Failed } else { 0 }; skipped = if ($counts) { $counts.Skipped } else { 0 }
+                        }
+                    })
+                $parts = @($ngProjectReport | ForEach-Object {
+                        if (-not $_.report) { "$($_.project) no report (exit $($_.exitCode))" }
+                        else { "$($_.project) $($_.passed) passed$(if ($_.failed) { ", $($_.failed) failed" })$(if ($_.skipped) { ", $($_.skipped) skipped" })" }
+                    })
+                $checkNote = "$($ngParts.Count) ng projects: $($parts -join '; ')"
+            }
+            $result.ngProjects = $ngProjectReport
             $result.exitCode = $exitCode
             $result.trx = @($trxFiles | ForEach-Object FullName)
             $result.durationSeconds = $projectWatch.Elapsed.TotalSeconds
@@ -2766,6 +3050,7 @@ function Invoke-OctoTestRun {
             else { $result.state = 'passed' }
             if ($item.ExcludeNote -and -not $result.note) { $result.note = $item.ExcludeNote }
             if ($pesterNote -and -not $result.note) { $result.note = $pesterNote }
+            if ($checkNote -and -not $result.note) { $result.note = $checkNote }
             $result.success = $result.state -in @('passed', 'noMatch')
             $result.errors = @($errors | Select-Object -First $script:MaxErrorLines)
             if (-not $result.success -and -not $failedProject) {

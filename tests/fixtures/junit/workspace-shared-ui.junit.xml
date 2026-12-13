@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="3" failures="0" errors="0" time="0.03">
+    <testsuite name="projects/meshmakers/shared-ui/src/lib/tree/tree.component.spec.ts" timestamp="2026-12-13T12:30:01.000Z" hostname="test" tests="3" failures="0" errors="0" skipped="0" time="0.03">
+        <testcase classname="projects/meshmakers/shared-ui/src/lib/tree/tree.component.spec.ts" name="TreeViewComponent &gt; should create" time="0.01">
+        </testcase>
+        <testcase classname="projects/meshmakers/shared-ui/src/lib/tree/tree.component.spec.ts" name="TreeViewComponent &gt; expands a node" time="0.01">
+        </testcase>
+        <testcase classname="projects/meshmakers/shared-ui/src/lib/tree/tree.component.spec.ts" name="TreeViewComponent &gt; collapses a node" time="0.01">
+        </testcase>
+    </testsuite>
+</testsuites>

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="13" failures="0" errors="0" time="0.02">
+    <testsuite name="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" timestamp="2026-12-13T13:47:48.973Z" hostname="test" tests="13" failures="0" errors="0" skipped="2" time="0.020474083">
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; registers the four cockpit widget types with their components and dialogs" time="0.0038955">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; registers &quot;Recent items&quot; with a dialog, but not as a health widget type" time="0.001848708">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; round-trips the recent items row count and clamps foreign values" time="0.000879583">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; creates defaults with a static data source" time="0.000527458">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; round-trips the attention list config and applies the dialog result" time="0.000510375">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; round-trips the KPI options; only pipeline executions persist the sparkline flag" time="0.001053042">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; tolerates broken or foreign persisted configs" time="0.004135625">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; parses the seeded tenant cockpit board as the library persists it" time="0.00144925">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; matches the real seed file when a sibling octo-platform-services carries this seed version" time="0.000690417">
+            <skipped/>
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; parses the seeded system cockpit board (SystemCockpit 1.1.0) as the library persists it" time="0.000971541">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; registers the system cockpit KPIs as cockpit widgets with the KPI component" time="0.003166792">
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; matches the real system cockpit seed when a sibling octo-platform-services carries this seed version" time="0.000621709">
+            <skipped/>
+        </testcase>
+        <testcase classname="projects/meshmakers/octo-meshboard/src/lib/cockpit/cockpit-widget-registrations.spec.ts" name="Cockpit widget registrations (AB#5558) &gt; reads and compares blueprint versions for the sibling check" time="0.000532666">
+        </testcase>
+    </testsuite>
+</testsuites>

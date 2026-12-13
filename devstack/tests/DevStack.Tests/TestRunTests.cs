@@ -18,7 +18,7 @@ namespace Meshmakers.Octo.DevStack.Tests;
 ///     class, the docker test lock, and what survives a daemon restart. <see cref="FakePwsh"/> stands in for
 ///     Invoke-OctoTestRun; no dotnet test, no container, no real lane.
 /// </summary>
-public sealed class TestRunTests : IDisposable
+public sealed partial class TestRunTests : IDisposable
 {
     private readonly TestCheckout _checkout = new();
     private readonly FakePwsh _fake = new() { Capabilities = FakePwsh.TestParams };
@@ -1342,53 +1342,8 @@ public sealed class TestRunTests : IDisposable
 
     // ---------- idle watchdog: busy but silent runs (AB#9812) ----------
 
-    [Fact]
-    public async Task A_silent_test_run_whose_process_keeps_working_outlives_the_idle_timeout()
-    {
-        // Nothing is printed and no test log is written for 8 s; 2 s of quiet are allowed - but the process works all the time.
-        var launcher = new QuietTestLauncher(_checkout.Lane, 8, writeTestLog: false, busy: true);
-        var queue = Create(launcher: launcher, idleTimeout: TimeSpan.FromSeconds(2), busyCpu: TimeSpan.FromMilliseconds(100),
-            cpuSampleInterval: TimeSpan.FromMilliseconds(250));
-
-        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
-        var done = await WaitAsync(queue, job.Id);
-
-        done.State.Should().Be("succeeded", "a silent run whose processes use processor time is alive ({0})", done.Outcome?.Summary);
-    }
-
-    [Fact]
-    public async Task A_silent_test_run_that_uses_no_processor_time_is_still_terminated_and_names_the_running_project()
-    {
-        // The same watchdog settings, but the process sleeps: a hang. The outcome names the project that ran.
-        var launcher = new QuietTestLauncher(_checkout.Lane, 20, writeTestLog: false, host: "windows");
-        var queue = Create(launcher: launcher, idleTimeout: TimeSpan.FromSeconds(3), busyCpu: TimeSpan.FromMilliseconds(500),
-            cpuSampleInterval: TimeSpan.FromMilliseconds(250));
-
-        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
-        var done = await WaitAsync(queue, job.Id);
-
-        done.State.Should().Be("failed", "a sleeping process is no work: the watchdog still ends a hung run");
-        done.Outcome!.FailedStep.Should().Be("timeout");
-        done.Outcome.Summary.Should().Contain("no processor time of the test processes").And.EndWith("the test run was terminated (A.Tests terminated while it ran)",
-            "the outcome names the test project that ran when the watchdog fired");
-    }
-
-    [Fact]
-    public async Task A_hung_run_whose_cmdlet_pwsh_burns_processor_time_is_still_terminated()
-    {
-        // The pwsh of Invoke-OctoTestRun runs the docker limiter every second also while the test host hangs: its processor
-        // time is no sign of a working test (Kassandra, AB#9812). Here that pwsh burns far more than busyCpu per sample, so
-        // the run stays alive if the watchdog counted the first level below the launcher's wrapper (skipLevels < 2).
-        var launcher = new QuietTestLauncher(_checkout.Lane, 20, writeTestLog: false, rootBusy: true);
-        var queue = Create(launcher: launcher, idleTimeout: TimeSpan.FromSeconds(3), busyCpu: TimeSpan.FromMilliseconds(100),
-            cpuSampleInterval: TimeSpan.FromMilliseconds(250));
-
-        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
-        var done = await WaitAsync(queue, job.Id);
-
-        done.State.Should().Be("failed", "the cmdlet pwsh's own work does not keep a hung run alive ({0})", done.Outcome?.Summary);
-        done.Outcome!.FailedStep.Should().Be("timeout");
-    }
+    // The watchdog tests that run real busy or sleeping processes against a short idle limit live in
+    // TestRunTests.CpuWatchdog.cs, in a collection that runs alone (AB#10984).
 
     [Fact]
     public void The_watchdog_counts_test_processes_from_the_second_level_without_docker_and_conhost()
