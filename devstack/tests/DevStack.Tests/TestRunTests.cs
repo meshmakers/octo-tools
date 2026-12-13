@@ -80,7 +80,7 @@ public sealed class TestRunTests : IDisposable
 
     private BuildQueue Create(FakePwsh? fake = null, Func<ConfigStore, DockerVm>? docker = null, TimeSpan? probeRetry = null,
         IBuildLauncher? launcher = null, TimeSpan? idleTimeout = null, TimeSpan? testLogScanInterval = null, TimeSpan? busyCpu = null,
-        TimeSpan? cpuSampleInterval = null, Func<string, string, TimeSpan?>? wslCpu = null)
+        TimeSpan? cpuSampleInterval = null, Func<string, string, TimeSpan?>? wslCpu = null, TimeSpan? testTimeout = null)
     {
         _checkout.Repo("octo-a");
         _checkout.Repo("octo-b");
@@ -113,7 +113,7 @@ public sealed class TestRunTests : IDisposable
                 EarlyProbeRetry = probeRetry ?? TimeSpan.FromSeconds(60), IdleTimeout = idleTimeout ?? TimeSpan.FromMinutes(20),
                 TestLogScanInterval = testLogScanInterval ?? TimeSpan.FromMilliseconds(50),
                 BusyCpu = busyCpu ?? TimeSpan.FromSeconds(2), CpuSampleInterval = cpuSampleInterval ?? TimeSpan.FromSeconds(30),
-                WslCpu = wslCpu ?? ((_, _) => null)
+                WslCpu = wslCpu ?? ((_, _) => null), TestTimeout = testTimeout ?? TimeSpan.FromHours(3)
             }, () => Task.FromResult(ExternalSnapshot.Empty), launcher: launcher);
     }
 
@@ -943,11 +943,12 @@ public sealed class TestRunTests : IDisposable
     }
 
     [Fact]
-    public void The_watch_loop_reads_a_test_steps_events_once_per_poll_and_never_for_other_steps()
+    public void StepPollEvents_reads_a_test_steps_events_once_per_poll_never_for_other_steps_and_caps_the_lock_wait()
     {
         // the lock-wait exemption of the overall timeout adds no events-file read of its own: the idle watchdog's read of
-        // the same poll serves both, so a busy machine sees no more file reads per poll than before the lock queue.
+        // the same poll serves both. The exemption is capped, so a step that hangs in its lock wait still ends.
         var start = DateTimeOffset.Parse("2026-12-12T20:00:00+01:00", System.Globalization.CultureInfo.InvariantCulture);
+        var ceiling = TimeSpan.FromHours(3);
         var reads = 0;
         var current = new StepEvents { LockWait = "waiting for the docker test lock held by a test run", LockWaitSince = start };
         var test = new StepPollEvents(() =>
@@ -956,23 +957,24 @@ public sealed class TestRunTests : IDisposable
             return current;
         }, countsLockWait: true);
 
-        test.LockWaited(start.AddMinutes(10)).Should().Be(TimeSpan.Zero, "nothing was polled yet");
+        test.LockWaited(start.AddMinutes(10), ceiling).Should().Be(TimeSpan.Zero, "nothing was polled yet");
         reads.Should().Be(0);
 
         test.Poll()!.LockWait.Should().NotBeNull();
-        test.LockWaited(start.AddMinutes(10)).Should().Be(TimeSpan.FromMinutes(10));
-        test.LockWaited(start.AddMinutes(11)).Should().Be(TimeSpan.FromMinutes(11));
+        test.LockWaited(start.AddMinutes(10), ceiling).Should().Be(TimeSpan.FromMinutes(10));
+        test.LockWaited(start.AddMinutes(11), ceiling).Should().Be(TimeSpan.FromMinutes(11));
+        test.LockWaited(start.AddHours(9), ceiling).Should().Be(ceiling, "a wait that never ends counts at most the ceiling");
         reads.Should().Be(1, "the timeout check uses the poll's read");
 
         current = new StepEvents { LockWaitedSeconds = 1800 };
         test.Poll()!.LockWait.Should().BeNull("the step holds the lock now");
-        test.LockWaited(start.AddHours(2)).Should().Be(TimeSpan.FromSeconds(1800));
-        test.LockWaited(start.AddHours(3)).Should().Be(TimeSpan.FromSeconds(1800), "a finished wait no longer grows");
+        test.LockWaited(start.AddHours(2), ceiling).Should().Be(TimeSpan.FromSeconds(1800));
+        test.LockWaited(start.AddHours(3), ceiling).Should().Be(TimeSpan.FromSeconds(1800), "a finished wait no longer grows");
         reads.Should().Be(2, "one read per poll, also while the step holds the lock");
 
         var build = new StepPollEvents(null, countsLockWait: true);
         build.Poll().Should().BeNull("a step that is not a test run is not read");
-        build.LockWaited(start.AddHours(5)).Should().Be(TimeSpan.Zero);
+        build.LockWaited(start.AddHours(5), ceiling).Should().Be(TimeSpan.Zero);
 
         var noEvents = new StepPollEvents(() =>
         {
@@ -980,7 +982,8 @@ public sealed class TestRunTests : IDisposable
             return current;
         }, countsLockWait: false);
         noEvents.Poll();
-        noEvents.LockWaited(start.AddHours(5)).Should().Be(TimeSpan.Zero, "a step without events reports no lock wait");
+        reads.Should().Be(3, "a test step without lock events is still read once per poll, for the idle watchdog");
+        noEvents.LockWaited(start.AddHours(5), ceiling).Should().Be(TimeSpan.Zero, "a step without events reports no lock wait");
     }
 
     [Fact]
@@ -1143,7 +1146,8 @@ public sealed class TestRunTests : IDisposable
     ///     script: on a loaded machine pwsh may take longer to start than the idle limit, and that start is not what these
     ///     tests are about.
     /// </summary>
-    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null, bool rootBusy = false)
+    private sealed class QuietTestLauncher(string lane, double seconds, bool writeTestLog, bool busy = false, string? host = null, bool rootBusy = false,
+        bool lockWait = false, bool printResult = true)
         : IBuildLauncher
     {
         public List<int> Pids { get; } = [];
@@ -1169,6 +1173,12 @@ public sealed class TestRunTests : IDisposable
                 started.Add($$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","event":"testProjectStart","project":"A.Tests","docker":false,"noBuild":true}""");
             }
 
+            // lockWait: the run waits for the docker test lock from its start and writes nothing more (a hung waiter).
+            if (lockWait)
+            {
+                started.Add($$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","command":"Invoke-OctoTestRun","event":"lockWait","path":"/l","position":1,"queueLength":1,"owner":null}""");
+            }
+
             var json = FakePwsh.Ok("Invoke-OctoTestRun", Passed).Output.Trim();
             var steps = (int)Math.Ceiling(seconds / 0.2);
             // busy: silent, but a child process (as the test host is) works until the time is up (AB#9812). rootBusy: the pwsh
@@ -1186,8 +1196,8 @@ public sealed class TestRunTests : IDisposable
                 ..started.Select(e => $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(e)} + [char]10)"),
                 $"[void][IO.Directory]::CreateDirectory({TestProcess.PwshLiteral(run)})",
                 wait,
-                ..json.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => $"[Console]::Out.WriteLine({TestProcess.PwshLiteral(l.TrimEnd('\r'))})"),
-                "exit 0"
+                ..(printResult ? json.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => $"[Console]::Out.WriteLine({TestProcess.PwshLiteral(l.TrimEnd('\r'))})") : []),
+                printResult ? "exit 0" : "exit 3"
             ]);
             var launcher = new DetachedBuildLauncher(_ => TestProcess.PwshCommand(script));
             var launched = launcher.Start(launch);
@@ -1254,6 +1264,42 @@ public sealed class TestRunTests : IDisposable
         var forced = activity.Last(force: true);
         forced.Should().NotBeNull("a forced scan reads the folder now");
         activity.Last().Should().Be(forced, "the forced scan is the new cached value");
+    }
+
+    [Fact]
+    public async Task A_test_step_that_hangs_while_it_waits_for_the_lock_still_ends_at_its_timeout_plus_the_capped_lock_wait()
+    {
+        // The cmdlet writes lockWait and then nothing for 60 s (a hung waiter). The idle watchdog rests while a run waits for
+        // the lock and lock wait does not count against the timeout - but only up to the timeout again, so the step ends
+        // after about 2 x 2 s instead of running until the process gives up.
+        var launcher = new QuietTestLauncher(_checkout.Lane, 60, writeTestLog: false, lockWait: true);
+        var queue = Create(launcher: launcher, testTimeout: TimeSpan.FromSeconds(2));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be("failed", "a step stuck in its lock wait is bounded ({0})", done.Outcome?.Summary);
+        done.Outcome!.FailedStep.Should().Be("timeout");
+        done.Outcome.Summary.Should().StartWith("timed out after", "the overall timeout ended it, not the idle watchdog");
+        clock.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(45), "the step does not wait for its 60 s process");
+    }
+
+    [Fact]
+    public async Task A_test_step_whose_process_dies_while_it_waits_for_the_lock_ends_at_once()
+    {
+        // The run waits for the lock and its process exits without a result: the step ends with the process, not at the
+        // (here 1 h) timeout.
+        var launcher = new QuietTestLauncher(_checkout.Lane, 1, writeTestLog: false, lockWait: true, printResult: false);
+        var queue = Create(launcher: launcher, testTimeout: TimeSpan.FromHours(1));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
+        var done = await WaitAsync(queue, job.Id);
+
+        done.State.Should().Be("failed", "a run without a result failed ({0})", done.Outcome?.Summary);
+        done.Outcome!.FailedStep.Should().NotBe("timeout", "the dead process ended the step, no timeout");
+        clock.Elapsed.Should().BeLessThan(TimeSpan.FromMinutes(2));
     }
 
     [Fact]

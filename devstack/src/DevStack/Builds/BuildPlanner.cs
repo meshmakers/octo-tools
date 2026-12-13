@@ -345,7 +345,10 @@ public sealed class BuildQueueOptions
     public TimeSpan RangeTimeout { get; init; } = TimeSpan.FromHours(2);
     public TimeSpan AllTimeout { get; init; } = TimeSpan.FromHours(3);
 
-    /// <summary>A test run, the wait for the machine-wide test lock included.</summary>
+    /// <summary>
+    ///     A test run. Its wait for the machine-wide test lock does not count, up to the same length again: a test run ends
+    ///     at the latest after twice this time.
+    /// </summary>
     public TimeSpan TestTimeout { get; init; } = TimeSpan.FromHours(3);
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(20);
 

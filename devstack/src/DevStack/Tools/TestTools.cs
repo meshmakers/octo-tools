@@ -153,7 +153,7 @@ public sealed class TestTools(BuildQueue queue, LongOperations? operations = nul
         "moves - waiting runs take the lock in request order, and the run gives up (failedStep lock, naming the holder) only when the " +
         "holder is overdue, i.e. held the lock longer than its max hold time (default 3 h); 0 = fail at once when the lock is taken or " +
         "other runs wait; above 0 = at most that many seconds. Time spent waiting for the lock does not count against the run's 3 h " +
-        "timeout. Needs an octo-tools with the lock queue.";
+        "timeout, up to 3 h of waiting (a run ends after 6 h at the latest). Needs an octo-tools with the lock queue.";
 
     private const string DockerMemoryDescription =
         "Opt-in memory limit for every container the tests start, e.g. '4g'; the cmdlet sets none by default ('0' sets none too). Unsafe for " +

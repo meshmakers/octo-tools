@@ -537,7 +537,7 @@ internal static class BuildLogPoller
 /// <summary>
 ///     The events of a running step as its watch loop sees them in one poll: a test step's events file is read once per
 ///     poll (<see cref="Poll"/>), and the lock wait that does not count against the step's overall timeout
-///     (<see cref="LockWaited"/>) comes from that read - the timeout check adds no read of its own, and a step that is
+///     (<see cref="LockWaited"/>, at most the timeout again) comes from that read - the timeout check adds no read of its own, and a step that is
 ///     not a test run is never read here.
 /// </summary>
 internal sealed class StepPollEvents
@@ -561,7 +561,15 @@ internal sealed class StepPollEvents
         return _last;
     }
 
-    /// <summary>The time the step waited for the docker test lock up to <paramref name="now"/>, from the last poll's events.</summary>
-    public TimeSpan LockWaited(DateTimeOffset now) =>
-        _countsLockWait && _last is { } events ? BuildEventReader.LockWaited(events, now) : TimeSpan.Zero;
+    /// <summary>
+    ///     The time the step waited for the docker test lock up to <paramref name="now"/>, from the last poll's events, at
+    ///     most <paramref name="ceiling"/>: the lock wait the step's overall timeout leaves out. The ceiling keeps every step
+    ///     bounded - a cmdlet that hangs after its lockWait event (the idle watchdog rests while a run waits for the lock)
+    ///     or a holder that recorded a huge max hold time cannot keep the step running for ever.
+    /// </summary>
+    public TimeSpan LockWaited(DateTimeOffset now, TimeSpan ceiling)
+    {
+        var waited = _countsLockWait && _last is { } events ? BuildEventReader.LockWaited(events, now) : TimeSpan.Zero;
+        return waited > ceiling ? ceiling : waited;
+    }
 }

@@ -286,7 +286,8 @@ public sealed partial class BuildQueue
 
             var now = DateTimeOffset.Now;
             var events = polled.Poll();
-            if (now - started - polled.LockWaited(now) > step.Spec.Timeout)
+            // Lock wait does not count against the timeout, but at most the timeout again: a test step ends after 2 x Timeout.
+            if (now - started - polled.LockWaited(now, step.Spec.Timeout) > step.Spec.Timeout)
             {
                 await TerminateAsync();
                 return Ended(timedOut: true);
