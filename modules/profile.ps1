@@ -93,6 +93,19 @@ Import-Module "$modulePath/Test-OctoEncryption.psm1"
 Import-Module "$modulePath/OctoAgentDocs.Common.psm1"
 Import-Module "$modulePath/Test-OctoAgentDocs.psm1"
 Import-Module "$modulePath/Initialize-OctoAgentDocs.psm1"
+
+# The PM checkout is optional and may live beside octo-tools or under main.
+foreach ($relativePath in @(
+    'octo-claude-pm/scripts/CodexRoles.psm1'
+    'main/octo-claude-pm/scripts/CodexRoles.psm1'
+    'branches/main/octo-claude-pm/scripts/CodexRoles.psm1'
+)) {
+    $codexRolesModule = Join-Path $rootPath $relativePath
+    if (Test-Path -LiteralPath $codexRolesModule -PathType Leaf) {
+        Import-Module $codexRolesModule
+        break
+    }
+}
 Import-Module "$modulePath/Stop-Octo.psm1"
 Import-Module "$modulePath/Start-OctoInfrastructure.psm1"
 Import-Module "$modulePath/Stop-OctoInfrastructure.psm1"
