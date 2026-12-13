@@ -842,7 +842,8 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   the lock file. `lockTimeoutSeconds` of `lane_test` / `base_test` sets the cmdlet's `-lockTimeoutSeconds` (-1 = as
   long as the queue moves, the default of an octo-tools with the queue; refused by an older one). Time spent waiting
   for the lock does not count against the run's 3 h timeout, up to 3 h of waiting: a test run ends after 6 h at the
-  latest, also when its cmdlet hangs while it waits. `test_lock` returns `Get-OctoTestLock` (locked, stale,
+  latest, also when its cmdlet hangs while it waits; a run ended while it still waits reports `failedStep: lock` and
+  names the holder, its queue place and how long it waited. `test_lock` returns `Get-OctoTestLock` (locked, stale,
   overdue, maxHoldSeconds, owner with `endCommand`, and `queue`, owner and queue entries in lane words).
 - **Selection**: `tests.selection` says what the run runs - the projects it names (or every test project), its
   `filter`, `rerunFailed`, or every test - in .NET test projects without the slow categories, unless `includeSlow` or

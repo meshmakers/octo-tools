@@ -1271,18 +1271,36 @@ public sealed class TestRunTests : IDisposable
     {
         // The cmdlet writes lockWait and then nothing for 60 s (a hung waiter). The idle watchdog rests while a run waits for
         // the lock and lock wait does not count against the timeout - but only up to the timeout again, so the step ends
-        // after about 2 x 2 s instead of running until the process gives up.
+        // after about 2 x 3 s instead of running until the process gives up, and it is reported as a lock timeout.
         var launcher = new QuietTestLauncher(_checkout.Lane, 60, writeTestLog: false, lockWait: true);
-        var queue = Create(launcher: launcher, testTimeout: TimeSpan.FromSeconds(2));
+        var timeout = TimeSpan.FromSeconds(3);
+        var queue = Create(launcher: launcher, testTimeout: timeout);
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
         var job = await queue.EnqueueAsync(Tests("octo-a"), Ct);
         var done = await WaitAsync(queue, job.Id);
 
         done.State.Should().Be("failed", "a step stuck in its lock wait is bounded ({0})", done.Outcome?.Summary);
-        done.Outcome!.FailedStep.Should().Be("timeout");
-        done.Outcome.Summary.Should().StartWith("timed out after", "the overall timeout ended it, not the idle watchdog");
+        done.Outcome!.FailedStep.Should().Be("lock", "the run still waited for the lock: a lock timeout, not a test failure");
+        done.Outcome.Summary.Should().StartWith("still waiting for the docker test lock held by another test run (position 1 of 1 in the queue)");
+        clock.Elapsed.Should().BeGreaterThan(timeout * 1.5, "the lock wait (its ts is the launch) is left out of the timeout, up to the cap");
         clock.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(45), "the step does not wait for its 60 s process");
+    }
+
+    [Fact]
+    public void A_lock_timeout_names_the_holder_the_wait_and_the_whole_run()
+    {
+        var start = DateTimeOffset.Parse("2026-12-12T20:00:00+01:00", System.Globalization.CultureInfo.InvariantCulture);
+        var events = new StepEvents
+        {
+            LockWait = "Invoke-OctoTestRun of ab10903 octo-identity-services (since 20:28)", LockWaitSince = start.AddMinutes(5),
+            LockPosition = 2, LockQueueLength = 4
+        };
+
+        BuildQueue.LockTimeoutSummary(TimeSpan.FromHours(3), start, events, events.LockWait, start.AddHours(6)).Should().Be(
+            "still waiting for the docker test lock held by Invoke-OctoTestRun of ab10903 octo-identity-services (since 20:28) " +
+            "(position 2 of 4 in the queue) after 355 min of waiting and 360 min in all; the test step leaves out at most 180 min " +
+            "of lock wait from its 180 min timeout - the run was terminated while it waited");
     }
 
     [Fact]

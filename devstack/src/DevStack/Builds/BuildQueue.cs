@@ -1224,6 +1224,27 @@ public sealed partial class BuildQueue : IBuildGuard
         return StepResult.From(await _pwsh.RunAsync(octoTools, body, options, token));
     }
 
+    /// <summary>
+    ///     The outcome of a test step the daemon ended while it still waited for the docker test lock: who holds the lock,
+    ///     how long the run waited and how long it ran in all.
+    /// </summary>
+    internal static string LockTimeoutSummary(TimeSpan timeout, DateTimeOffset? startedAt, StepEvents events, string holder, DateTimeOffset now)
+    {
+        var waited = BuildEventReader.LockWaited(events, now);
+        var ran = startedAt is { } started ? now - started : (TimeSpan?)null;
+        var place = events.LockPosition is { } position
+            ? $" (position {position}{(events.LockQueueLength is { } length && length >= position ? $" of {length}" : "")} in the queue)"
+            : "";
+        return $"still waiting for the docker test lock held by {holder}{place} after {waited.TotalMinutes:0} min of waiting" +
+               (ran is { } total ? $" and {total.TotalMinutes:0} min in all" : "") +
+               $"; the test step leaves out at most {timeout.TotalMinutes:0} min of lock wait from its " +
+               $"{timeout.TotalMinutes:0} min timeout - the run was terminated while it waited";
+    }
+
+    /// <summary>The lock wait a timed-out test step had left out of its timeout, as a note for the outcome ("" when none).</summary>
+    private static string LockWaitNote(StepEvents events) =>
+        events.LockWaitedSeconds >= 60 ? $" of work after {events.LockWaitedSeconds / 60:0} min waiting for the docker test lock" : "";
+
     /// <summary>Reads the step's last state, decides success (cmdlet JSON AND exit code), records durations and snapshots errors.</summary>
     private void FinalizeStep(BuildJob job, StepRun step, StepResult result)
     {
@@ -1255,6 +1276,14 @@ public sealed partial class BuildQueue : IBuildGuard
             success = false;
             summary = "canceled while running";
         }
+        else if (result.TimedOut && step.Spec.Kind == BuildKind.Test && events.LockWait is { } holder)
+        {
+            // The step timeout ended a run that still waited for the docker test lock (its lock wait reached the cap, or
+            // the cmdlet hung while it waited): a lock timeout that names the holder, not a test failure.
+            success = false;
+            failedStep = "lock";
+            summary = LockTimeoutSummary(step.Spec.Timeout, step.StartedAt, events, holder, DateTimeOffset.Now);
+        }
         else if (result.TimedOut || result.IdleTimedOut)
         {
             success = false;
@@ -1262,7 +1291,7 @@ public sealed partial class BuildQueue : IBuildGuard
             failedStep = "timeout";
             summary = result.IdleTimedOut
                 ? IdleSummary(job, step)
-                : $"timed out after {step.Spec.Timeout.TotalMinutes:0} min; the build was terminated";
+                : $"timed out after {step.Spec.Timeout.TotalMinutes:0} min{LockWaitNote(events)}; the build was terminated";
         }
         else if (result.ExitCode == null)
         {
