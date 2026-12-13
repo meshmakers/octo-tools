@@ -1173,10 +1173,13 @@ public sealed class TestRunTests : IDisposable
                 started.Add($$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","event":"testProjectStart","project":"A.Tests","docker":false,"noBuild":true}""");
             }
 
-            // lockWait: the run waits for the docker test lock from its start and writes nothing more (a hung waiter).
+            // lockWait: the run waits for the docker test lock from its launch and writes nothing more (a hung waiter). The
+            // plan and lockWait events are written here, before the process starts, not by the pwsh script: on a loaded
+            // machine pwsh may start later than a test's short step timeout, and that start is not what these tests are about.
             if (lockWait)
             {
-                started.Add($$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","command":"Invoke-OctoTestRun","event":"lockWait","path":"/l","position":1,"queueLength":1,"owner":null}""");
+                var waiting = $$"""{"schemaVersion":1,"ts":"{{DateTimeOffset.UtcNow:O}}","command":"Invoke-OctoTestRun","event":"lockWait","path":"/l","position":1,"queueLength":1,"owner":null}""";
+                File.AppendAllText(events, plan + "\n" + waiting + "\n");
             }
 
             var json = FakePwsh.Ok("Invoke-OctoTestRun", Passed).Output.Trim();
@@ -1192,7 +1195,7 @@ public sealed class TestRunTests : IDisposable
                     ? burn
                     : $"for ($i = 0; $i -lt {steps}; $i++) {{ Start-Sleep -Milliseconds 200 }}";
             var script = string.Join("; ", [
-                $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(plan)} + [char]10)",
+                ..(lockWait ? Array.Empty<string>() : [$"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(plan)} + [char]10)"]),
                 ..started.Select(e => $"[IO.File]::AppendAllText({TestProcess.PwshLiteral(events)}, {TestProcess.PwshLiteral(e)} + [char]10)"),
                 $"[void][IO.Directory]::CreateDirectory({TestProcess.PwshLiteral(run)})",
                 wait,
