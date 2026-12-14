@@ -24,13 +24,20 @@ spec:
           volumeMounts:
             - { name: definitions, mountPath: /etc/rabbitmq/conf.d/20-octo-definitions.conf, subPath: 20-octo-definitions.conf, readOnly: true }
             - { name: definitions, mountPath: /etc/rabbitmq/octo-definitions.json, subPath: definitions.json, readOnly: true }
+          # A TCP probe on the AMQP port, not an exec probe: `rabbitmq-diagnostics -q ping` starts a
+          # whole Erlang VM (about 5 CPU seconds) every period and kept an idle cluster at about half
+          # a core. The kubelet's TCP connect costs nothing in the pod. It still catches a stopped
+          # broker: `rabbitmqctl stop_app` or a crashed node closes 5672, and the pod goes NotReady
+          # after two failed periods (about 10 s). Not caught: a broker that keeps the port open but
+          # hangs. Details: kubernetes/README.md, "Infrastructure probes".
           readinessProbe:
-            exec: { command: ["rabbitmq-diagnostics", "-q", "ping"] }
+            tcpSocket: { port: 5672 }
             initialDelaySeconds: 15
-            periodSeconds: 10
-            # Same reasoning as mongodb.yaml: without timeoutSeconds this exec probe gets 1 s.
-            # Measured ~0.3 s idle, so a loaded host cuts off a healthy broker and takes it out of
-            # the Service endpoints.
+            periodSeconds: 5
+            failureThreshold: 2
+            # Never shorter than 5 s: with the 1 s default a saturated host once cut off a healthy
+            # broker and took it out of the Service endpoints. A TCP connect is answered by the
+            # kernel from the listen backlog and needs far less even under load; the headroom stays.
             timeoutSeconds: 5
       volumes:
         - name: definitions

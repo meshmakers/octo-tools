@@ -255,6 +255,38 @@ Persistence: objects survive a restart of the store pod (PVC); they do not survi
 `Uninstall-OctoKubernetes`. The staged objects are working files of a dump or restore run, not a backup.
 Remove only the store (destructive for the staged objects): `Uninstall-OctoKubernetesS3Store`.
 
+### Infrastructure probes
+
+The infrastructure keeps running while no service does, so its probes are what an idle cluster pays for.
+Every workload in `infra/` has a readiness probe and none has a liveness or startup probe:
+
+| Workload | Probe | Period / failures / timeout |
+|---|---|---|
+| `rabbitmq` | `tcpSocket` 5672 (AMQP) | 5 s / 2 / 5 s |
+| `mongodb` | `tcpSocket` 27017 | 5 s / 2 / 5 s |
+| `cratedb` | `httpGet /` on 4200 | 10 s / 3 (default) / 1 s (default) |
+| `seaweedfs` | `tcpSocket` 8333 (the S3 port answers 403 to unsigned requests) | 10 s / 3 (default) / 1 s (default) |
+
+**Why TCP and not exec.** RabbitMQ and MongoDB used exec probes (`rabbitmq-diagnostics -q ping`,
+`mongosh --eval ping`). Each run starts a runtime in the pod: an Erlang VM of about 5 CPU seconds, a
+Node.js process. Every 10 s that kept an idle kind node at about 0.74 core (cgroup of the node container,
+3 x 20 s), about 0.55 core of it for the two probes alone. With TCP probes the same node idled at about
+0.19 core; the rest is the cluster itself (seaweedfs, API server, etcd, CrateDB). A TCP probe is a
+connect by the kubelet: nothing starts in the pod.
+
+**What they still catch.** A stopped broker or database closes its port: `rabbitmqctl stop_app` or a
+crashed node closes 5672, a mongod that crashes restarts the container (it is the main process) and
+refuses 27017 meanwhile. A refused connect fails at once, so the pod leaves the Service endpoints after
+two failed periods, about 10 s, and local services fail visibly instead of hanging. Not caught: a process
+that keeps the port open but no longer answers. The exec probes caught that; for a local development
+cluster that is the accepted trade for the idle cost.
+
+**Why 5 s timeout and two failures.** With the default timeout of 1 s the former exec probes cut off a
+healthy database and broker while the host was saturated: the pod left the endpoints and every client saw
+END_OF_STREAM at once. A TCP connect is answered by the kernel from the listen backlog and needs far less,
+but the 5 s headroom stays, and one lost probe alone never takes a pod out. `tests/KubernetesInfraProbes.Tests.ps1`
+pins the probe type, the timeout and the detection time.
+
 ## Prerequisites
 
 On PATH: `kind` (v0.31+), `kubectl`, `helm` (v3), `docker` (daemon running), `openssl`,
