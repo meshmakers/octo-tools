@@ -181,6 +181,43 @@ public sealed class SlotTests : IDisposable
     }
 
     [Fact]
+    public async Task A_slot_start_creates_the_secret_file_of_a_service_once_and_shows_only_its_path()
+    {
+        // AB#11159: the AI service's MCP client secret of a lane stack - a secretFile row scoped to the service.
+        var (supervisor, _, _, _) = Create(extra: """
+                                                  slotDerivations:
+                                                    rows:
+                                                      - id: sleeperSecret
+                                                        keys: [OCTO_SLEEPER__CLIENTSECRETFILE]
+                                                        value: "{filesDir}/client-secret"
+                                                        services: [sleeper]
+                                                        secretFile: true
+                                                  """);
+        var file = Path.Combine(_checkout.StateDirectory, "slots", "second", "services", "sleeper", "client-secret");
+
+        var first = await Start(supervisor, "a", "second");
+        var secret = File.ReadAllText(file);
+        await supervisor.StopServicesAsync("a", null, CancellationToken.None, "second");
+        var again = await Start(supervisor, "a", "second");
+
+        first.Notes.Should().Contain(n => n.Contains(file) && n.Contains("secret file"));
+        again.Notes.Should().NotContain(n => n.Contains("created the secret file"), "the second start reuses the file");
+        File.ReadAllText(file).Should().Be(secret);
+        first.Notes.Concat(first.Warnings).Concat(again.Notes).Concat(again.Warnings).Should().NotContain(n => n.Contains(secret));
+        File.ReadAllText(again.Status.Services.Single().LogFile).Should().NotContain(secret);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.GetUnixFileMode(file).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        else
+        {
+            SlotOperations.OwnerOnlyProblem(file).Should().BeNull();
+        }
+
+        await supervisor.StopServicesAsync("a", null, CancellationToken.None, "second");
+    }
+
+    [Fact]
     public async Task Frontends_stay_in_the_default_slot()
     {
         var (supervisor, _, _, _) = Create("""

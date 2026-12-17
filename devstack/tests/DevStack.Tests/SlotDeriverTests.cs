@@ -322,4 +322,78 @@ public sealed class SlotDeriverTests
         config.EffectiveSlotDerivations.Rows.Should().Contain(r => r.Id == "systemDatabase");
         ConfigStore.Serialize(config).Should().NotContain("OctoSystem_{slot.prefix}", "the effective table is never written into the file");
     }
+
+    [Fact]
+    public void The_AI_service_of_a_slot_talks_to_the_slots_MCP_service_with_its_own_client_secret_file()
+    {
+        // AB#11159: the AI service of a lane stack used the shared stack's (or a user-secret ngrok) MCP URL and had no
+        // AiMcpAuth client, so knowledge pages and agent conversations failed there.
+        var config = DefaultConfig();
+
+        var derived = SlotDeriver.Apply(config, Second, SlotDir);
+        var secretFile = $"{SlotDir}/services/aiServices/aimcpauth-client-secret";
+        var plan = ServicePlanner.Plan(derived.Config, Context(derived.Config), "aiServices", null,
+            ServicePlanner.StackEnv(derived.Config, ["aiServices", "mcpServices"], new Dictionary<string, string?>(), derived.Env,
+                new Dictionary<string, string?>()));
+
+        plan.Env.Should().Contain("OCTO_KNOWLEDGEPLATFORMUPDATES__MCPSERVERURL", "https://localhost:5117", "the slot's MCP service (5017 + 100)")
+            .And.Contain("OCTO_AGENTRUNNER__MCPBASEURL", "https://localhost:5117")
+            .And.Contain("OCTO_AI__OCTOMESHMCPSERVICEURL", "https://localhost:5117")
+            .And.Contain("OCTO_AIMCPAUTH__CLIENTID", "octo-ai-adapter")
+            .And.Contain("OCTO_AIMCPAUTH__CLIENTSECRETFILE", secretFile)
+            .And.NotContainKey("OCTO_AIMCPAUTH__CLIENTSECRET", "only the path of the secret reaches the service");
+        derived.Rows.Should().ContainSingle(r => r.SecretFile).Which.Should().Match<SlotDerivedRow>(r =>
+            r.Id == "aiMcpClientSecretFile" && r.Value == secretFile && r.Isolate && r.Services!.SequenceEqual(new[] { "aiServices" }));
+        foreach (var other in derived.Config.Services.Where(s => s.Key != "aiServices"))
+        {
+            other.Value.Env.Keys.Should().NotContain(k => k.StartsWith("OCTO_AIMCPAUTH__") || k == "OCTO_AGENTRUNNER__MCPBASEURL" ||
+                                                          k == "OCTO_KNOWLEDGEPLATFORMUPDATES__MCPSERVERURL", $"{other.Key} does not read them");
+        }
+
+        var main = SlotDeriver.Apply(config, SlotInfo.Default, SlotDir);
+        main.Config.Services["aiServices"].Env.Keys.Should().NotContain(k => k.StartsWith("OCTO_AIMCPAUTH__"), "the shared stack derives nothing");
+    }
+
+    [Fact]
+    public void Platform_services_announce_the_slots_AI_and_MCP_URLs_only_when_those_services_run()
+    {
+        // AB#11159 AC 3: Studio reads aiServices and mcpServices from platform services' _configuration.
+        var config = DefaultConfig();
+        var derived = SlotDeriver.Apply(config, Second, SlotDir);
+
+        var withAi = ServicePlanner.StackEnv(derived.Config, ["platformServices", "aiServices", "mcpServices"], new Dictionary<string, string?>(),
+            derived.Env, new Dictionary<string, string?>());
+        var withoutAi = ServicePlanner.StackEnv(derived.Config, ["platformServices"], new Dictionary<string, string?>(), derived.Env,
+            new Dictionary<string, string?>());
+
+        withAi.Should().Contain("OCTO_PLATFORMSERVICES__AISERVICESURL", "https://localhost:5119").And.Contain("OCTO_PLATFORMSERVICES__MCPSERVICEURL",
+            "https://localhost:5117");
+        withoutAi.Should().NotContainKey("OCTO_PLATFORMSERVICES__AISERVICESURL").And.NotContainKey("OCTO_PLATFORMSERVICES__MCPSERVICEURL");
+    }
+
+    [Theory]
+    [InlineData("/etc/secret")]
+    [InlineData("{slotDir}/../outside")]
+    [InlineData("relative/secret")]
+    public void A_secret_file_row_must_name_a_file_inside_the_slots_folder(string value)
+    {
+        var yaml = $$"""
+                     services:
+                       web:
+                         repo: r
+                     slotDerivations:
+                       rows:
+                         - id: webSecret
+                           keys: [OCTO_WEB__SECRETFILE]
+                           value: "{{value}}"
+                           services: [web]
+                           secretFile: true
+                     """;
+
+        var parse = () => ConfigStore.Parse(yaml);
+
+        parse.Should().Throw<InvalidOperationException>().WithMessage("*slotDerivations row 'webSecret'*inside the slot's folder*");
+        ConfigStore.Parse(yaml.Replace(value, "{filesDir}/web-secret")).EffectiveSlotDerivations.Rows
+            .Should().Contain(r => r.Id == "webSecret" && r.SecretFile);
+    }
 }

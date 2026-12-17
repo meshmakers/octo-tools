@@ -574,6 +574,8 @@ slotOptions:
 # offset), {slotDir} (<state folder>/slots/<name>), {service} (rows with services). keys: environment keys, "@name"
 # for a shared key list (@instancePrefix, @authority). services: write the value into those services (and their
 # instances) only. isolate: the value names data of the slot and must differ from every other running slot.
+# secretFile: the value is a file inside the slot's folder ({slotDir}/..., {filesDir}/...) that the daemon creates
+# once with a random secret, owner-only (mode 600), before a service of the row starts; only the path is passed.
 # Explicit values win: settings, profile/stack_start env and service env override a derived value.
 slotDerivations:
   portShift: true
@@ -669,6 +671,28 @@ slotDerivations:
     - id: aiWorkspaceMcpUrl
       keys: [OCTO_AIWORKSPACE__MCPSERVERURL]
       value: "http://localhost:{port.mcpServices.http}/mcp"
+    # ---- AI service -> the slot's MCP service (AB#11159) ----
+    # The knowledge content check, the platform page updates and the agent runs read these keys before
+    # Ai:OctoMeshMcpServiceUrl; the AI service adds the developer's user-secrets after the OCTO_ variables, so a user-secret
+    # Ai:OctoMeshMcpServiceUrl (an ngrok URL) beats the mcpUrl row above - but not these two.
+    - id: aiMcpUrls
+      keys: [OCTO_KNOWLEDGEPLATFORMUPDATES__MCPSERVERURL, OCTO_AGENTRUNNER__MCPBASEURL]
+      value: "https://localhost:{port.mcpServices.https}"
+      services: [aiServices]
+    # The AI service's MCP client (AiMcpAuth): the service registers it itself in the slot's identity (system tenant and
+    # every AI tenant) from client id and secret, so the token mint and the on-behalf-of exchange of agent runs work.
+    # The secret is a file of the slot, created once owner-only (secretFile) and reused on every start; only its path
+    # reaches the service.
+    - id: aiMcpClientId
+      keys: [OCTO_AIMCPAUTH__CLIENTID]
+      value: octo-ai-adapter
+      services: [aiServices]
+    - id: aiMcpClientSecretFile
+      keys: [OCTO_AIMCPAUTH__CLIENTSECRETFILE]
+      value: "{filesDir}/aimcpauth-client-secret"
+      services: [aiServices]
+      secretFile: true
+      isolate: true
     # ---- CK methods ----
     # The communication controller keeps its CK method validation (Methods:ValidateRegistrations, default true) in every
     # slot: without it no registration gets its definition and the controller refuses every call with METHOD_FORBIDDEN

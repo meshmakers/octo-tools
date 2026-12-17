@@ -224,6 +224,14 @@ public sealed class SlotDerivationRow
     /// <summary>The value names data of the slot: it must differ from the value of every other running slot.</summary>
     public bool Isolate { get; set; }
 
+    /// <summary>
+    ///     The value is the path of a secret file inside the slot's folder ({slotDir} / {filesDir}): before a service that gets
+    ///     the row starts, the daemon creates the file once with a random secret, readable by the owner only (mode 600), and
+    ///     keeps it for later starts. Only the path goes into the environment; the content is never shown
+    ///     (<see cref="Runtime.SlotSecretFiles"/>).
+    /// </summary>
+    public bool SecretFile { get; set; }
+
     /// <summary>Removes a built-in row of the same id (user file only).</summary>
     public bool Disabled { get; set; }
 }

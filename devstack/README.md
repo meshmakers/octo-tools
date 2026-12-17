@@ -1117,10 +1117,30 @@ the slot's index:
 - The derivation is data: `slotDerivations` in the built-in default (`--print-default-config`). A row has `id`, `keys`
   (environment keys, `@instancePrefix`/`@authority` for the shared key lists of `SettingsMap`), `value` with placeholders
   (`{slot.prefix}`, `{port.identityServices.https}`, `{shift:4200}`, `{slotDir}`, ...), optional `services` (write into
-  those services and their instances only), `when` (`slot.index > 1`) and `isolate`. Rows in your `devstack.yaml` replace
+  those services and their instances only), `when` (`slot.index > 1`), `isolate` and `secretFile` (below). Rows in your `devstack.yaml` replace
   built-in rows of the same id (`disabled: true` removes one); a new devstack.yaml does not copy the table, so new rows
   reach you. Explicit values always win: settings, profile/`stack_start` env and service env beat a derived value, and a
   derived value beats env provider output (e.g. the S3 store's artifact prefix).
+- **AI and MCP in a lane stack** (AB#11159): the AI service of a slot talks to the slot's own MCP service and has its own
+  MCP client. `mcpUrl` sets `Ai:OctoMeshMcpServiceUrl` for every service; `aiMcpUrls` sets
+  `KnowledgePlatformUpdates:McpServerUrl` and `AgentRunner:McpBaseUrl` of `aiServices` to the slot's MCP port - the
+  knowledge content check, the platform page updates and the agent runs read these first. They matter because the AI
+  service reads the developer's user-secrets after the `OCTO_` variables: a user-secret `Ai:OctoMeshMcpServiceUrl` (an
+  ngrok URL) beats `mcpUrl`, but not these two. `aiMcpClientId` and `aiMcpClientSecretFile` set
+  `AiMcpAuth:ClientId=octo-ai-adapter` and `AiMcpAuth:ClientSecretFile=<state>/slots/<slot>/services/aiServices/aimcpauth-client-secret`;
+  the AI service registers that client itself in the slot's identity (system tenant and every AI tenant), so the MCP token
+  mint, the knowledge page save and the on-behalf-of exchange of an agent conversation work without overrides. Studio
+  learns the slot's AI and MCP URLs from platform services' `_configuration`: `aiServices` and `mcpServices` announce
+  them (`announceEnv`, shifted to the slot's ports) to every service of a start in which they run; started later on their
+  own, the start says which services to restart (platformServices).
+- **Secret files** (`secretFile: true` on a row): the value names a file inside the slot's folder (`{slotDir}/...` or
+  `{filesDir}/...`; a row pointing elsewhere is refused when the configuration loads). Before a service of the row starts,
+  the daemon creates the file once with 32 random bytes (base64url), readable and writable by the owner only (mode 600;
+  on Windows a new file of the current user), and reuses it on every later start - a restart keeps the registered client.
+  An existing file that others can read, or an empty one, stops that service's start with a message naming the path;
+  delete it to get a new secret. Only the path goes into the service's environment (and `service_env` masks the key); the
+  content is never logged or returned. A value you set yourself for the key outside the slot's folder is left alone. The
+  file goes with the slot's folder when the lane is removed.
 - CK method rows: no slot switches the communication controller's CK method validation off (`Methods:ValidateRegistrations`
   keeps its default `true`; without it every CK method call of the controller fails with `METHOD_FORBIDDEN`). The
   controller starts after the asset repository, which installs System.Communication into the slot's system tenant.
