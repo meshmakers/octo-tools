@@ -466,6 +466,9 @@ internal static class ServerInstructions
         "when the lane does not hold Studio) on the lane's own port with the lane's backend URLs and its OIDC client in the lane's identity; " +
         "a lane that changes octo-frontend-libraries adds Studio as a consumer (lane_add_repo(owner, lane, repo='octo-frontend-refinery-studio', " +
         "role='consumer')), and lane_build builds the libraries before Studio. " +
+        "AI in a lane stack: aiServices uses the lane's mcpServices (knowledge page saves, agent conversations) with its own MCP client " +
+        "octo-ai-adapter, whose secret is an owner-only file of the lane's slot that only the service reads; start aiServices and mcpServices " +
+        "together with platformServices so Studio sees them. " +
         "A start that names services (stack_start services=[...], service_start) brings their startAfter dependencies that do not run yet " +
         "(added names them), so services=['platformServices'] is enough. " +
         "UC-A, a lane's service in the shared stack: lane_build, then take the shared stack's lease (lease_status; lease_acquire(owner, session, " +

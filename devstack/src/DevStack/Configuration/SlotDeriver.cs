@@ -4,7 +4,8 @@ using System.Text.RegularExpressions;
 namespace Meshmakers.Octo.DevStack.Configuration;
 
 /// <summary>A rendered derivation row of a slot (what stack_list and the tests show).</summary>
-public sealed record SlotDerivedRow(string Id, IReadOnlyList<string> Keys, string Value, IReadOnlyList<string>? Services, bool Isolate);
+public sealed record SlotDerivedRow(string Id, IReadOnlyList<string> Keys, string Value, IReadOnlyList<string>? Services, bool Isolate,
+    bool SecretFile = false);
 
 /// <summary>
 ///     What a slot changes in a start: <see cref="Config"/> is the materialized configuration with every port shifted and the
@@ -91,7 +92,7 @@ public static partial class SlotDeriver
                         }
                     }
 
-                    rows.Add(new SlotDerivedRow(row.Id, keys, shown ?? Render(row.Value, config, slot, slotDir, scope[0]), targets, row.Isolate));
+                    rows.Add(new SlotDerivedRow(row.Id, keys, shown ?? Render(row.Value, config, slot, slotDir, scope[0]), targets, row.Isolate, row.SecretFile));
                 }
                 else
                 {
@@ -101,7 +102,7 @@ public static partial class SlotDeriver
                         env[key] = value;
                     }
 
-                    rows.Add(new SlotDerivedRow(row.Id, keys, value, null, row.Isolate));
+                    rows.Add(new SlotDerivedRow(row.Id, keys, value, null, row.Isolate, row.SecretFile));
                 }
             }
             catch (NotApplicableException e)
@@ -442,7 +443,12 @@ public static partial class SlotDeriver
                 // A scope or placeholder naming a service this file does not configure (removed by the developer) is skipped.
                 try
                 {
-                    Render(row.Value, shifted, probe, "/slots/probe", row.Services is { Count: > 0 } s ? s[0] : null);
+                    var rendered = Render(row.Value, shifted, probe, ProbeSlotDir, row.Services is { Count: > 0 } s ? s[0] : null);
+                    if (row.SecretFile && !InsideSlotDirectory(rendered, ProbeSlotDir))
+                    {
+                        throw new InvalidOperationException(
+                            $"a secretFile row must name a file inside the slot's folder ({{slotDir}}/... or {{filesDir}}/...), not '{row.Value}'.");
+                    }
                 }
                 catch (NotApplicableException)
                 {
@@ -454,6 +460,20 @@ public static partial class SlotDeriver
                 throw new InvalidOperationException($"{source}: slotDerivations row '{row.Id}': {e.Message}", e);
             }
         }
+    }
+
+    private const string ProbeSlotDir = "/slots/probe";
+
+    /// <summary>True when <paramref name="path"/> is a file below <paramref name="slotDir"/> (after normalising '..').</summary>
+    public static bool InsideSlotDirectory(string path, string slotDir)
+    {
+        if (!Path.IsPathRooted(path))
+        {
+            return false;
+        }
+
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(slotDir)) + Path.DirectorySeparatorChar;
+        return Path.GetFullPath(path).StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     /// <summary>A placeholder names a service (or a port of one) that is not configured: the row has nothing to point to.</summary>

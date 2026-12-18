@@ -1456,6 +1456,12 @@ public sealed class SlotRun
                             notes.Add($"{name}: wrote {file}");
                         }
 
+                        // Secret files the service gets by path (the AI service's MCP client secret): created once, owner-only.
+                        foreach (var file in SlotSecretFiles.Ensure(stack.Derivation?.Rows ?? [], SlotDirectory, name, plan.Env))
+                        {
+                            notes.Add($"{name}: created the secret file {file} (owner-only; its content is never shown)");
+                        }
+
                         if (BaseBuildNote(config, name, stack.Context.EnvironmentRepos) is { } baseBuild)
                         {
                             warnings.Add(baseBuild);
