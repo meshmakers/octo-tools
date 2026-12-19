@@ -469,6 +469,12 @@ internal static class ServerInstructions
         "AI in a lane stack: aiServices uses the lane's mcpServices (knowledge page saves, agent conversations) with its own MCP client " +
         "octo-ai-adapter, whose secret is an owner-only file of the lane's slot that only the service reads; start aiServices and mcpServices " +
         "together with platformServices so Studio sees them. " +
+        "Agent hosts in a lane stack (AB#11415) need no overrides: the lane's identity allows host clients agent-host-* with the roles " +
+        "AgentSessionReporter and AgentSessionTranscriptPublisher, aiServices gets the provisioner secret as an owner-only file of the slot, " +
+        "transcripts on for every tenant, and the test host lanehost/wks-<slot prefix>/laneowner (tenant lanehost, workstation wks-<prefix>, " +
+        "owner laneowner; more hosts via devstack.yaml rows OCTO_AGENTHOSTS__ALLOWEDHOSTS__1..n). " +
+        "A service adopted after a daemon restart lost the values of its envVars/variables/args overrides: a restart without overrides is " +
+        "refused naming them - pass them again, or overrides={s: {}} to run without. " +
         "A start that names services (stack_start services=[...], service_start) brings their startAfter dependencies that do not run yet " +
         "(added names them), so services=['platformServices'] is enough. " +
         "UC-A, a lane's service in the shared stack: lane_build, then take the shared stack's lease (lease_status; lease_acquire(owner, session, " +

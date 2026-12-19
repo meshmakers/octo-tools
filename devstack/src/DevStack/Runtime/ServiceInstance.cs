@@ -88,6 +88,39 @@ public sealed class ServiceInstance
     /// <summary>Started by an earlier daemon process; no exit code is available.</summary>
     public bool Adopted { get; }
 
+    /// <summary>
+    ///     AB#11415: an adopted service's per-service override parts that the state file did not keep (names, never values;
+    ///     <see cref="PersistedService.OverrideNotKept"/>). A restart without new overrides would start the service without them.
+    /// </summary>
+    public IReadOnlyList<string>? LostOverride { get; init; }
+
+    /// <summary>
+    ///     The names of the parts of <paramref name="o"/> that the state file cannot keep: environment variables and variables
+    ///     by name, args and extraArgs as a whole. Never a value. Null when there is none (no override, or a source only).
+    /// </summary>
+    public static List<string>? NotKeptParts(ServiceOverride? o)
+    {
+        if (o == null)
+        {
+            return null;
+        }
+
+        var parts = new List<string>();
+        parts.AddRange((o.Env ?? new Dictionary<string, string?>()).Keys.OrderBy(k => k, StringComparer.Ordinal).Select(k => $"envVars:{k}"));
+        parts.AddRange((o.Variables ?? new Dictionary<string, string>()).Keys.OrderBy(k => k, StringComparer.Ordinal).Select(k => $"variables:{k}"));
+        if (o.Args != null)
+        {
+            parts.Add("args");
+        }
+
+        if (o.ExtraArgs is { Count: > 0 })
+        {
+            parts.Add("extraArgs");
+        }
+
+        return parts.Count > 0 ? parts : null;
+    }
+
     public DateTimeOffset? ExitedAt { get; private set; }
     public int? ExitCode { get; private set; }
 

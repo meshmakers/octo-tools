@@ -103,6 +103,15 @@ lane_remove(owner, session, lane="ab8625-enum-null")                  # after th
   octo-cli installation `local-<lane>` with the contexts `local-<lane>_<tenant>`, a client-credentials login and the
   identity overlay (`setup` in the result). A failed step is a warning that names the call repeating it,
   `stack_setup(owner, lane, steps=[...])`; `setup_check` names machine causes (octo-cli not on the daemon's PATH).
+  octo-cli creates and changes identity clients through the asset repository's CK methods (AB#11416): while
+  `assetRepoServices` does not run in the lane stack, the login's client creation and the overlay are `skipped` with a
+  warning that names it, instead of failing with octo-cli exit 157; `service_start(owner, lane, services=["assetRepoServices"])`
+  runs them once it is healthy.
+- A service adopted after a daemon restart keeps its source, but the state file keeps no values of its other per-service
+  overrides (`envVars`, `variables`, `args`, `extraArgs`), only their names (AB#11415). `service_restart` (or a build that
+  would stop it) without new overrides is then refused, naming the lost keys: pass them again, or an empty override
+  (`overrides={"<service>": {}}`, with `source` if it ran from one) to start it without them. Derived settings of a lane
+  stack (`slotDerivations`) are applied on every start anyway.
 - `stack_start(lane)` without `services` leaves out what cannot run in a lane stack: the frontends (shared stack only)
   and an adapter whose tenant another running stack serves - the shared stack's `meshAdapter` serves `meshtest`, so a
   lane stack runs without it. `leftOut` names each one with the reason and how to include it: name the services and
@@ -1133,6 +1142,19 @@ the slot's index:
   learns the slot's AI and MCP URLs from platform services' `_configuration`: `aiServices` and `mcpServices` announce
   them (`announceEnv`, shifted to the slot's ports) to every service of a start in which they run; started later on their
   own, the start says which services to restart (platformServices).
+- **Agent hosts and session transcripts in a lane stack** (AB#11415): a lane stack opens the agent host channel by itself,
+  so no lane passes per-service overrides any more (which a daemon restart lost). `agentHostProvisionerSecretFile` sets
+  `AgentHosts:ProvisionerClientSecretFile=<state>/slots/<slot>/services/aiServices/agenthost-provisioner-secret` (a secret
+  file, below); the AI service sends that secret to the lane's identity for the provisioner client
+  `ai-agent-host-provisioner`, which blueprint `System.Ai.AgentQuality` seeds in the tenant, when the tenant starts.
+  `agentHostAllowedHost` names the lane's test host, `AgentHosts:AllowedHosts:0=lanehost/wks-<slot prefix>/laneowner`
+  (e.g. `lanehost/wks-s35/laneowner`): tenant `lanehost`, workstation `wks-<slot prefix>` (`stack_status` shows the
+  prefix), owner user `laneowner`. A lane that tests a host creates that tenant (AI enabled) and user and enrols the host
+  as that workstation; further hosts are rows of your own `devstack.yaml` with `OCTO_AGENTHOSTS__ALLOWEDHOSTS__1`, `__2`, ...
+  `sessionTranscripts` sets `SessionTranscripts:Enabled=true` for every tenant of the stack (the service default is off).
+  On the identity service `clientProvisioning*` allow host clients `agent-host-*` with the roles `AgentSessionReporter`
+  and `AgentSessionTranscriptPublisher` (the host's transcript switch adds the second one). None of these rows reaches
+  the shared stack, and an explicit `envVars` override of the key still wins.
 - **Secret files** (`secretFile: true` on a row): the value names a file inside the slot's folder (`{slotDir}/...` or
   `{filesDir}/...`; a row pointing elsewhere is refused when the configuration loads). Before a service of the row starts,
   the daemon creates the file once with 32 random bytes (base64url), readable and writable by the owner only (mode 600;

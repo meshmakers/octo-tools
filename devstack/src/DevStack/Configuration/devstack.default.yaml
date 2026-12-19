@@ -693,6 +693,42 @@ slotDerivations:
       services: [aiServices]
       secretFile: true
       isolate: true
+    # ---- Agent hosts and session transcripts (AB#11415) ----
+    # A lane stack opens the agent host channel by itself, so no lane needs per-service overrides that a daemon restart
+    # loses. The provisioner client ai-agent-host-provisioner comes from blueprint System.Ai.AgentQuality in the tenant;
+    # the AI service sends it this secret at the tenant's start (only in a tenant AllowedHosts names). Like the AiMcpAuth
+    # secret it is a file of the slot, created once owner-only and reused; only its path reaches the service.
+    - id: agentHostProvisionerSecretFile
+      keys: [OCTO_AGENTHOSTS__PROVISIONERCLIENTSECRETFILE]
+      value: "{filesDir}/agenthost-provisioner-secret"
+      services: [aiServices]
+      secretFile: true
+      isolate: true
+    # The lane's test host: tenant lanehost, workstation wks-<slot prefix> (wks-s35), owner laneowner. Further hosts:
+    # rows of your own with OCTO_AGENTHOSTS__ALLOWEDHOSTS__1, __2, ... (an index the default does not use).
+    - id: agentHostAllowedHost
+      keys: [OCTO_AGENTHOSTS__ALLOWEDHOSTS__0]
+      value: "lanehost/wks-{slot.prefix}/laneowner"
+      services: [aiServices]
+    # Appends of machine session transcripts are taken in every tenant of the lane stack (the service default is off).
+    - id: sessionTranscripts
+      keys: [OCTO_SESSIONTRANSCRIPTS__ENABLED]
+      value: "true"
+      services: [aiServices]
+    # The provisioner may create host clients agent-host-* with the host's roles only (the transcript switch of a host
+    # adds AgentSessionTranscriptPublisher).
+    - id: clientProvisioningPrefix
+      keys: [OCTO_IDENTITY__CLIENTPROVISIONING__ALLOWEDCLIENTIDPREFIXES__0]
+      value: agent-host-
+      services: [identityServices]
+    - id: clientProvisioningReporterRole
+      keys: [OCTO_IDENTITY__CLIENTPROVISIONING__ALLOWEDROLENAMES__0]
+      value: AgentSessionReporter
+      services: [identityServices]
+    - id: clientProvisioningTranscriptRole
+      keys: [OCTO_IDENTITY__CLIENTPROVISIONING__ALLOWEDROLENAMES__1]
+      value: AgentSessionTranscriptPublisher
+      services: [identityServices]
     # ---- CK methods ----
     # The communication controller keeps its CK method validation (Methods:ValidateRegistrations, default true) in every
     # slot: without it no registration gets its definition and the controller refuses every call with METHOD_FORBIDDEN

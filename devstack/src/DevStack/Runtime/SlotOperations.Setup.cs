@@ -196,6 +196,33 @@ public sealed partial class SlotOperations : ISlotSetup
         }
     }
 
+    /// <summary>The service whose CK methods octo-cli uses to create and change identity clients (AB#11416).</summary>
+    public const string AssetRepositoryService = "assetRepoServices";
+
+    /// <summary>
+    ///     AB#11416: why the steps that change identity clients (the login's client creation, the overlay) cannot run now - the
+    ///     slot's asset repository is configured but does not run - with the calls that run them; null when they can (or the
+    ///     configuration has no asset repository, then octo-cli says what is wrong).
+    /// </summary>
+    internal string? AssetRepositoryMissing(SlotTarget target)
+    {
+        if (!target.Shifted.Services.TryGetValue(AssetRepositoryService, out var assets) || !assets.Enabled ||
+            supervisor.Slot(target.Slot.Name).RunningServices()?.Contains(AssetRepositoryService) == true)
+        {
+            return null;
+        }
+
+        var where = target.Environment != null ? $"lane=\"{target.Environment}\"" : $"slot=\"{target.Slot.Name}\"";
+        return $"{AssetRepositoryService} does not run in {(target.Environment != null ? $"lane stack '{target.Environment}'" : $"slot '{target.Slot.Name}'")}, " +
+               "and octo-cli creates and changes identity clients through the asset repository's CK methods. " +
+               $"service_start(owner, {where}, services=[\"{AssetRepositoryService}\"]) starts it and runs the waiting steps then; " +
+               $"{RepairCall(target.Environment, target.Slot.Name, null)} repeats them by hand.";
+    }
+
+    /// <summary>Whether the login step has to create its client first (renew, or no secret file yet) - that needs the asset repository.</summary>
+    private static bool LoginNeedsClient(SlotTarget target, bool renew) =>
+        renew || !File.Exists(Path.Combine(target.FilesFolder, ClientSecretFileName));
+
     /// <summary>The call that repeats a step (or all of them) of this lane or slot.</summary>
     internal static string RepairCall(string? lane, string slot, string? step) =>
         $"stack_setup(owner, {(lane != null ? $"lane=\"{lane}\"" : $"slot=\"{slot}\"")}{(step != null ? $", steps=[\"{step}\"]" : "")})";
@@ -304,11 +331,25 @@ public sealed partial class SlotOperations : ISlotSetup
             });
         }
 
+        // AB#11416: octo-cli creates and changes clients through the asset repository's CK methods (System.Identity); without a
+        // running asset repository it fails with exit 157 (connection refused). Such a step waits for it instead of failing.
+        var noAssets = AssetRepositoryMissing(target);
+        void NeedsAssets(string step)
+        {
+            done.Add(new SlotSetupStep(step, "skipped", noAssets!));
+            warnings.Add($"Setup step '{step}' of {(target.Environment != null ? $"lane stack '{target.Environment}'" : $"slot '{target.Slot.Name}'")} " +
+                         $"waits for {AssetRepositoryService}: {noAssets!.TrimEnd('.')}.");
+        }
+
         if (steps.Contains(SlotSetupSteps.Login))
         {
             if (Failed(SlotSetupSteps.OctoCli))
             {
                 done.Add(new SlotSetupStep(SlotSetupSteps.Login, "skipped", "The octo-cli contexts are not registered (step octoCli failed)."));
+            }
+            else if (noAssets != null && LoginNeedsClient(target, renew))
+            {
+                NeedsAssets(SlotSetupSteps.Login);
             }
             else
             {
@@ -334,7 +375,11 @@ public sealed partial class SlotOperations : ISlotSetup
 
         if (steps.Contains(SlotSetupSteps.Overlay))
         {
-            if (Failed(SlotSetupSteps.Login))
+            if (noAssets != null)
+            {
+                NeedsAssets(SlotSetupSteps.Overlay);
+            }
+            else if (Failed(SlotSetupSteps.Login))
             {
                 done.Add(new SlotSetupStep(SlotSetupSteps.Overlay, "skipped", "The octo-cli context is not logged in (step login failed)."));
             }

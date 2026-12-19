@@ -342,8 +342,8 @@ public sealed class SlotDeriverTests
             .And.Contain("OCTO_AIMCPAUTH__CLIENTID", "octo-ai-adapter")
             .And.Contain("OCTO_AIMCPAUTH__CLIENTSECRETFILE", secretFile)
             .And.NotContainKey("OCTO_AIMCPAUTH__CLIENTSECRET", "only the path of the secret reaches the service");
-        derived.Rows.Should().ContainSingle(r => r.SecretFile).Which.Should().Match<SlotDerivedRow>(r =>
-            r.Id == "aiMcpClientSecretFile" && r.Value == secretFile && r.Isolate && r.Services!.SequenceEqual(new[] { "aiServices" }));
+        derived.Rows.Should().ContainSingle(r => r.Id == "aiMcpClientSecretFile").Which.Should().Match<SlotDerivedRow>(r =>
+            r.SecretFile && r.Value == secretFile && r.Isolate && r.Services!.SequenceEqual(new[] { "aiServices" }));
         foreach (var other in derived.Config.Services.Where(s => s.Key != "aiServices"))
         {
             other.Value.Env.Keys.Should().NotContain(k => k.StartsWith("OCTO_AIMCPAUTH__") || k == "OCTO_AGENTRUNNER__MCPBASEURL" ||
@@ -352,6 +352,82 @@ public sealed class SlotDeriverTests
 
         var main = SlotDeriver.Apply(config, SlotInfo.Default, SlotDir);
         main.Config.Services["aiServices"].Env.Keys.Should().NotContain(k => k.StartsWith("OCTO_AIMCPAUTH__"), "the shared stack derives nothing");
+    }
+
+    [Fact]
+    public void A_lane_stack_opens_the_agent_host_channel_and_takes_transcripts_without_overrides()
+    {
+        // AB#11415: every lane needed per-service envVars on identityServices and aiServices for agent hosts, and a daemon
+        // restart lost them. Now the slot derives them on every start.
+        var config = DefaultConfig();
+        var derived = SlotDeriver.Apply(config, Second, SlotDir);
+        var secretFile = $"{SlotDir}/services/aiServices/agenthost-provisioner-secret";
+        var stackEnv = ServicePlanner.StackEnv(derived.Config, ["identityServices", "aiServices"], new Dictionary<string, string?>(), derived.Env,
+            new Dictionary<string, string?>());
+
+        var ai = ServicePlanner.Plan(derived.Config, Context(derived.Config), "aiServices", null, stackEnv);
+        ai.Env.Should().Contain("OCTO_AGENTHOSTS__PROVISIONERCLIENTSECRETFILE", secretFile)
+            .And.Contain("OCTO_AGENTHOSTS__ALLOWEDHOSTS__0", "lanehost/wks-s1/laneowner", "the lane's test host: tenant, wks-<slot prefix>, owner")
+            .And.Contain("OCTO_SESSIONTRANSCRIPTS__ENABLED", "true")
+            .And.NotContainKey("OCTO_AGENTHOSTS__PROVISIONERCLIENTSECRET", "only the path of the secret reaches the service");
+        derived.Rows.Should().ContainSingle(r => r.Id == "agentHostProvisionerSecretFile").Which.Should().Match<SlotDerivedRow>(r =>
+            r.SecretFile && r.Isolate && r.Value == secretFile && r.Services!.SequenceEqual(new[] { "aiServices" }));
+
+        var identity = ServicePlanner.Plan(derived.Config, Context(derived.Config), "identityServices", null, stackEnv);
+        identity.Env.Should().Contain("OCTO_IDENTITY__CLIENTPROVISIONING__ALLOWEDCLIENTIDPREFIXES__0", "agent-host-")
+            .And.Contain("OCTO_IDENTITY__CLIENTPROVISIONING__ALLOWEDROLENAMES__0", "AgentSessionReporter")
+            .And.Contain("OCTO_IDENTITY__CLIENTPROVISIONING__ALLOWEDROLENAMES__1", "AgentSessionTranscriptPublisher");
+
+        foreach (var other in derived.Config.Services.Where(s => s.Key != "aiServices"))
+        {
+            other.Value.Env.Keys.Should().NotContain(k => k.StartsWith("OCTO_AGENTHOSTS__") || k.StartsWith("OCTO_SESSIONTRANSCRIPTS__"),
+                $"{other.Key} does not read them");
+        }
+
+        foreach (var other in derived.Config.Services.Where(s => s.Key != "identityServices"))
+        {
+            other.Value.Env.Keys.Should().NotContain(k => k.StartsWith("OCTO_IDENTITY__CLIENTPROVISIONING__"), $"{other.Key} does not read them");
+        }
+
+        derived.Env.Keys.Should().NotContain(k => k.StartsWith("OCTO_AGENTHOSTS__") || k.StartsWith("OCTO_IDENTITY__CLIENTPROVISIONING__") ||
+                                                  k.StartsWith("OCTO_SESSIONTRANSCRIPTS__"), "service rows, not stack-wide ones");
+    }
+
+    [Fact]
+    public void The_shared_stack_gets_no_agent_host_settings()
+    {
+        // AB#11415 invariant I2: the default slot (shared stack) stays as configured.
+        var main = SlotDeriver.Apply(DefaultConfig(), SlotInfo.Default, SlotDir);
+
+        foreach (var service in main.Config.Services)
+        {
+            service.Value.Env.Keys.Should().NotContain(k => k.StartsWith("OCTO_AGENTHOSTS__") || k.StartsWith("OCTO_SESSIONTRANSCRIPTS__") ||
+                                                            k.StartsWith("OCTO_IDENTITY__CLIENTPROVISIONING__"), $"{service.Key} in the shared stack");
+        }
+
+        main.Env.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void An_explicit_override_beats_the_derived_agent_host_rows()
+    {
+        // AB#11415 invariant I3: a developer's envVars still win (another test host, another secret file).
+        var config = DefaultConfig();
+        var derived = SlotDeriver.Apply(config, Second, SlotDir);
+        var stackEnv = ServicePlanner.StackEnv(derived.Config, ["aiServices"], new Dictionary<string, string?>(), derived.Env,
+            new Dictionary<string, string?>());
+        var own = new ServiceOverride
+        {
+            Env = new Dictionary<string, string?>
+            {
+                ["OCTO_AGENTHOSTS__ALLOWEDHOSTS__0"] = "mytenant/wks-9/me",
+                ["OCTO_SESSIONTRANSCRIPTS__ENABLED"] = "false"
+            }
+        };
+
+        var plan = ServicePlanner.Plan(derived.Config, Context(derived.Config), "aiServices", own, stackEnv);
+
+        plan.Env.Should().Contain("OCTO_AGENTHOSTS__ALLOWEDHOSTS__0", "mytenant/wks-9/me").And.Contain("OCTO_SESSIONTRANSCRIPTS__ENABLED", "false");
     }
 
     [Fact]
