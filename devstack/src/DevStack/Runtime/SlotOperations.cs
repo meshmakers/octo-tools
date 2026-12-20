@@ -51,7 +51,15 @@ public sealed record OctoCliRegistration(
     string? OutputTail);
 
 /// <summary>service_env: the environment the daemon started a service with, secret values masked.</summary>
-public sealed record ServiceEnvResult(string Service, string Slot, int Pid, string Source, IReadOnlyDictionary<string, string?> EnvVars, string Note);
+public sealed record ServiceEnvResult(string Service, string Slot, int Pid, string Source, IReadOnlyDictionary<string, string?> EnvVars, string Note)
+{
+    /// <summary>
+    ///     AB#11458: the lane stack's CA bundle (system roots + its development certificate, owner-only) - SSL_CERT_FILE /
+    ///     NODE_EXTRA_CA_CERTS for clients of the lane stack. Null for the shared stack.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? CaBundlePath { get; init; }
+}
 
 /// <summary>
 ///     Bootstrap and verification of a stack slot (an environment's or a named one): the first admin of a fresh system
@@ -559,6 +567,19 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
     ///     The environment a service of the slot was started with (on top of the daemon's own), secret-looking values masked.
     ///     After a daemon restart the launch environment is gone; on Linux it is then read from /proc/&lt;pid&gt;/environ.
     /// </summary>
+    /// <summary>service_env: <see cref="ServiceEnv"/> plus the lane stack's CA bundle, refreshed from its identity (AB#11458).</summary>
+    public async Task<ServiceEnvResult> ServiceEnvAsync(string? lane, string? slot, string service, CancellationToken cancellationToken)
+    {
+        var result = ServiceEnv(lane, slot, service);
+        if (result.Slot == SlotInfo.DefaultName)
+        {
+            return result;
+        }
+
+        var info = supervisor.Slot(result.Slot).Slot;
+        return result with { CaBundlePath = await LaneCaBundle.ForSlotAsync(store.Load(), info, supervisor.StateDirectory, true, cancellationToken) };
+    }
+
     public ServiceEnvResult ServiceEnv(string? lane, string? slot, string service)
     {
         var name = lane != null || slot != null && slot != SlotInfo.DefaultName ? Resolve(lane, slot).Slot.Name : SlotInfo.DefaultName;

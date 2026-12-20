@@ -246,6 +246,21 @@ public sealed class SlotArtifacts
             }
         }
 
+        if (waited && !slot.IsDefault)
+        {
+            // AB#11458: the lane's CA bundle, so clients reach the stack over HTTPS without a hand-built bundle.
+            var bundle = await LaneCaBundle.RefreshAsync(run.SlotDirectory, SlotDeriver.Port(config, IdentityService, "https"), cancellationToken);
+            if (bundle.Path != null)
+            {
+                notes.Add($"CA bundle of slot '{slot.Name}': {bundle.Path} (system roots + the stack's development certificate) - set SSL_CERT_FILE " +
+                          "(Python, curl) or NODE_EXTRA_CA_CERTS (Node) to it; lane_list(lane) and service_env return it as caBundlePath.");
+            }
+            else
+            {
+                warnings.Add($"CA bundle of slot '{slot.Name}' not made: {bundle.Problem}. lane_list(lane) makes it once the identity answers.");
+            }
+        }
+
         return new SlotAfterStart(notes, warnings);
     }
 

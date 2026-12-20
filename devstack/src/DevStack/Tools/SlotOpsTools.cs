@@ -45,12 +45,15 @@ public sealed class SlotOpsTools(SlotOperations operations, LongOperations? long
 
     [McpServerTool(Name = "service_env", ReadOnly = true)]
     [Description("Shows the environment variables a running service was started with by octo-devstack (on top of the daemon's own), secret-looking " +
-                 "values masked (password, secret, key, token, license, connection strings, credentials in URLs). Without lane/slot: the shared stack. Read-only.")]
-    public ServiceEnvResult ServiceEnv(
+                 "values masked (password, secret, key, token, license, connection strings, credentials in URLs). Without lane/slot: the shared stack. " +
+                 "For a lane stack also caBundlePath: an owner-only PEM file with the system roots plus the lane's development certificate (no key) - " +
+                 "set SSL_CERT_FILE (Python, curl) or NODE_EXTRA_CA_CERTS (Node) to it to reach the lane stack over HTTPS. Read-only.")]
+    public Task<ServiceEnvResult> ServiceEnv(
         [Description("Service name.")] string service,
         [Description("Lane (octo-tools: feature environment; lane_list) whose stack runs the service; omit for the shared stack.")] string? lane = null,
-        [Description("A named stack slot (stack_list), when no lane is given; default: the shared stack.")] string? slot = null) =>
-        ToolGuard.Run(() => operations.ServiceEnv(lane, slot, service));
+        [Description("A named stack slot (stack_list), when no lane is given; default: the shared stack.")] string? slot = null,
+        CancellationToken cancellationToken = default) =>
+        ToolGuard.Run(() => operations.ServiceEnvAsync(lane, slot, service, cancellationToken));
 
     [McpServerTool(Name = "stack_verify", ReadOnly = true)]
     [Description("Checks that a lane stack's data is its own: its system database (exists), the tenants registered in it with their database and " +

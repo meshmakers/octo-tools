@@ -96,6 +96,8 @@ stack_start(owner, session, lane="ab8625-enum-null")                  # the lane
 stack_status(lane="ab8625-enum-null")                                 # healthy?  leftOut, setup, startedBy
 service_logs(service="assetRepoServices", lane="ab8625-enum-null", grep="error|exception")
 octo-cli -c <command> --context local-ab8625-enum-null_octosystem     # the lane stack's octo-cli context
+SSL_CERT_FILE=<lane_list caBundlePath> python3 check.py                # Python, curl and hooks reach the lane stack over HTTPS
+NODE_EXTRA_CA_CERTS=<caBundlePath> node check.mjs                     # Node fetch ("CA bundle of a lane stack")
 lane_remove(owner, session, lane="ab8625-enum-null")                  # after the merge
 ```
 
@@ -1310,6 +1312,24 @@ operator and its values know the default issuer only). The tenants of a slot liv
 names: **never `RestoreTenant` a dump into a tenant another slot uses, and never restore into another slot's system
 database** - restore only into the slot that owns it. The setup creates no tenant: create the tenants a lane stack needs
 (`octo-cli -c Create -tid <t> --scratch --context local-<slot>_octosystem`) before you use them.
+
+### CA bundle of a lane stack
+
+The services of a lane stack serve HTTPS with the ASP.NET development certificate. The macOS keychain trusts it, but
+Python, Node and the plugin hooks use their own root lists and fail on it. So every lane stack gets a ready CA bundle
+(AB#11458): `<state>/slots/<lane>/ca/ca-bundle.pem`, the system roots (the first of `/etc/ssl/cert.pem`,
+`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`; Windows: the
+machine's root store) plus the certificate the lane's identity presents in a TLS handshake.
+
+- `lane_list(lane)` and `service_env(service, lane)` return it as `caBundlePath`; `lane_list` without a lane shows the
+  existing file. The start of a lane stack makes it once the identity is healthy (a note names the path).
+- Clients set `SSL_CERT_FILE=<caBundlePath>` (Python `urllib`/`requests` via `ssl`, curl) or
+  `NODE_EXTRA_CA_CERTS=<caBundlePath>` (Node `fetch`; Node reads `SSL_CERT_FILE` only with `--use-openssl-ca`).
+- The file is owner-only (600, in a folder 700) and holds `CERTIFICATE` blocks only: inputs are reduced to them, and the
+  development certificate comes from the handshake, which never carries a key.
+- `lane_list(lane)` and `service_env` rebuild it while the stack runs when its content changes (a new development
+  certificate, changed system roots); an unchanged bundle is left alone. `lane_remove` deletes it with the slot folder.
+- The shared stack gets none (`caBundlePath` is absent).
 
 ## Lanes
 

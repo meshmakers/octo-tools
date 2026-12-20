@@ -134,6 +134,7 @@ public sealed partial class EnvironmentTests
         var slotDir = SlotDeriver.SlotDirectory(supervisor.StateDirectory, slot);
         Directory.CreateDirectory(Path.Combine(slotDir, "bot", "scratch"));
         File.WriteAllText(Path.Combine(slotDir, "stack-setup.json"), "{}");
+        var bundle = LaneCaBundle.Ensure(slotDir, LaneCaBundleTests.SelfSignedPem("localhost"), [LaneCaBundleTests.SelfSignedPem("root")]).Path!; // AB#11458
         File.WriteAllText(Path.Combine(folder, ".octo", SlotOperations.CredentialsFileName), "{}");
         File.WriteAllText(Path.Combine(folder, ".octo", SlotOperations.ClientSecretFileName), "x\n");
         Directory.CreateDirectory(Path.Combine(folder, ".octo", "claims"));
@@ -162,6 +163,7 @@ public sealed partial class EnvironmentTests
         _data.OctoCli.Removed.Should().Equal("installation local-ab1-one", "context local-ab1-one_octosystem");
         _data.OctoCli.Installations.Should().Equal("local");
         Directory.Exists(slotDir).Should().BeFalse("the slot's state folder is dropped");
+        File.Exists(bundle).Should().BeFalse("the lane's CA bundle lives in the slot folder and goes with it (AB#11458)");
         Directory.Exists(folder).Should().BeFalse("the secret files were all that kept the lane folder");
         result.Data!["leftOver"]!.AsArray().Should().BeEmpty("the cmdlet's [\".octo\"] is gone: the files step removed it");
         var s3 = result.Leftovers!.Should().ContainSingle().Which;
