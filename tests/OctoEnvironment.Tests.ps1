@@ -451,13 +451,16 @@ Describe 'Environments are octo-claude-pm lanes (wt-<env>)' {
         Test-Path (Join-Path $lane 'octo-sdk/.git') -PathType Leaf | Should -BeTrue
         New-Item -ItemType Directory -Force -Path (Join-Path $lane '.octo/notes') | Out-Null
         Set-Content -Path (Join-Path $lane '.octo/notes/handover.md') -Value 'someone else''s file'
+        # lane_publish's output (AB#11439) belongs to the lane.
+        New-Item -ItemType Directory -Force -Path (Join-Path $lane 'publish/octo-sdk/Tool/linux-x64') | Out-Null
+        Set-Content -Path (Join-Path $lane 'publish/octo-sdk/Tool/linux-x64/tool') -Value 'binary'
 
         $removed = Get-Doc (Remove-OctoEnvironment -env odysseus-kind -Json)
         $removed.data.success | Should -BeTrue
         @($removed.data.leftOver) | Should -Be @('.octo')
         Test-Path (Join-Path $lane '.octo/notes/handover.md') | Should -BeTrue
         Test-Path (Join-Path $lane '.octo/claims') | Should -BeFalse     # environments create no claims (they live in the base lane)
-        foreach ($item in @('octo-sdk', 'nuget', '.nuget-packages', 'Octo.User.props', '.octo/environment.json', '.octo/local-catalog')) {
+        foreach ($item in @('octo-sdk', 'nuget', '.nuget-packages', 'Octo.User.props', '.octo/environment.json', '.octo/local-catalog', 'publish')) {
             Test-Path (Join-Path $lane $item) | Should -BeFalse
         }
     }

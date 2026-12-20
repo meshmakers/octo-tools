@@ -571,7 +571,7 @@ function Get-OctoEnvironmentForeignCheckouts {
     #>
     param([Parameter(Mandatory = $true)] [string]$environmentPath, $manifest = $null)
     if (-not (Test-Path -LiteralPath $environmentPath -PathType Container)) { return @() }
-    $own = @('nuget', '.nuget-packages', 'logFiles', '.octo', 'Octo.User.props')
+    $own = @('nuget', '.nuget-packages', 'logFiles', '.octo', 'Octo.User.props', 'publish')
     $known = @{}
     foreach ($repo in @($manifest['repos'] | Where-Object { $_ })) {
         $known[[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([string]$repo['path'])).ToLowerInvariant()] = $true
@@ -3133,7 +3133,7 @@ function Remove-OctoEnvironment {
         }
         # Only what the environment owns; anything else somebody put there stays, the folder goes only when empty.
         # (Claims are not here: they live in the base lane, branches/main/.octo/claims/<repo>.md.)
-        $owned = @('nuget', '.nuget-packages', 'logFiles', 'Octo.User.props', '.octo/sync', '.octo/build-stamps', '.octo/local-catalog', '.octo/local-blueprint-catalog', '.octo/wsl.json', '.octo/environment.json')
+        $owned = @('nuget', '.nuget-packages', 'logFiles', 'Octo.User.props', 'publish', '.octo/sync', '.octo/build-stamps', '.octo/local-catalog', '.octo/local-blueprint-catalog', '.octo/wsl.json', '.octo/environment.json')
         if ($wslErrors.Count -gt 0) { $owned = @($owned | Where-Object { $_ -ne '.octo/wsl.json' }) }
         foreach ($item in $owned) {
             $itemPath = Join-Path $environmentPath $item

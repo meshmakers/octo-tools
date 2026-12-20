@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+﻿using System.Text.Json.Nodes;
 using Meshmakers.Octo.DevStack.Common;
 using Meshmakers.Octo.DevStack.Configuration;
 using Meshmakers.Octo.DevStack.Discovery;
@@ -25,7 +25,10 @@ public enum BuildKind
     Env,
 
     /// <summary>Invoke-OctoTestRun: the tests of one repository of a base lane or a lane (base_test, lane_test).</summary>
-    Test
+    Test,
+
+    /// <summary>Invoke-Publish -project: a self-contained (single-file) publish of one project of a lane repository (lane_publish, AB#11439).</summary>
+    Publish
 }
 
 /// <summary>lane: build against / into the lane (default). private: a per-session feed and cache. publish: range into the lane's nuget.</summary>
@@ -86,8 +89,20 @@ public sealed record BuildRequest
     /// <summary>kind=env: how many independent repos build at the same time (null: the cmdlet's default, 2).</summary>
     public int? MaxParallel { get; init; }
 
-    /// <summary>kind=test: the repository whose tests run (name forms of Invoke-OctoTestRun -repo).</summary>
+    /// <summary>kind=test: the repository whose tests run (name forms of Invoke-OctoTestRun -repo); kind=publish: the lane repository.</summary>
     public string? Repo { get; init; }
+
+    /// <summary>kind=publish: the project to publish, a path relative to the repository (e.g. src/ManagementTool/ManagementTool.csproj).</summary>
+    public string? PublishProject { get; init; }
+
+    /// <summary>kind=publish: the runtime identifier (osx-arm64, linux-x64, ...).</summary>
+    public string? Runtime { get; init; }
+
+    /// <summary>kind=publish: --self-contained (default true).</summary>
+    public bool SelfContained { get; init; } = true;
+
+    /// <summary>kind=publish: PublishSingleFile (default true).</summary>
+    public bool SingleFile { get; init; } = true;
 
     /// <summary>kind=test: test projects (csproj name, relative path or unique part); empty = all.</summary>
     public List<string> Projects { get; init; } = [];
@@ -314,6 +329,12 @@ internal sealed class PlannedBuild
     /// <summary>kind=test: the slot of the target stack - the lane stack's of a lane test, the default slot (shared stack) otherwise.</summary>
     public string? TestSlot { get; init; }
 
+    /// <summary>kind=publish: the lane repository's folder (the evidence and the folder no other job may build meanwhile).</summary>
+    public string? PublishFolder { get; init; }
+
+    /// <summary>kind=publish: the output folder below the lane's owner-only publish folder (&lt;lane&gt;/publish/&lt;repo&gt;/&lt;project&gt;/&lt;rid&gt;).</summary>
+    public string? PublishOutput { get; init; }
+
     /// <summary>
     ///     kind=repo of a plain git worktree (not a repo folder of a lane or of the base lane, built with Invoke-Build, packages
     ///     from the lane): the folder. Such a build writes only into the worktree, restores from the lane's feed and publishes
@@ -325,7 +346,7 @@ internal sealed class PlannedBuild
     [System.Text.Json.Serialization.JsonIgnore]
     public IEnumerable<string> ConflictPaths =>
         Steps.SelectMany(s => s.Repos).Where(r => r.Mode != "none" && !(r.Action == "skip" && r.Reason is "notSelected" or "excluded")).Select(r => r.Path)
-            .Concat(TestFolder == null ? [] : [TestFolder]).Distinct();
+            .Concat(TestFolder == null ? [] : [TestFolder]).Concat(PublishFolder == null ? [] : [PublishFolder]).Distinct();
 
     /// <summary>
     ///     The repositories the job's evidence covers: the repos of the plan the job builds (not the ones it leaves out as not
@@ -335,6 +356,8 @@ internal sealed class PlannedBuild
     public IEnumerable<(string Repo, string Path)> EvidenceRepos =>
         Request.Kind == BuildKind.Test
             ? TestFolder == null ? [] : [(System.IO.Path.GetFileName(TestFolder.TrimEnd('/', '\\')), TestFolder)]
+            : Request.Kind == BuildKind.Publish
+            ? PublishFolder == null ? [] : [(System.IO.Path.GetFileName(PublishFolder.TrimEnd('/', '\\')), PublishFolder)]
             : Steps.SelectMany(s => s.Repos).Where(r => !(r.Action == "skip" && r.Reason is "notSelected" or "excluded"))
                 .Select(r => (r.Name, r.Path)).DistinctBy(r => PathScope.Normalize(r.Path), StringComparer.OrdinalIgnoreCase);
 }
@@ -440,9 +463,9 @@ internal sealed class BuildPlanner(
 
         var octoTools = ServicePlanner.OctoToolsPath(config);
         var caps = await capabilities.GetAsync(octoTools, cancellationToken);
-        if (request.RefreshCatalogs && request.Kind == BuildKind.Test)
+        if (request.RefreshCatalogs && request.Kind is BuildKind.Test or BuildKind.Publish)
         {
-            throw new ArgumentException("refreshCatalogs applies to builds, not to a test run.");
+            throw new ArgumentException("refreshCatalogs applies to builds, not to a test run or a publish.");
         }
 
         if (request.RefreshCatalogs && !caps.RefreshCatalogs)
@@ -469,6 +492,7 @@ internal sealed class BuildPlanner(
             BuildKind.All => await PlanAllAsync(config, octoTools, caps, request, cancellationToken),
             BuildKind.Env => await PlanEnvAsync(config, octoTools, caps, request, scope!, forPlanTool, cancellationToken),
             BuildKind.Test => PlanTest(config, octoTools, caps, request, scope),
+            BuildKind.Publish => PlanPublish(octoTools, caps, request, scope),
             _ => await PlanProfileAsync(config, octoTools, caps, request, forPlanTool, cancellationToken)
         };
         if (scope != null)
@@ -769,6 +793,167 @@ internal sealed class BuildPlanner(
         {
             Request = request, Target = target, Configuration = configuration, Lane = lane, Branch = branch, Steps = [step], Warnings = warnings, Capabilities = caps,
             TestFolder = folder, TestSlot = slot
+        };
+    }
+
+    /// <summary>The runtime identifiers lane_publish takes (cross-publish from any OS; AB#11439).</summary>
+    internal static readonly string[] PublishRuntimes = ["osx-arm64", "osx-x64", "linux-x64", "linux-arm64", "linux-musl-x64", "win-x64", "win-arm64"];
+
+    /// <summary>The name of the lane's owner-only folder that holds every publish output (&lt;lane&gt;/publish).</summary>
+    internal const string PublishFolderName = "publish";
+
+    /// <summary>
+    ///     The arguments of dotnet publish a lane publish adds: exactly what octo-cli's release publish sets (its pipeline template
+    ///     devops-build/dotnet-publish-to-zip.yml: -r, DebugType=None, DebugSymbols=false; its csproj's Release group:
+    ///     PublishSingleFile, SelfContained, PublishReferencesDocumentationFiles=false) plus Optimize=true, which Release implies.
+    ///     octo-cli sets no IncludeNativeLibrariesForSelfExtract, PublishTrimmed, EnableCompressionInSingleFile or
+    ///     InvariantGlobalization, so neither does this. What stays different from CI: configuration DebugL (its compile
+    ///     constants) and the lane's 999.0.0 packages instead of the released ones.
+    /// </summary>
+    internal static IReadOnlyList<string> PublishArguments(string runtime, bool selfContained, bool singleFile) =>
+    [
+        "-r", runtime, "--self-contained", selfContained ? "true" : "false", $"-p:PublishSingleFile={(singleFile ? "true" : "false")}",
+        "-p:DebugType=None", "-p:DebugSymbols=false", "-p:PublishReferencesDocumentationFiles=false", "-p:Optimize=true"
+    ];
+
+    /// <summary>
+    ///     The output folder of a lane publish: &lt;lane&gt;/publish/&lt;repo&gt;/&lt;project&gt;/&lt;rid&gt;. Every part is checked
+    ///     before: the folder never leaves &lt;lane&gt;/publish.
+    /// </summary>
+    internal static string PublishOutputOf(string laneFolder, string repo, string project, string runtime) =>
+        System.IO.Path.Combine(laneFolder, PublishFolderName, repo, System.IO.Path.GetFileNameWithoutExtension(project), runtime);
+
+    /// <summary>
+    ///     Checks a lane publish request (AB#11439) and returns the project path normalized to forward slashes: a relative .csproj
+    ///     or .fsproj path that stays in the repository, a known runtime identifier, and not Release - a lane builds against its
+    ///     own feed's 999.0.0 packages, which only DebugL restores; Release restores the released packages from the private feed and
+    ///     fails without the pipeline's OctoVersion.
+    /// </summary>
+    internal static string CheckPublish(string? repo, string? project, string? runtime, string configuration)
+    {
+        if (string.IsNullOrWhiteSpace(repo))
+        {
+            throw new ArgumentException("repo is required for a publish (the lane repository that holds the project).");
+        }
+
+        if (string.IsNullOrWhiteSpace(project))
+        {
+            throw new ArgumentException("project is required: the project file relative to the repository, e.g. src/ManagementTool/ManagementTool.csproj.");
+        }
+
+        var normalized = project.Trim().Replace('\\', '/');
+        if (System.IO.Path.IsPathRooted(normalized) || normalized.StartsWith('/') || normalized.Split('/').Any(part => part is ".." or "." or ""))
+        {
+            throw new ArgumentException($"project '{project}' must be a relative path inside the repository without '.', '..' or empty parts.");
+        }
+
+        if (System.IO.Path.GetExtension(normalized).ToLowerInvariant() is not (".csproj" or ".fsproj"))
+        {
+            throw new ArgumentException($"project '{project}' is no project file (.csproj or .fsproj).");
+        }
+
+        if (string.IsNullOrWhiteSpace(runtime) || !PublishRuntimes.Contains(runtime.Trim(), StringComparer.Ordinal))
+        {
+            throw new ArgumentException($"rid '{runtime}' is not supported; use one of {string.Join(", ", PublishRuntimes)}.");
+        }
+
+        if (string.Equals(configuration, "Release", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("configuration Release is refused in a lane: it restores the released packages from the private feed instead of the lane's " +
+                                        "feed and fails without the pipeline's OctoVersion. A lane publish uses DebugL (the lane's 999.0.0 packages) with the release " +
+                                        "pipeline's publish switches (Optimize=true, no symbols).");
+        }
+
+        return normalized;
+    }
+
+    /// <summary>
+    ///     Creates &lt;lane&gt;/publish readable by the owner only (0700) or tightens an existing one; refuses a symbolic link there,
+    ///     which could point the output anywhere.
+    /// </summary>
+    internal static string EnsurePublishFolder(string laneFolder)
+    {
+        var folder = System.IO.Path.Combine(laneFolder, PublishFolderName);
+        var info = new DirectoryInfo(folder);
+        if (info.Exists && info.LinkTarget != null)
+        {
+            throw new InvalidOperationException($"{folder} is a symbolic link: a lane publish writes only into a real folder of the lane. Remove the link first.");
+        }
+
+        if (File.Exists(folder))
+        {
+            throw new InvalidOperationException($"{folder} is a file: a lane publish needs that name for its owner-only output folder.");
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(folder);
+        }
+        else
+        {
+            const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Directory.CreateDirectory(folder, ownerOnly);
+            File.SetUnixFileMode(folder, ownerOnly);
+        }
+
+        return folder;
+    }
+
+    /// <summary>
+    ///     A lane publish (AB#11439): one Invoke-Publish -project call for a project of a lane repository, with the lane's feed
+    ///     and package cache (lane isolation On), into &lt;lane&gt;/publish/&lt;repo&gt;/&lt;project&gt;/&lt;rid&gt; - an owner-only
+    ///     folder of the lane, never the lane's feed, the package cache, the repository tree beyond its obj/bin or a shared path.
+    ///     It stops no service: obj/bin of the publish's runtime are not what a running service loads.
+    /// </summary>
+    private PlannedBuild PlanPublish(string octoTools, BuildCapabilities caps, BuildRequest request, EnvironmentScope? scope)
+    {
+        if (scope == null)
+        {
+            throw new ArgumentException("lane is required for a publish: it runs in a lane only.");
+        }
+
+        if (!caps.PublishProject)
+        {
+            throw new InvalidOperationException($"Invoke-Publish of the octo-tools in {octoTools} has no -project/-outputPath/-logFile (they come with octo-tools " +
+                                                "AB#11439). Update that checkout; the daemon looks again within 10 minutes.");
+        }
+
+        var configuration = request.Configuration ?? "DebugL";
+        var project = CheckPublish(request.Repo, request.PublishProject, request.Runtime, configuration);
+        var runtime = request.Runtime!.Trim();
+        var checkout = TestCheckoutOf(scope.Environment.RepoPaths(), scope.Checkout, request.Repo!.Trim())
+                       ?? throw new ArgumentException($"'{request.Repo}' is no repository of lane {scope.Name} (lane_list shows its repos; name it exactly or without 'octo-').");
+        if (!File.Exists(System.IO.Path.Combine(checkout.Folder, project)))
+        {
+            throw new ArgumentException($"{project} does not exist in {checkout.Folder}.");
+        }
+
+        EnsurePublishFolder(scope.Checkout);
+        var output = PublishOutputOf(scope.Checkout, checkout.Name, project, runtime);
+        var parameters = "@(" + string.Join(", ", PublishArguments(runtime, request.SelfContained, request.SingleFile).Select(PwshRunner.Quote)) + ")";
+        // The output folder starts empty, so the result lists only what this publish wrote; it lies below <lane>/publish.
+        var script = $"if (Test-Path -LiteralPath {PwshRunner.Quote(output)}) {{ Remove-Item -LiteralPath {PwshRunner.Quote(output)} -Recurse -Force }}; " +
+                     $"Invoke-Publish -repositoryPath {PwshRunner.Quote(checkout.Folder)} -project {PwshRunner.Quote(project)} " +
+                     $"-configuration {PwshRunner.Quote(configuration)} -laneIsolation On -publishParameters {parameters} " +
+                     $"-outputPath {PwshRunner.Quote(output)} -logFile {PwshRunner.Quote(output + ".log")} -Json";
+        var target = $"{scope.Name}: publish {checkout.Name}/{project} ({runtime})";
+        var step = new StepSpec
+        {
+            Kind = BuildKind.Publish,
+            Target = target,
+            Script = script,
+            Repos = [],
+            HistoryLane = scope.Checkout,
+            Timeout = options.RepoTimeout,
+            UsesEvents = false,
+            ResultCommand = "Invoke-Publish"
+        };
+        return new PlannedBuild
+        {
+            Request = request, Target = target, Configuration = configuration, Lane = scope.Checkout,
+            Branch = System.IO.Path.GetFileName(scope.Checkout.TrimEnd('/', '\\')), Steps = [step],
+            Warnings = request.SelfContained ? [] : ["selfContained=false: the binary needs a .NET runtime on the target machine, unlike the released one."],
+            Capabilities = caps, PublishFolder = checkout.Folder, PublishOutput = output
         };
     }
 
@@ -1749,6 +1934,13 @@ internal sealed class BuildPlanner(
 
     public async Task<List<BuildConflict>> ConflictsAsync(PlannedBuild planned)
     {
+        if (planned.Request.Kind == BuildKind.Publish)
+        {
+            // A publish writes only obj/bin of its own configuration and runtime and the lane's publish folder: no running
+            // service's binaries change, so it stops nothing and needs no lease.
+            return [];
+        }
+
         if (planned.Request.Kind == BuildKind.Test)
         {
             // A test run stops the services of its target stack that run from the tested repository (no flag, no external
@@ -1844,7 +2036,7 @@ internal sealed class BuildPlanner(
     public IReadOnlyList<BuildLaneStack> LaneStacksOf(PlannedBuild planned, IReadOnlyList<BuildConflict> conflicts, IReadOnlyCollection<string>? known = null)
     {
         var request = planned.Request;
-        if (request.Environment != null || request.Kind is BuildKind.Env or BuildKind.Test)
+        if (request.Environment != null || request.Kind is BuildKind.Env or BuildKind.Test or BuildKind.Publish)
         {
             return [];
         }

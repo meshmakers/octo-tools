@@ -96,6 +96,8 @@ stack_start(owner, session, lane="ab8625-enum-null")                  # the lane
 stack_status(lane="ab8625-enum-null")                                 # healthy?  leftOut, setup, startedBy
 service_logs(service="assetRepoServices", lane="ab8625-enum-null", grep="error|exception")
 octo-cli -c <command> --context local-ab8625-enum-null_octosystem     # the lane stack's octo-cli context
+SSL_CERT_FILE=<lane_list caBundlePath> python3 check.py                # Python, curl and hooks reach the lane stack over HTTPS
+NODE_EXTRA_CA_CERTS=<caBundlePath> node check.mjs                     # Node fetch ("CA bundle of a lane stack")
 lane_remove(owner, session, lane="ab8625-enum-null")                  # after the merge
 ```
 
@@ -103,6 +105,15 @@ lane_remove(owner, session, lane="ab8625-enum-null")                  # after th
   octo-cli installation `local-<lane>` with the contexts `local-<lane>_<tenant>`, a client-credentials login and the
   identity overlay (`setup` in the result). A failed step is a warning that names the call repeating it,
   `stack_setup(owner, lane, steps=[...])`; `setup_check` names machine causes (octo-cli not on the daemon's PATH).
+  octo-cli creates and changes identity clients through the asset repository's CK methods (AB#11416): while
+  `assetRepoServices` does not run in the lane stack, the login's client creation and the overlay are `skipped` with a
+  warning that names it, instead of failing with octo-cli exit 157; `service_start(owner, lane, services=["assetRepoServices"])`
+  runs them once it is healthy.
+- A service adopted after a daemon restart keeps its source, but the state file keeps no values of its other per-service
+  overrides (`envVars`, `variables`, `args`, `extraArgs`), only their names (AB#11415). `service_restart` (or a build that
+  would stop it) without new overrides is then refused, naming the lost keys: pass them again, or an empty override
+  (`overrides={"<service>": {}}`, with `source` if it ran from one) to start it without them. Derived settings of a lane
+  stack (`slotDerivations`) are applied on every start anyway.
 - `stack_start(lane)` without `services` leaves out what cannot run in a lane stack: the frontends (shared stack only)
   and an adapter whose tenant another running stack serves - the shared stack's `meshAdapter` serves `meshtest`, so a
   lane stack runs without it. `leftOut` names each one with the reason and how to include it: name the services and
@@ -437,6 +448,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | | `lane_affected(lane, target?)` | `Get-OctoAffectedRepos [-target]`: the repos the lane's changes reach (read-only) |
 | | `lane_build(owner, lane, repos, skip, verifyTests = true, syncMain, stopServices, restartServices, buildUnchanged, includeTests, maxParallel, refreshCatalogs, dryRun, session)` | `Invoke-BuildEnvironment`: the lane's repos that changed into its own feed, test projects compiled; a job (see "Lanes") |
 | | `lane_test(owner, lane, repo, project, filter, rerunFailed, includeSlow, ..., session)` | `Invoke-OctoTestRun` of one repo of the lane as a job; leaves the slow categories Performance, Stress and LoadSensitive out unless `includeSlow=true` (see "Test runs") |
+| | `lane_publish(owner, lane, repo, project, rid, selfContained = true, singleFile = true, configuration, session)` | `Invoke-Publish -project`: a self-contained single-file binary of one project of a lane repository for a runtime, from the lane's feed, into the lane's owner-only `publish/` folder; a job whose `publish` field names the binary with size and SHA-256 (see "Publishing a binary") |
 | | `lane_remove(owner, lane, keepData, keepBranches, keepForeign, session)` | Remove a lane, leaving nothing behind: refused while a process the daemon did not start holds files below it; stop the lane stack, release its lease, `Remove-OctoEnvironment` (refuses dirty or unpushed worktrees, and foreign checkouts in the folder with work no remote has unless `keepForeign=true`), then drop the lane stack's data (`dataDrop`; `leftovers` list what remains) and delete the feature branches without commits (`branches`) - see "Removing a lane" |
 | | `lane_remove_repo(owner, lane, repo, session)` | `Remove-OctoEnvironmentRepo`: drop a repo from a lane (the way back from `lane_add_repo`): an in-place worktree only from the manifest, never touched; the lane's own worktree removed with `git worktree remove`, refused while dirty or unpushed; its feature branch is deleted when it holds no commit beyond its base commit, else kept; refused while a service of the repo runs in the lane stack or a job of the lane runs |
 | Base lane | `base_build(owner, kind = repo \| range \| all \| profile, path, baseLane, from, to, include, exclude, profile, publish, confirm, stopServices, restartServices, ..., session)` | Builds of the base lane (see "Builds"); `range` (`publish=true`) and `all` (`confirm=true`) only with the developer's go |
@@ -881,6 +893,40 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   (`modules/OctoTests.psm1`); without them `lane_test` / `base_test` and `test_lock` are refused with that reason (the capability probe
   is repeated every 10 minutes).
 
+### Publishing a binary
+
+`lane_publish(owner, lane, repo, project, rid, selfContained=true, singleFile=true)` (AB#11439) publishes one project of a lane
+repository as a self-contained single-file binary, so an acceptance criterion about the released binary (octo-cli on
+osx-arm64 and linux-x64) can be proven in a lane:
+
+```text
+lane_publish(owner, session, lane="ab11410-m1", repo="octo-cli", project="src/ManagementTool/ManagementTool.csproj", rid="linux-x64")
+  -> job_status(id, waitSeconds=50)   # publish.binary, publish.files[].size / sha256, evidence
+```
+
+- **Packages**: it restores from the lane's own feed and package cache only (lane isolation `On`, the lane's 999.0.0
+  packages), like `lane_build`; never the base lane's feed or the private feed.
+- **Output**: `<lane>/publish/<repo>/<project>/<rid>/`, emptied before each publish; `<lane>/publish` is created readable by
+  the owner only (0700; an existing folder is tightened, a symbolic link there is refused). The log is `<rid>.log` next to
+  it. Nothing goes into the lane's feed, the package cache, a shared path or the repository beyond its own `obj`/`bin`.
+  The folder belongs to the lane: `lane_remove` deletes it with the lane.
+- **Switches**: exactly those of octo-cli's release publish - `-r <rid>` and `DebugType=None`, `DebugSymbols=false` from its
+  pipeline template `devops-build/dotnet-publish-to-zip.yml`; `PublishSingleFile`, `SelfContained`,
+  `PublishReferencesDocumentationFiles=false` from its csproj's Release group - plus `Optimize=true`, which Release implies.
+  octo-cli sets no `IncludeNativeLibrariesForSelfExtract`, `PublishTrimmed`, `EnableCompressionInSingleFile` or
+  `InvariantGlobalization`, and neither does `lane_publish`.
+- **What differs from the released binary**: the configuration is DebugL (its compile constants), and the version and the
+  packages are the lane's 999.0.0 instead of the released ones. `configuration=Release` is refused: it restores the released
+  packages from the private feed and fails without the pipeline's `OctoVersion`.
+- **Runtimes**: osx-arm64, osx-x64, linux-x64, linux-arm64, linux-musl-x64, win-x64, win-arm64 (cross-publish from any OS; the
+  runtime packs come from nuget.org into the lane's cache).
+- **Job**: it runs one at a time with the lane's builds and test runs (the lane is its queue class), stops no service and needs
+  no stack lease - a running service loads the DebugL `bin` of its own runtime, not the publish's. Only the lane's owner runs
+  it. `job_status` shows `publish` (`outputPath`, `log`, `binary` - the largest file, the single-file binary - and `files` with
+  `size` and `sha256` once it succeeded) and `evidence` (the repository's head and clean state): the job is the verification
+  record of a published-binary check.
+- **octo-tools**: needs `Invoke-Publish -project -outputPath -logFile` (AB#11439); an older checkout is refused with that reason.
+
 ### Integration tests in WSL (Windows)
 
 On a Windows workstation the test projects that start containers can run in a WSL 2 distro instead of on Windows: Docker
@@ -1133,6 +1179,19 @@ the slot's index:
   learns the slot's AI and MCP URLs from platform services' `_configuration`: `aiServices` and `mcpServices` announce
   them (`announceEnv`, shifted to the slot's ports) to every service of a start in which they run; started later on their
   own, the start says which services to restart (platformServices).
+- **Agent hosts and session transcripts in a lane stack** (AB#11415): a lane stack opens the agent host channel by itself,
+  so no lane passes per-service overrides any more (which a daemon restart lost). `agentHostProvisionerSecretFile` sets
+  `AgentHosts:ProvisionerClientSecretFile=<state>/slots/<slot>/services/aiServices/agenthost-provisioner-secret` (a secret
+  file, below); the AI service sends that secret to the lane's identity for the provisioner client
+  `ai-agent-host-provisioner`, which blueprint `System.Ai.AgentQuality` seeds in the tenant, when the tenant starts.
+  `agentHostAllowedHost` names the lane's test host, `AgentHosts:AllowedHosts:0=lanehost/wks-<slot prefix>/laneowner`
+  (e.g. `lanehost/wks-s35/laneowner`): tenant `lanehost`, workstation `wks-<slot prefix>` (`stack_status` shows the
+  prefix), owner user `laneowner`. A lane that tests a host creates that tenant (AI enabled) and user and enrols the host
+  as that workstation; further hosts are rows of your own `devstack.yaml` with `OCTO_AGENTHOSTS__ALLOWEDHOSTS__1`, `__2`, ...
+  `sessionTranscripts` sets `SessionTranscripts:Enabled=true` for every tenant of the stack (the service default is off).
+  On the identity service `clientProvisioning*` allow host clients `agent-host-*` with the roles `AgentSessionReporter`
+  and `AgentSessionTranscriptPublisher` (the host's transcript switch adds the second one). None of these rows reaches
+  the shared stack, and an explicit `envVars` override of the key still wins.
 - **Secret files** (`secretFile: true` on a row): the value names a file inside the slot's folder (`{slotDir}/...` or
   `{filesDir}/...`; a row pointing elsewhere is refused when the configuration loads). Before a service of the row starts,
   the daemon creates the file once with 32 random bytes (base64url), readable and writable by the owner only (mode 600;
@@ -1253,6 +1312,24 @@ operator and its values know the default issuer only). The tenants of a slot liv
 names: **never `RestoreTenant` a dump into a tenant another slot uses, and never restore into another slot's system
 database** - restore only into the slot that owns it. The setup creates no tenant: create the tenants a lane stack needs
 (`octo-cli -c Create -tid <t> --scratch --context local-<slot>_octosystem`) before you use them.
+
+### CA bundle of a lane stack
+
+The services of a lane stack serve HTTPS with the ASP.NET development certificate. The macOS keychain trusts it, but
+Python, Node and the plugin hooks use their own root lists and fail on it. So every lane stack gets a ready CA bundle
+(AB#11458): `<state>/slots/<lane>/ca/ca-bundle.pem`, the system roots (the first of `/etc/ssl/cert.pem`,
+`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`; Windows: the
+machine's root store) plus the certificate the lane's identity presents in a TLS handshake.
+
+- `lane_list(lane)` and `service_env(service, lane)` return it as `caBundlePath`; `lane_list` without a lane shows the
+  existing file. The start of a lane stack makes it once the identity is healthy (a note names the path).
+- Clients set `SSL_CERT_FILE=<caBundlePath>` (Python `urllib`/`requests` via `ssl`, curl) or
+  `NODE_EXTRA_CA_CERTS=<caBundlePath>` (Node `fetch`; Node reads `SSL_CERT_FILE` only with `--use-openssl-ca`).
+- The file is owner-only (600, in a folder 700) and holds `CERTIFICATE` blocks only: inputs are reduced to them, and the
+  development certificate comes from the handshake, which never carries a key.
+- `lane_list(lane)` and `service_env` rebuild it while the stack runs when its content changes (a new development
+  certificate, changed system roots); an unchanged bundle is left alone. `lane_remove` deletes it with the slot folder.
+- The shared stack gets none (`caBundlePath` is absent).
 
 ## Lanes
 

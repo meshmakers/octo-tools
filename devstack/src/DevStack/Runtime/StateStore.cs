@@ -142,6 +142,14 @@ public sealed class PersistedService
 
     /// <summary>The session of <see cref="StartedBy"/> (<see cref="ServiceOrigin.Session"/>), when the caller named one.</summary>
     public string? StartedBySession { get; set; }
+
+    /// <summary>
+    ///     AB#11415: the parts of the service's per-service override that the state file does not keep (it keeps no values):
+    ///     <c>envVars:&lt;name&gt;</c> per environment variable, <c>variables:&lt;name&gt;</c> per variable, <c>args</c>,
+    ///     <c>extraArgs</c> - names only. An adopted service with such parts is not restarted without overrides
+    ///     (<see cref="ServiceInstance.LostOverride"/>). Null: none, or a state file written before.
+    /// </summary>
+    public List<string>? OverrideNotKept { get; set; }
 }
 
 public sealed class StateStore(DevStackPaths paths)

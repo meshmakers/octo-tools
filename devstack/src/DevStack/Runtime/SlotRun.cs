@@ -337,7 +337,7 @@ public sealed class SlotRun
                     continue;
                 }
 
-                _services[s.Name] = new ServiceInstance(PlanOf(s), s.Pid, s.StartedAt, s.ProcessStartTime) { Origin = OriginOf(s, persisted.StartedBy) };
+                _services[s.Name] = new ServiceInstance(PlanOf(s), s.Pid, s.StartedAt, s.ProcessStartTime) { Origin = OriginOf(s, persisted.StartedBy), LostOverride = s.OverrideNotKept };
                 _logger.LogInformation("Adopted {Service} (pid {Pid})", Qualify(s.Name), s.Pid);
             }
 
@@ -345,7 +345,7 @@ public sealed class SlotRun
             // again, and service_restart starts them like before the daemon restart (the source of a worktree is kept).
             foreach (var s in persisted.StoppedForBuild.Where(s => !_services.ContainsKey(s.Name)))
             {
-                _stoppedForBuild[s.Name] = new ServiceInstance(PlanOf(s), s.Pid, s.StartedAt, s.ProcessStartTime) { Origin = OriginOf(s, persisted.StartedBy) };
+                _stoppedForBuild[s.Name] = new ServiceInstance(PlanOf(s), s.Pid, s.StartedAt, s.ProcessStartTime) { Origin = OriginOf(s, persisted.StartedBy), LostOverride = s.OverrideNotKept };
                 _logger.LogInformation("{Service} stays stopped for a build", Qualify(s.Name));
             }
 
@@ -751,6 +751,14 @@ public sealed class SlotRun
             {
                 // A service a build stopped starts the way it ran unless new overrides are given - also one restored after a
                 // daemon restart, which keeps only its source (the worktree), like an adopted service.
+                foreach (var n in names.Distinct().Where(n => overrides?.ContainsKey(n) != true))
+                {
+                    if (_stoppedForBuild.TryGetValue(n, out var stoppedInstance) && LostOverrideRefusal(n, stoppedInstance) is { } refusal)
+                    {
+                        throw new InvalidOperationException(refusal);
+                    }
+                }
+
                 var previous = names.Distinct()
                     .Where(n => overrides?.ContainsKey(n) != true && _stoppedForBuild.TryGetValue(n, out var i) && (i.Override != null || (i.Adopted && i.Plan.Source != null)))
                     .ToDictionary(n => n, n => _stoppedForBuild[n].Override ?? new ServiceOverride { Source = _stoppedForBuild[n].Plan.Source });
@@ -848,6 +856,25 @@ public sealed class SlotRun
         }
     }
 
+    /// <summary>
+    ///     AB#11415: why a service adopted after a daemon restart is not started again without new overrides - the state file did
+    ///     not keep parts of its earlier per-service override (names only), so the start would silently drop them. Null when
+    ///     nothing was lost. The way out: pass them again, or an empty override ({}) to start without them.
+    /// </summary>
+    internal string? LostOverrideRefusal(string name, ServiceInstance instance)
+    {
+        if (!instance.Adopted || instance.Override != null || instance.LostOverride is not { Count: > 0 } lost)
+        {
+            return null;
+        }
+
+        var parts = string.Join(", ", lost);
+        var source = instance.Plan.Source != null ? $"source: '{instance.Plan.Source}', " : "";
+        return $"{Qualify(name)} was adopted after a daemon restart, and the daemon does not keep the values of its earlier overrides ({parts}). " +
+               $"A start without overrides would run it without them. Pass them again (overrides={{\"{name}\": {{{source}...}}}}), or " +
+               $"overrides={{\"{name}\": {{{source.TrimEnd(' ', ',')}}}}} to start it without them; derived settings of the stack (slotDerivations) are applied either way.";
+    }
+
     /// <summary>The overrides a restart keeps: new ones win, else the previous override, else the source of an adopted service.</summary>
     private Dictionary<string, ServiceOverride> EffectiveOverridesLocked(IReadOnlyList<string> names, IReadOnlyDictionary<string, ServiceOverride>? overrides)
     {
@@ -866,6 +893,10 @@ public sealed class SlotRun
             else if (instance.Override != null)
             {
                 effective[name] = instance.Override;
+            }
+            else if (LostOverrideRefusal(name, instance) is { } refusal)
+            {
+                throw new InvalidOperationException(refusal);
             }
             else if (instance.Adopted && instance.Plan.Source != null)
             {
@@ -1545,6 +1576,16 @@ public sealed class SlotRun
             // ["refineryStudio"])): its redirect URIs on this slot's port go into this slot's identity now - the overlay of the
             // last setup did not have them. Through this slot's own octo-cli context only, never the shared stack's.
             var clients = started.Where(i => HasSystemClient(config, i.Plan.Name)).ToList();
+            // AB#11416: the asset repository started next to a running identity whose last setup left the login or the overlay
+            // waiting for it (octo-cli changes clients through its CK methods): those steps run now.
+            if (started.FirstOrDefault(i => i.Plan.Name == SlotOperations.AssetRepositoryService) is { } assets &&
+                SlotOperations.LastSetup(_host.State.Paths.StateDirectory, Slot) is { Success: false } last &&
+                last.Steps.Any(s => s.Step is SlotSetupSteps.Login or SlotSetupSteps.Overlay && s.Status is "skipped" or "failed") &&
+                RunningServices()?.Contains(SlotArtifacts.IdentityService) == true)
+            {
+                clients = [..clients.Where(c => c != assets), assets];
+            }
+
             if (clients.Count == 0)
             {
                 return null;
@@ -1989,7 +2030,9 @@ public sealed class SlotRun
         ProcessStartTime = i.ProcessStartTime,
         StartedBy = i.Origin?.Owner,
         StartedVia = i.Origin?.Via,
-        StartedBySession = i.Origin?.Session
+        StartedBySession = i.Origin?.Session,
+        // AB#11415: names only; an adopted service passes on what it lost, so a second daemon restart still knows it.
+        OverrideNotKept = i.Override != null ? ServiceInstance.NotKeptParts(i.Override) : i.LostOverride?.ToList()
     };
 
     /// <summary>The origin of a persisted service; a state file without one names the stack's starter (stack_start).</summary>

@@ -16,7 +16,9 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
                  "may lie outside the folder when a worktree was adopted in place) - edit there -, the lane's stack with health and lease (held " +
                  "by 'lane:<name>', with the session that changed it last, lastActivityAt and idleMinutes), queued/running jobs, inSharedStack " +
                  "(the shared stack's services that run the lane's build now, source 'lane:<name>'), disk (the lane folder's size on disk, measured in the " +
-                 "background: sizeGb = apparent size, packageCacheGb = its cloned package cache, freesGb = what lane_remove is expected to free, ageMinutes, lastActivity) and volumeFreeGb, and a problem when the manifest cannot be used. Without lane it also " +
+                 "background: sizeGb = apparent size, packageCacheGb = its cloned package cache, freesGb = what lane_remove is expected to free, ageMinutes, lastActivity) and volumeFreeGb, caBundlePath (AB#11458: an owner-only PEM file with the system roots plus the lane stack's " +
+                 "development certificate, no key - set SSL_CERT_FILE (Python, curl) or NODE_EXTRA_CA_CERTS (Node) to it to reach the lane stack over HTTPS; made at " +
+                 "the stack's first start, refreshed by lane_list(lane) while the stack runs, deleted by lane_remove), and a problem when the manifest cannot be used. Without lane it also " +
                  "lists lane folders whose lane is gone but that still hold git checkouts with uncommitted changes or unpushed commits (orphaned=true, " +
                  "problem names them) - push or move that work before such a folder is deleted. " +
                  "With lane: that lane only, plus Get-OctoEnvironment's details (per repo exists, dirty, unpushed, role, path, branch). Pass " +

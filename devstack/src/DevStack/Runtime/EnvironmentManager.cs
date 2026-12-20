@@ -68,6 +68,14 @@ public sealed record EnvironmentRow(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Orphaned { get; init; }
 
+    /// <summary>
+    ///     AB#11458: the lane stack's CA bundle (system roots + the lane's development certificate, owner-only): set
+    ///     SSL_CERT_FILE (Python, curl) or NODE_EXTRA_CA_CERTS (Node) to it to reach the lane stack over HTTPS. Null until the
+    ///     lane stack's identity first answered; lane_list(lane) refreshes it while the stack runs.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CaBundlePath { get; init; }
+
     /// <summary>Free GiB of the volume that holds the lanes.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? VolumeFreeGb { get; init; }
@@ -162,6 +170,14 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
 
         var info = all.FirstOrDefault(e => e.Name == env) ?? throw new InvalidOperationException($"Unknown lane '{env}' (lane_list).");
         var row = WithDisk(Row(info, slots), info, free);
+        if (row.SlotInfo is { Reserved: true } reserved)
+        {
+            row = row with
+            {
+                CaBundlePath = await LaneCaBundle.ForSlotAsync(config, new SlotInfo(reserved.Name, reserved.Index, reserved.PortOffset, reserved.Prefix),
+                    supervisor.StateDirectory, row.Running, cancellationToken)
+            };
+        }
         var probed = await queue.Capabilities.GetAsync(ServicePlanner.OctoToolsPath(config), cancellationToken);
         if (!probed.Environments.Get)
         {
@@ -422,7 +438,10 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
             slot?.Healthy ?? 0, slot?.Total ?? 0, supervisor.Leases.Find(env.Slot)?.Snapshot().Holder,
             queue.ActiveFor(env.Name).Select(b => $"{b.Id} {b.Kind} {b.State} ({b.Owner})").ToList(), env.Problem)
         {
-            SlotInfo = slotInfo, InSharedStack = shared is { Count: > 0 } ? shared : null, Removing = supervisor.Removals.Of(env.Name)
+            SlotInfo = slotInfo, InSharedStack = shared is { Count: > 0 } ? shared : null, Removing = supervisor.Removals.Of(env.Name),
+            CaBundlePath = slotInfo is { Reserved: true }
+                ? LaneCaBundle.Existing(SlotDeriver.SlotDirectory(supervisor.StateDirectory, new SlotInfo(slotInfo.Name, slotInfo.Index, slotInfo.PortOffset, slotInfo.Prefix)))
+                : null
         };
     }
 

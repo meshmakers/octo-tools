@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Meshmakers.Octo.DevStack.Common;
 using Meshmakers.Octo.DevStack.Configuration;
@@ -445,7 +445,7 @@ public sealed partial class BuildQueue : IBuildGuard
         {
             // AB#10934: a lane's build or test run is the lane owner's - not any caller's that knows the name.
             _supervisor.LaneOwners.Require(_store.Load(), request.Environment, request.Owner, LeaseSession.Of(request.Owner.Trim()),
-                request.Kind == BuildKind.Test ? "lane_test" : "lane_build");
+                request.Kind switch { BuildKind.Test => "lane_test", BuildKind.Publish => "lane_publish", _ => "lane_build" });
         }
 
         // The same test run asked for again while it waits or runs (an agent that retried after a timeout): no second run.
@@ -463,7 +463,7 @@ public sealed partial class BuildQueue : IBuildGuard
         }
         _supervisor.Changes.Refuse(request.Environment); // AB#9808: no build or test run of a lane that lane_create / lane_add_repo is changing
         // a lane build writes GiB (bin/obj, feed, cache): refused below the hard free-space threshold, warned below the soft one.
-        var diskWarning = request.Kind == BuildKind.Env ? _options.Disk?.Guard("lane_build") : null;
+        var diskWarning = request.Kind is BuildKind.Env or BuildKind.Publish ? _options.Disk?.Guard(request.Kind == BuildKind.Env ? "lane_build" : "lane_publish") : null;
         var planned = await _planner.PlanAsync(request, forPlanTool: false, cancellationToken);
         if (request.Environment == null && planned.Environment != null)
         {
@@ -1278,6 +1278,7 @@ public sealed partial class BuildQueue : IBuildGuard
             BuildKind.All => "Invoke-BuildAll",
             BuildKind.Env => "Invoke-BuildEnvironment",
             BuildKind.Test => "Invoke-OctoTestRun",
+            BuildKind.Publish => "Invoke-Publish",
             _ => "Invoke-Build"
         };
         var json = PwshRunner.ExtractOctoJson(result.Output, command);
@@ -1376,7 +1377,10 @@ public sealed partial class BuildQueue : IBuildGuard
                 {
                     BuildKind.Repo when step.Spec.Repos[0].Mode == "none" => $"{step.Spec.Repos[0].Name}: {BuildPlanner.Str(data["detail"]) ?? "nothing to build"}",
                     BuildKind.Repo => $"{step.Spec.Repos[0].Name} built" + (step.Spec.Repos[0].Mode == "dotnet" ? "" : $" (mode {step.Spec.Repos[0].Mode})"),
-                    _ => $"{events.Repos.Count(r => r.State == "done")} repo(s) built" + SkippedText(events)
+                    BuildKind.Publish => PublishOf(job.Planned, [data]) is { Files: [var binary, ..] } published
+                        ? $"published {binary.Name} ({binary.Size} bytes, sha256 {binary.Sha256[..12]}…) into {published.OutputPath}"
+                        : "the publish reported success but listed no file",
+                    _ =>$"{events.Repos.Count(r => r.State == "done")} repo(s) built" + SkippedText(events)
                 } + TestsNote(job.Request, step.Spec);
             }
         }
@@ -1544,7 +1548,7 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
     /// </summary>
     internal static string? TestsOf(BuildRequest request, StepSpec step) => step.Kind switch
     {
-        BuildKind.Test => null,
+        BuildKind.Test or BuildKind.Publish => null,
         // A build.ps1, Invoke-Publish or nothing-to-build repo step says nothing about .NET test projects (AB#9417).
         BuildKind.Repo when step.Repos.Count > 0 && step.Repos[0].Mode != "dotnet" => null,
         BuildKind.Repo or BuildKind.All => "compiled",
@@ -1905,7 +1909,43 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
             view.Live > 0 && snapshot.State != "queued" ? Shorten(LogOf(job, snapshot, Rows(job), view.Repo, view.Live)) : null,
             snapshot.Results.Select(r => CatalogsOf(r["data"] as JsonObject ?? r)).LastOrDefault(c => c != null),
             snapshot.FinishedAt == null ? null : LaneRepositories.GoneReason(job.Request.Environment ?? job.Planned.Environment, job.Planned.EnvironmentPath ?? job.Planned.Lane, job.Planned.Lane, job.Kind, job.Planned.Target, job.Request.Repo),
-            Evidence(snapshot, view)) { StoppedLaneStacks = job.LaneStacks.Count > 0 ? job.LaneStacks : null };
+            Evidence(snapshot, view)) { StoppedLaneStacks = job.LaneStacks.Count > 0 ? job.LaneStacks : null, Publish = PublishOf(job.Planned, snapshot.Results) };
+    }
+
+    /// <summary>
+    ///     kind=publish: the output folder and log from the plan, and the files Invoke-Publish -Json listed (only those of a
+    ///     successful publish; a name that leaves the output folder is dropped).
+    /// </summary>
+    internal static BuildPublish? PublishOf(PlannedBuild planned, IEnumerable<JsonObject> results)
+    {
+        if (planned.Request.Kind != BuildKind.Publish || planned.PublishOutput is not { } output)
+        {
+            return null;
+        }
+
+        var data = results.Select(r => r["data"] as JsonObject ?? r).LastOrDefault(d => d["files"] is JsonArray);
+        List<BuildPublishFile>? files = null;
+        if (data != null && BuildPlanner.Bool(data["success"]) == true)
+        {
+            files = [];
+            foreach (var item in (data["files"] as JsonArray)!.OfType<JsonObject>())
+            {
+                var name = BuildPlanner.Str(item["name"]);
+                var sha = BuildPlanner.Str(item["sha256"]);
+                if (name is not { Length: > 0 } || sha is not { Length: 64 } || name.Split('/').Any(part => part is ".." or "") || Path.IsPathRooted(name) ||
+                    item["size"] is not JsonValue sizeValue || sizeValue.GetValueKind() != System.Text.Json.JsonValueKind.Number ||
+                    !long.TryParse(sizeValue.ToJsonString(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var size))
+                {
+                    continue;
+                }
+
+                files.Add(new BuildPublishFile(name, size, sha));
+            }
+
+            files = files.OrderByDescending(f => f.Size).ToList();
+        }
+
+        return new BuildPublish(output, output + ".log", files is { Count: > 0 } ? Path.Combine(output, files[0].Name) : null, files);
     }
 
     /// <summary>
