@@ -907,6 +907,7 @@ lane_publish(owner, session, lane="ab11410-m1", repo="octo-cli", project="src/Ma
 - **Output**: `<lane>/publish/<repo>/<project>/<rid>/`, emptied before each publish; `<lane>/publish` is created readable by
   the owner only (0700; an existing folder is tightened, a symbolic link there is refused). The log is `<rid>.log` next to
   it. Nothing goes into the lane's feed, the package cache, a shared path or the repository beyond its own `obj`/`bin`.
+  The folder belongs to the lane: `lane_remove` deletes it with the lane.
 - **Switches**: exactly those of octo-cli's release publish - `-r <rid>` and `DebugType=None`, `DebugSymbols=false` from its
   pipeline template `devops-build/dotnet-publish-to-zip.yml`; `PublishSingleFile`, `SelfContained`,
   `PublishReferencesDocumentationFiles=false` from its csproj's Release group - plus `Optimize=true`, which Release implies.
