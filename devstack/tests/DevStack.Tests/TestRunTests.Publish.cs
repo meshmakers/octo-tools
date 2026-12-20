@@ -48,6 +48,7 @@ public sealed partial class TestRunTests
         call.Should().Contain($"-outputPath '{output}' -logFile '{output}.log' -Json");
         done.State.Should().Be("succeeded");
         done.Kind.Should().Be("publish");
+        done.Outcome!.Summary.Should().StartWith("published octo-cli (70000000 bytes, sha256 0123456789ab").And.EndWith($"into {output}");
         done.StoppedServices.Should().BeEmpty("a publish writes no binary a running service loads");
         done.Publish.Should().BeEquivalentTo(new
         {

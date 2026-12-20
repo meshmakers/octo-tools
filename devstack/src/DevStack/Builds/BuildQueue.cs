@@ -1377,7 +1377,10 @@ public sealed partial class BuildQueue : IBuildGuard
                 {
                     BuildKind.Repo when step.Spec.Repos[0].Mode == "none" => $"{step.Spec.Repos[0].Name}: {BuildPlanner.Str(data["detail"]) ?? "nothing to build"}",
                     BuildKind.Repo => $"{step.Spec.Repos[0].Name} built" + (step.Spec.Repos[0].Mode == "dotnet" ? "" : $" (mode {step.Spec.Repos[0].Mode})"),
-                    _ => $"{events.Repos.Count(r => r.State == "done")} repo(s) built" + SkippedText(events)
+                    BuildKind.Publish => PublishOf(job.Planned, [data]) is { Files: [var binary, ..] } published
+                        ? $"published {binary.Name} ({binary.Size} bytes, sha256 {binary.Sha256[..12]}…) into {published.OutputPath}"
+                        : "the publish reported success but listed no file",
+                    _ =>$"{events.Repos.Count(r => r.State == "done")} repo(s) built" + SkippedText(events)
                 } + TestsNote(job.Request, step.Spec);
             }
         }
