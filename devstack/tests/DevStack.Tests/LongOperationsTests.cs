@@ -180,7 +180,7 @@ public sealed class LongOperationsTests
         string[] longCalls =
         [
             "stack_start", "stack_stop", "service_start", "service_stop", "service_restart", "stack_setup", "lane_create", "lane_add_repo",
-            "lane_remove_repo", "lane_remove", "lane_sync", "admin_lane_seed_cache", "lane_build", "base_build", "lane_test", "base_test",
+            "lane_remove_repo", "lane_remove", "lane_sync", "admin_lane_seed_cache", "lane_build", "lane_publish", "base_build", "lane_test", "base_test",
             "admin_slot_drop_data"
         ];
         var described = typeof(StackTools).Assembly.GetTypes().SelectMany(t => t.GetMethods())

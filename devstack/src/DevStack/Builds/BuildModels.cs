@@ -49,6 +49,10 @@ public sealed record BuildStatus(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     BuildEvidence? Evidence = null)
 {
+    /// <summary>kind=publish (lane_publish, AB#11439): the output folder, the log and, once it succeeded, the files with size and SHA-256.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BuildPublish? Publish { get; init; }
+
     /// <summary>job_status(waitSeconds): true when the time was up before the job ended, false when it ended; null without a wait.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? TimedOut { get; init; }
@@ -69,6 +73,21 @@ public sealed record BuildStatus(
     /// </summary>
     public static string ShownKind(string kind) => kind == "env" ? "lane" : kind;
 }
+
+/// <summary>
+///     The result of a lane publish (AB#11439): outputPath, the owner-only folder below &lt;lane&gt;/publish it wrote; log, the log of
+///     restore and publish; files (after a successful publish), largest first - the single-file binary leads - with size in bytes
+///     and SHA-256; binary, the path of the largest file.
+/// </summary>
+public sealed record BuildPublish(
+    string OutputPath,
+    string Log,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Binary,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<BuildPublishFile>? Files);
+
+public sealed record BuildPublishFile(string Name, long Size, string Sha256);
 
 /// <summary>
 ///     What a job ran on, so a verify gate can accept the job instead of a second plain build or test run: per repository the

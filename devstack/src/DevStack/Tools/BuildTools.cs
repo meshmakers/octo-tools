@@ -230,6 +230,45 @@ public sealed class BuildTools(BuildQueue queue, Runtime.LongOperations? operati
             return await ToolGuard.Long(operations, "lane_build", $"lane {lane}", owner, token => queue.EnqueueAsync(request, token), cancellationToken, request);
         });
 
+    [McpServerTool(Name = "lane_publish")]
+    [Description("Publishes one project of a lane repository as a self-contained single-file binary for a runtime (dotnet publish -r <rid>) as a " +
+                 "queued job, like lane_build: it restores from the lane's own feed and package cache only (the lane's 999.0.0 packages, " +
+                 "configuration DebugL) and writes into <lane>/publish/<repo>/<project>/<rid> - a folder of the lane readable by its owner " +
+                 "only, emptied first - never into the lane's feed, the package cache, a shared path or the repository beyond its own obj/bin. " +
+                 "The publish switches are those of octo-cli's release pipeline: -r <rid>, SelfContained, PublishSingleFile, DebugType=None, " +
+                 "DebugSymbols=false, PublishReferencesDocumentationFiles=false, plus Optimize=true (what Release implies). Different from " +
+                 "the released binary: configuration DebugL (its compile constants) and version 999.0.0 with the lane's packages. Release " +
+                 "itself is refused: it would restore the released packages from the private feed. Cross-publish works from any OS " +
+                 "(osx-arm64, osx-x64, linux-x64, linux-arm64, linux-musl-x64, win-x64, win-arm64). Returns the job at once - wait with " +
+                 "job_status(id, waitSeconds); its 'publish' field names outputPath, log, binary (the largest file: the single-file binary) " +
+                 "and files with size and SHA-256 once it succeeded, and 'evidence' the repository's head and clean state - the job is the " +
+                 "verification record of a published-binary check. It stops no service and needs no stack lease; it runs one at a time " +
+                 "with the lane's builds and test runs. Only the lane's owner may run it." + ToolGuard.LongCallNote)]
+    public Task<object> LanePublish(
+        [Description(StackTools.OwnerDescription)] string owner,
+        [Description(LaneDescription)] string lane,
+        [Description("The lane repository that holds the project: folder name ('octo-cli') or the name without 'octo-'.")] string repo,
+        [Description("The project file relative to the repository, e.g. 'src/ManagementTool/ManagementTool.csproj'.")] string project,
+        [Description("Runtime identifier: osx-arm64, osx-x64, linux-x64, linux-arm64, linux-musl-x64, win-x64 or win-arm64.")] string rid,
+        [Description("--self-contained (default true, as the released octo-cli).")] bool selfContained = true,
+        [Description("PublishSingleFile (default true, as the released octo-cli).")] bool singleFile = true,
+        [Description("Build configuration (default DebugL, the lane's packages; Release is refused).")] string? configuration = null,
+        [Description(StackTools.SessionDescription)] string? session = null,
+        CancellationToken cancellationToken = default) =>
+        ToolGuard.Run(async () =>
+        {
+            using var caller = StackTools.Caller(session, owner, lane);
+            var request = new BuildRequest
+            {
+                Owner = owner, Kind = BuildKind.Publish, Environment = lane, Repo = repo, PublishProject = project, Runtime = rid,
+                SelfContained = selfContained, SingleFile = singleFile, Configuration = string.IsNullOrWhiteSpace(configuration) ? null : configuration.Trim(),
+                Session = string.IsNullOrWhiteSpace(session) ? null : session.Trim()
+            };
+            BuildPlanner.CheckPublish(request.Repo, request.PublishProject, request.Runtime, request.Configuration ?? "DebugL");
+            return await ToolGuard.Long(operations, "lane_publish", $"lane {lane} {repo} {project} {rid}", owner, token => queue.EnqueueAsync(request, token),
+                cancellationToken, request);
+        });
+
     [McpServerTool(Name = "job_status", ReadOnly = true)]
     [Description("Shows a job - a build (base_build, lane_build) or a test run (base_test, lane_test) - in a compact shape (normally < 2 KB); " +
                  "waitSeconds=N waits until the job ends or N seconds passed (max 50 - a longer value is cut to 50, so the answer comes " +

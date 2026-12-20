@@ -446,6 +446,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | | `lane_affected(lane, target?)` | `Get-OctoAffectedRepos [-target]`: the repos the lane's changes reach (read-only) |
 | | `lane_build(owner, lane, repos, skip, verifyTests = true, syncMain, stopServices, restartServices, buildUnchanged, includeTests, maxParallel, refreshCatalogs, dryRun, session)` | `Invoke-BuildEnvironment`: the lane's repos that changed into its own feed, test projects compiled; a job (see "Lanes") |
 | | `lane_test(owner, lane, repo, project, filter, rerunFailed, includeSlow, ..., session)` | `Invoke-OctoTestRun` of one repo of the lane as a job; leaves the slow categories Performance, Stress and LoadSensitive out unless `includeSlow=true` (see "Test runs") |
+| | `lane_publish(owner, lane, repo, project, rid, selfContained = true, singleFile = true, configuration, session)` | `Invoke-Publish -project`: a self-contained single-file binary of one project of a lane repository for a runtime, from the lane's feed, into the lane's owner-only `publish/` folder; a job whose `publish` field names the binary with size and SHA-256 (see "Publishing a binary") |
 | | `lane_remove(owner, lane, keepData, keepBranches, keepForeign, session)` | Remove a lane, leaving nothing behind: refused while a process the daemon did not start holds files below it; stop the lane stack, release its lease, `Remove-OctoEnvironment` (refuses dirty or unpushed worktrees, and foreign checkouts in the folder with work no remote has unless `keepForeign=true`), then drop the lane stack's data (`dataDrop`; `leftovers` list what remains) and delete the feature branches without commits (`branches`) - see "Removing a lane" |
 | | `lane_remove_repo(owner, lane, repo, session)` | `Remove-OctoEnvironmentRepo`: drop a repo from a lane (the way back from `lane_add_repo`): an in-place worktree only from the manifest, never touched; the lane's own worktree removed with `git worktree remove`, refused while dirty or unpushed; its feature branch is deleted when it holds no commit beyond its base commit, else kept; refused while a service of the repo runs in the lane stack or a job of the lane runs |
 | Base lane | `base_build(owner, kind = repo \| range \| all \| profile, path, baseLane, from, to, include, exclude, profile, publish, confirm, stopServices, restartServices, ..., session)` | Builds of the base lane (see "Builds"); `range` (`publish=true`) and `all` (`confirm=true`) only with the developer's go |
@@ -889,6 +890,39 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
 - **octo-tools**: the daemon's octo-tools checkout must have `Invoke-OctoTestRun` / `Get-OctoTestLock`
   (`modules/OctoTests.psm1`); without them `lane_test` / `base_test` and `test_lock` are refused with that reason (the capability probe
   is repeated every 10 minutes).
+
+### Publishing a binary
+
+`lane_publish(owner, lane, repo, project, rid, selfContained=true, singleFile=true)` (AB#11439) publishes one project of a lane
+repository as a self-contained single-file binary, so an acceptance criterion about the released binary (octo-cli on
+osx-arm64 and linux-x64) can be proven in a lane:
+
+```text
+lane_publish(owner, session, lane="ab11410-m1", repo="octo-cli", project="src/ManagementTool/ManagementTool.csproj", rid="linux-x64")
+  -> job_status(id, waitSeconds=50)   # publish.binary, publish.files[].size / sha256, evidence
+```
+
+- **Packages**: it restores from the lane's own feed and package cache only (lane isolation `On`, the lane's 999.0.0
+  packages), like `lane_build`; never the base lane's feed or the private feed.
+- **Output**: `<lane>/publish/<repo>/<project>/<rid>/`, emptied before each publish; `<lane>/publish` is created readable by
+  the owner only (0700; an existing folder is tightened, a symbolic link there is refused). The log is `<rid>.log` next to
+  it. Nothing goes into the lane's feed, the package cache, a shared path or the repository beyond its own `obj`/`bin`.
+- **Switches**: exactly those of octo-cli's release publish - `-r <rid>` and `DebugType=None`, `DebugSymbols=false` from its
+  pipeline template `devops-build/dotnet-publish-to-zip.yml`; `PublishSingleFile`, `SelfContained`,
+  `PublishReferencesDocumentationFiles=false` from its csproj's Release group - plus `Optimize=true`, which Release implies.
+  octo-cli sets no `IncludeNativeLibrariesForSelfExtract`, `PublishTrimmed`, `EnableCompressionInSingleFile` or
+  `InvariantGlobalization`, and neither does `lane_publish`.
+- **What differs from the released binary**: the configuration is DebugL (its compile constants), and the version and the
+  packages are the lane's 999.0.0 instead of the released ones. `configuration=Release` is refused: it restores the released
+  packages from the private feed and fails without the pipeline's `OctoVersion`.
+- **Runtimes**: osx-arm64, osx-x64, linux-x64, linux-arm64, linux-musl-x64, win-x64, win-arm64 (cross-publish from any OS; the
+  runtime packs come from nuget.org into the lane's cache).
+- **Job**: it runs one at a time with the lane's builds and test runs (the lane is its queue class), stops no service and needs
+  no stack lease - a running service loads the DebugL `bin` of its own runtime, not the publish's. Only the lane's owner runs
+  it. `job_status` shows `publish` (`outputPath`, `log`, `binary` - the largest file, the single-file binary - and `files` with
+  `size` and `sha256` once it succeeded) and `evidence` (the repository's head and clean state): the job is the verification
+  record of a published-binary check.
+- **octo-tools**: needs `Invoke-Publish -project -outputPath -logFile` (AB#11439); an older checkout is refused with that reason.
 
 ### Integration tests in WSL (Windows)
 

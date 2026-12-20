@@ -35,11 +35,14 @@ public sealed record BuildCapabilities(
         [
             "Invoke-Build", "Invoke-BuildRange", "Invoke-BuildAll", "Invoke-KillDotnet", "Invoke-BuildEnvironment", "New-OctoEnvironment", "Remove-OctoEnvironment",
             "Add-OctoEnvironmentRepo", "Remove-OctoEnvironmentRepo", "Sync-OctoEnvironment", "Get-OctoAffectedRepos", "Get-OctoEnvironment", "Invoke-OctoTestRun", "Get-OctoTestLock",
-            "Initialize-OctoEnvironmentPackageCache", "Get-OctoProcessesUnderFolder"
+            "Initialize-OctoEnvironmentPackageCache", "Get-OctoProcessesUnderFolder", "Invoke-Publish"
         ];
 
     /// <summary>The test cmdlets (Invoke-OctoTestRun, Get-OctoTestLock); None while octo-tools lacks them.</summary>
     public TestCapabilities Tests { get; init; } = TestCapabilities.None;
+
+    /// <summary>Invoke-Publish -project / -outputPath / -logFile (AB#11439): lane_publish needs them.</summary>
+    public bool PublishProject { get; init; }
 
     internal static string ProbeBody() =>
         "$__caps = [ordered]@{}\n" +
@@ -127,7 +130,8 @@ public sealed record BuildCapabilities(
         {
             RefreshCatalogs = build.Contains("refreshCatalogs") && range.Contains("refreshCatalogs") && all.Contains("refreshCatalogs") &&
                               Params("Invoke-BuildEnvironment")?.Contains("refreshCatalogs") != false,
-            Environments = environments, Tests = TestCapabilities.From(Params("Invoke-OctoTestRun"), Params("Get-OctoTestLock")) };
+            Environments = environments, Tests = TestCapabilities.From(Params("Invoke-OctoTestRun"), Params("Get-OctoTestLock")),
+            PublishProject = Params("Invoke-Publish") is { } publish && publish.Contains("project") && publish.Contains("outputPath") && publish.Contains("logFile") };
     }
 
     /// <summary>What is missing, in words, for build_plan / job_status notes.</summary>
