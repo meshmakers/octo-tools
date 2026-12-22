@@ -84,7 +84,7 @@ BeforeAll {
             '^docker volume inspect' { return & $answer '' $(if ($f.volumes -contains $Arguments[-1]) { 0 } else { 1 }) }
             '^docker volume ls' { return & $answer (($f.volumes | Where-Object { $_ -ne 'oldvolume' }) -join "`n") }
             '^docker volume rm' { $null = $f.volumes.Remove($Arguments[-1]); return & $answer }
-            '^docker image inspect' { return & $answer '' $(if ($f.images -contains $Arguments[-1]) { 0 } else { 1 }) 'No such image' }
+            '^docker image inspect' { return & $answer $Arguments[-1] $(if ($f.images -contains $Arguments[-1]) { 0 } else { 1 }) 'No such image' }
             '^docker commit' { $f.images.Add($Arguments[-1]); return & $answer }
             '^docker rename' { $f.containers[$Arguments[2]] = $f.containers[$Arguments[1]]; $f.containers.Remove($Arguments[1]); return & $answer }
             '^docker rm' { $f.containers.Remove($Arguments[-1]); return & $answer }
@@ -130,7 +130,13 @@ BeforeAll {
         # In every test: no printed delete command names the volume the node uses, and an unfinished run prints none at all.
         $live = "$($global:Fake.containers['kind-control-plane'].volume)"
         foreach ($match in [regex]::Matches($text, 'docker volume rm (\S+)')) { $match.Groups[1].Value | Should -Not -Be $live }
-        if ($text -match 'did not finish. (Bring|Repeat)') { $text | Should -Not -Match 'docker volume rm' }
+        if ($text -match 'did not finish. (Bring the old cluster back with|Repeat)') {
+            $text | Should -Not -Match 'docker volume rm'
+            # Unfinished: the volume named as live is the one that runs, and both are named to be kept.
+            $expected = if ($global:Fake.containers['kind-control-plane'].state -eq 'running') { "now: $live" } else { 'none, the cluster does not run now' }
+            $text | Should -Match "LIVE volume.*$([regex]::Escape($expected))"
+            $text | Should -Match 'Keep both volumes[\s\S]*oldvolume: the original[\s\S]*kind-control-plane-var-\d+: the copy'
+        }
         return $text
     }
     # Everything that changes something: docker verbs, scaling, kubeconfig writes.
@@ -231,6 +237,11 @@ Describe 'Move-OctoKubernetesApiPort' {
         It 'refuses when the databases of a running node cannot be read' {
             $global:Fake.failOn = 'get statefulsets'
             Invoke-Move @{ Execute = $true } | Should -Match 'Reading the databases in kind-control-plane failed: simulated failure'
+        }
+
+        It 'refuses when the image kind created the node from is gone, and names the remedy' {
+            $global:Fake.images.Clear()
+            Invoke-Move @{ Execute = $true } | Should -Match 'image kind created kind-control-plane from is gone.*Pull the same kindest/node image again'
         }
 
         It 'refuses a cluster with a second node' {
@@ -520,9 +531,21 @@ Describe 'Move-OctoKubernetesApiPort' {
             Invoke-Move @{ Execute = $true } | Should -Match 'LIVE volume, .*: kind-control-plane-var-\d+\n\s+BACKUP volume, .*: oldvolume'
         }
 
-        It 'after an abort: the original holds the data, and nothing is offered for deletion' {
+        It 'after an abort: what runs is live, both are to be kept, and nothing is offered for deletion' {
             $global:Fake.failOn = 'set-cluster'
-            Invoke-Move @{ Execute = $true } | Should -Match 'data of the cluster, do not delete it: oldvolume\n.*does not use: kind-control-plane-var-\d+'
+            Invoke-Move @{ Execute = $true } | Should -Match 'LIVE volume, the cluster runs on it now: kind-control-plane-var-\d+'
+            Reset-FakeDocker
+            $global:Fake.failOn = 'tar '
+            Invoke-Move @{ Execute = $true } | Should -Match 'LIVE volume: none, the cluster does not run now'
+        }
+
+        It 'after an abort in which docker no longer answers' {
+            InModuleScope $script:M {
+                Mock Get-OctoMoveContainer { throw 'no docker' }
+                $text = (Write-OctoMoveUnfinished -Names @{ Node = 'n' } -State @{ oldVolume = 'o'; newVolume = 'c' } -UndoCommand 'the command' 6>&1 | ForEach-Object { "$_" }) -join "`n"
+                $text | Should -Match 'the command'
+                $text | Should -Match 'o: the original'
+            }
         }
 
         It 'after a way back (old API port reserved: <_>): the original is live and no backup, the copy is left behind' -ForEach @($false, $true) {
@@ -537,7 +560,26 @@ Describe 'Move-OctoKubernetesApiPort' {
         It 'after an unfinished way back: the original holds the data' {
             $null = Invoke-Move @{ Execute = $true }
             $global:Fake.failOn = '^docker start'
-            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match 'The way back did not finish[\s\S]*do not delete it: oldvolume'
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match 'The way back did not finish[\s\S]*kind-control-plane-var-\d+: the copy; what was written since a finished move is only here'
+        }
+
+        It 'when there is nothing to do: the live one and a copy an earlier way back left behind' {
+            $null = Invoke-Move @{ Execute = $true }
+            $global:Fake.reserved = @(64082)
+            $null = Invoke-Move @{ Undo = $true; Execute = $true }
+            Invoke-Move | Should -Match 'nothing to do\.\n\s+LIVE volume, .*: oldvolume\n\s+LEFT BEHIND, .*docker volume rm kind-control-plane-var-\d+'
+        }
+
+        It 'offers the image for deletion only when the node does not run from it' {
+            $global:Fake.failOn = '^docker rename'
+            $null = Invoke-Move @{ Execute = $true }
+            $global:Fake.failOn = $null
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match 'docker image rm localhost/octo-kind-node'
+            $null = Invoke-Move @{ Execute = $true }
+            $global:Fake.failOn = '^docker rm kind-control-plane-before'
+            $null = Invoke-Move @{ Undo = $true; Execute = $true }
+            $global:Fake.failOn = $null
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Not -Match 'docker image rm'
         }
     }
 

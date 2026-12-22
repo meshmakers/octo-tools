@@ -149,6 +149,7 @@ Describe 'Get-OctoKindHostPortReport' {
         $report.note | Should -Match 'published now, but Docker may fail.*Move-OctoKubernetesApiPort'
         # Every other port has no fixed port to move to: the note names how to free the range.
         (Get-OctoKindHostPortReport -InspectJson (New-Inspect) -DockerPortText (New-DockerPort) -NetshText $script:NetshEnglish -FixedApiPort 64082).note | Should -Match 'net stop winnat'
+        (Get-OctoKindHostPortReport -InspectJson (New-Inspect) -DockerPortText (New-DockerPort) -NetshText "$script:NetshEnglish`n     27000       27099" -FixedApiPort 26443).note | Should -Match '27017.*net stop winnat.*Move-OctoKubernetesApiPort'
     }
 
     It 'has nothing to say about a cluster on the fixed port' {

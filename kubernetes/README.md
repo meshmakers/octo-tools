@@ -494,12 +494,13 @@ Move-OctoKubernetesApiPort -Undo -Execute
 
 After an aborted move, do this first; a second move is refused until then. After a finished move the old cluster comes back as it
 was before the move: what was written since then is not in it, but stays in the copied volume. The cluster then **writes to the
-original volume again**, so that one is live and no backup any more; the copy is what is left behind. Every run ends with the
-names of the live volume and of the other one: read them before you delete a volume. If Windows blocks the old API
+original volume again**, so that one is live and no backup any more; the copy is what is left behind. Every finished
+or aborted run ends with the live volume and the other one: read that before you delete a volume. If Windows blocks the old API
 port, the old cluster comes back on port 26443, on its original volume.
 
 **Do not run `docker system prune` or `docker container prune`** while a move is unfinished or while you may want to go back: both
-delete stopped containers, and with them what the way back needs. `docker image prune` is safe.
+delete stopped containers, and with them what the way back needs. `docker image prune` without `-a` is safe; with `-a` it can
+delete an image that an unfinished way back or a later move needs.
 
 **What stays behind on purpose**
 

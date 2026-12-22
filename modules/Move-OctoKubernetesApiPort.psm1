@@ -468,12 +468,27 @@ function Write-OctoMoveVolume {
 }
 
 function Write-OctoMoveUnfinished {
-    # After an abort the original volume is the one that counts, whatever runs at the moment. No delete command here.
-    param($State, [string]$What, [string]$UndoCommand)
-    Write-Host "$What $UndoCommand" -ForegroundColor Red
-    Write-Host "  Volume with the data of the cluster, do not delete it: $($State.oldVolume)" -ForegroundColor Red
-    Write-Host "  The copy, which the way back does not use: $($State.newVolume)" -ForegroundColor Red
-    Write-Host "  Until then run no 'docker system prune' or 'docker container prune': it deletes what the way back needs." -ForegroundColor Red
+    # Reads again what runs. No delete command here: until the old cluster is back both volumes may hold data nobody else has.
+    param($Names, $State, [switch]$Undo, [string]$UndoCommand)
+    Write-Host "$(if ($Undo) { 'The way back did not finish. Repeat it with:' } else { 'The move did not finish. Bring the old cluster back with:' }) $UndoCommand" -ForegroundColor Red
+    # Docker itself may be what failed.
+    $node = try { Get-OctoMoveContainer -Name $Names.Node } catch { $null }
+    if ($node.state -eq 'running') { Write-Host "  LIVE volume, the cluster runs on it now: $($node.volume)" -ForegroundColor Red }
+    else { Write-Host '  LIVE volume: none, the cluster does not run now.' -ForegroundColor Red }
+    Write-Host '  Keep both volumes until the old cluster runs again:' -ForegroundColor Red
+    Write-Host "    $($State.oldVolume): the original, the cluster as it was before the move" -ForegroundColor Red
+    Write-Host "    $($State.newVolume): the copy$(if ($Undo) { '; what was written since a finished move is only here' })" -ForegroundColor Red
+    Write-Host "  Until then run no 'docker system prune', 'docker container prune' or 'docker image prune -a': they delete what the way back needs." -ForegroundColor Red
+}
+
+function Write-OctoMoveLeftover {
+    # The volumes of earlier moves that no longer belong to the cluster, with their delete command; nothing when there are none.
+    param([string]$ClusterName, [string]$Live)
+    $list = Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('volume', 'ls', '--filter', "label=$Script:OctoMoveClusterLabel=$ClusterName", '--format', '{{.Name}}')
+    Write-Host "  LIVE volume, the cluster runs on it, do not delete it: $Live" -ForegroundColor Cyan
+    foreach ($volume in @("$($list.Output)" -split "`r?`n" | Where-Object { $_ -and $_ -ne $Live })) {
+        Write-Host "  LEFT BEHIND, not in use: the copy $volume. Delete it when you no longer need it: docker volume rm $volume" -ForegroundColor Cyan
+    }
 }
 
 function Move-OctoKubernetesApiPort {
@@ -562,11 +577,17 @@ function Start-OctoMove {
     if (-not $old.volume) { throw "$($names.Node) has no docker volume at /var; this cmdlet cannot move it." }
     $oldApi = @(Get-OctoMovePortBinding -Container $old | Where-Object ContainerPort -EQ '6443/tcp')
     if ($oldApi.Count -ne 1) { throw "$($names.Node) has no single host port for the API server." }
-    if ($oldApi[0].HostPort -eq $ApiPort) { Write-Host "The API server of '$ClusterName' already uses port $ApiPort; nothing to do." -ForegroundColor Green; return }
+    if ($oldApi[0].HostPort -eq $ApiPort) {
+        Write-Host "The API server of '$ClusterName' already uses port $ApiPort; nothing to do." -ForegroundColor Green
+        Write-OctoMoveLeftover -ClusterName $ClusterName -Live $old.volume
+        return
+    }
 
     $baseImage = "$($old.labels.PSObject.Properties[$Script:OctoMoveBaseLabel].Value)"
     if (-not $baseImage) { $baseImage = $old.imageId }
-    $null = Invoke-OctoMoveDocker -What "Looking for the image $baseImage of the node" -Arguments @('image', 'inspect', '--format', '{{.Id}}', $baseImage)
+    if ((Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('image', 'inspect', '--format', '{{.Id}}', $baseImage)).ExitCode -ne 0) {
+        throw "The image kind created $($names.Node) from is gone ($baseImage), for example after 'docker image prune -a'. Pull the same kindest/node image again; the backup needs it."
+    }
 
     $refusals = @(Get-OctoMoveRunningStack -Container $old)
     foreach ($name in @($names.Original, $names.Copy)) {
@@ -668,7 +689,7 @@ function Start-OctoMove {
     }
     finally {
         # Also after Ctrl+C, where no catch block runs.
-        if (-not $finished) { Write-OctoMoveUnfinished -State $state -What 'The move did not finish. Bring the old cluster back with:' -UndoCommand $undoCommand }
+        if (-not $finished) { Write-OctoMoveUnfinished -Names $names -State $state -UndoCommand $undoCommand }
     }
     Write-Host "The cluster '$ClusterName' runs on API port $ApiPort. Full check: Get-OctoKubernetesStatus" -ForegroundColor Green
     Write-OctoMoveVolume -Names $names -State $state -End moved -UndoCommand $undoCommand
@@ -753,13 +774,15 @@ function Undo-OctoMove {
         $finished = $true
     }
     finally {
-        if (-not $finished) { Write-OctoMoveUnfinished -State $state -What 'The way back did not finish. Repeat it with:' -UndoCommand $command }
+        if (-not $finished) { Write-OctoMoveUnfinished -Names $names -State $state -Undo -UndoCommand $command }
     }
     $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName
     if ($hostPorts.reason) { Write-Warning "$($hostPorts.reason) $($hostPorts.nextStep)" }
     Write-Host "The old cluster '$ClusterName' runs again on API port $apiPort, with the data from before the move." -ForegroundColor Green
     Write-OctoMoveVolume -Names $names -State $state -End back
-    if (-not $recreate -and (Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('image', 'inspect', '--format', '{{.Id}}', $state.image)).ExitCode -eq 0) {
+    # A node that came back on another port, or after a finished move, runs from this image.
+    $image = Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('image', 'inspect', '--format', '{{.Id}}', $state.image)
+    if ($image.ExitCode -eq 0 -and "$($image.Output)".Trim() -ne (Get-OctoMoveContainer -Name $names.Node).imageId) {
         Write-Host "  Also left behind, the image with the cluster's keys: docker image rm $($state.image)"
     }
 }
