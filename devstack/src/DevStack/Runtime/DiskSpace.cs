@@ -191,7 +191,7 @@ public sealed class DiskSpace(ConfigStore store, Func<string, long?>? freeBytes 
             {
                 DockerFreeGb = dockerFree,
                 DockerWarning = dockerFree < limits.WarnFreeGb
-                    ? Invariant($"The Docker VM has {dockerFree:0.#} GiB disk free (below {limits.WarnFreeGb:0.#}); CrateDB and MongoDB keep their data there and lose it when that disk runs full. Free space: docker system prune (unused images), or enlarge the disk (Docker Desktop: Settings > Resources).")
+                    ? Invariant($"The Docker VM has {dockerFree:0.#} GiB disk free (below {limits.WarnFreeGb:0.#}); CrateDB and MongoDB keep their data there and lose it when that disk runs full. Free space: docker image prune -a (unused images), or enlarge the disk (Docker Desktop: Settings > Resources).")
                     : null
             };
         }

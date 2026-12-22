@@ -108,7 +108,7 @@ public sealed class InfoTools(ConfigStore store, DockerVm? docker = null, IPwshR
             Docker = vm,
             DiskWarning = vm?.DiskFreeGb is { } free && free < warnFreeGb
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"The Docker VM has {free:0.#} GiB disk free (below diskSpace.warnFreeGb {warnFreeGb:0.#}); CrateDB and MongoDB lose their data when it runs full. Free space: docker system prune, or enlarge the disk (Docker Desktop: Settings > Resources).")
+                    $"The Docker VM has {free:0.#} GiB disk free (below diskSpace.warnFreeGb {warnFreeGb:0.#}); CrateDB and MongoDB lose their data when it runs full. Free space: docker image prune -a (not docker system prune: it also deletes stopped containers, such as the backup of a moved cluster), or enlarge the disk (Docker Desktop: Settings > Resources).")
                 : null
         };
     }

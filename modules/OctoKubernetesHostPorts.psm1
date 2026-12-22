@@ -133,7 +133,7 @@ function Get-OctoKindHostPortReport {
 
     $note = $null
     if (-not $reason) {
-        if ($excluded.Count -gt 0) { $note = "$excludedText The ports are published now, but Docker may fail to bind them after its next restart." }
+        if ($excluded.Count -gt 0) { $note = "$excludedText The ports are published now, but Docker may fail to bind them after its next restart.$(if (-not $oldApiPort -or $excluded.api -notcontains $true) { " To free the range: $winnat." })" }
         if ($oldApiPort) {
             $note = (@($note, "The API server uses the random host port $($api.hostPort) of an older kind-cluster.yaml, which the operating system can block after a reboot. Nothing is broken now; to avoid it, $migration.") | Where-Object { $_ }) -join ' '
         }

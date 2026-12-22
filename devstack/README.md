@@ -1510,7 +1510,7 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   expected to free: on macOS (APFS, where the clone shares its blocks with the base lane's cache until one side changes) the
   apparent size without the package cache, elsewhere the apparent size. The largest lanes in the disk messages are ranked and
   named by `freesGb` ("0.5 GiB to free (18 GiB apparent, 17.5 GiB of it the package cache cloned from the base lane)"). To free space: remove
-  merged lanes with `lane_remove`, then `docker system prune` for unused images; `config_get` shows the thresholds.
+  merged lanes with `lane_remove`, then `docker image prune -a` for unused images (not `docker system prune`: it also deletes stopped containers, such as the backup of a moved kind cluster); `config_get` shows the thresholds.
 - **Tenant management in a lane stack without a browser** (AB#8834): the `login` step of the setup (see "Setup of a lane
   stack"); `stack_setup(owner, lane, steps=["login"])` logs the contexts in again when the token expired.
 - **Tenant databases**: every slot gets its own tenant-database prefix `<slot prefix>_` (derivation row `tenantDatabasePrefix`,

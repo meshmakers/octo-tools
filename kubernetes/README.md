@@ -493,14 +493,19 @@ Move-OctoKubernetesApiPort -Undo -Execute
 ```
 
 After an aborted move, do this first; a second move is refused until then. After a finished move the old cluster comes back as it
-was before the move: what was written since then is not in it, but stays in the copied volume. If Windows still blocks the
-old port, the old cluster has the old problem.
+was before the move: what was written since then is not in it, but stays in the copied volume. The cluster then **writes to the
+original volume again**, so that one is live and no backup any more; the copy is what is left behind. Every run ends with the
+names of the live volume and of the other one: read them before you delete a volume. If Windows blocks the old API
+port, the old cluster comes back on port 26443, on its original volume.
+
+**Do not run `docker system prune` or `docker container prune`** while a move is unfinished or while you may want to go back: both
+delete stopped containers, and with them what the way back needs. `docker image prune` is safe.
 
 **What stays behind on purpose**
 
 | | |
 |---|---|
-| Container `kind-control-plane-before-port-move` | Never started. It keeps the original volume from being pruned and holds what the way back needs. Do not remove it while you may want to go back. |
+| Container `kind-control-plane-before-port-move` | Never started. It keeps the original volume from `docker volume prune` and holds what the way back needs. Do not remove it while you may want to go back. |
 | The original volume | The backup, as large as the cluster. Delete both with the command from the output: `docker rm kind-control-plane-before-port-move; docker volume rm <volume>`. |
 | Image `localhost/octo-kind-node:kind-<time>` | The new node runs from it. **It contains the keys of the cluster: never push or share it.** |
 | Volume `kind-control-plane-var-<time>` | The volume of the moved cluster. `Uninstall-OctoKubernetes` removes it with the cluster; a plain `kind delete cluster` leaves it behind. |

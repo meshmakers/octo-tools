@@ -7,6 +7,8 @@
 $Script:OctoMoveInfraNamespace = 'octo-infra'
 $Script:OctoMoveStateLabel = 'octo-tools.port-move'
 $Script:OctoMoveClusterLabel = 'octo-tools.port-move.cluster'
+# On the nodes of a move: the image kind created the first one from. The committed image carries the kind cluster label.
+$Script:OctoMoveBaseLabel = 'octo-tools.port-move.base-image'
 # Node ports the services on the host connect to; the ingress (80/443) is not one of them.
 $Script:OctoMoveClientPorts = @('30017/tcp', '30672/tcp', '30543/tcp', '30420/tcp', '30333/tcp')
 
@@ -98,7 +100,8 @@ function Get-OctoMoveCreateArguments {
         [Parameter(Mandatory)] [string]$Name,
         [Parameter(Mandatory)] [string]$Image,
         [Parameter(Mandatory)] [string]$Volume,
-        [Parameter(Mandatory)] [int]$ApiPort
+        [Parameter(Mandatory)] [int]$ApiPort,
+        [string]$BaseImage
     )
     $hostConfig = $Container.hostConfig
     $list = [System.Collections.Generic.List[string]]::new()
@@ -122,6 +125,7 @@ function Get-OctoMoveCreateArguments {
     if ($hostConfig.Sysctls) { foreach ($p in $hostConfig.Sysctls.PSObject.Properties) { $list.Add('--sysctl'); $list.Add("$($p.Name)=$($p.Value)") } }
     if ($hostConfig.Tmpfs) { foreach ($p in $hostConfig.Tmpfs.PSObject.Properties) { $list.Add('--tmpfs'); $list.Add($(if ($p.Value) { "$($p.Name):$($p.Value)" } else { $p.Name })) } }
     foreach ($p in $Container.labels.PSObject.Properties | Where-Object Name -Like 'io.x-k8s.kind.*') { $list.Add('--label'); $list.Add("$($p.Name)=$($p.Value)") }
+    if ($BaseImage) { $list.Add('--label'); $list.Add("$Script:OctoMoveBaseLabel=$BaseImage") }
     # Binds holds /var only when the node came from this cmdlet (a named volume); kind itself uses an anonymous one.
     foreach ($bind in @($hostConfig.Binds | Where-Object { $_ -and $_ -notmatch ':/var(:|$)' })) { $list.Add('--volume'); $list.Add($bind) }
     $list.Add('--volume'); $list.Add("${Volume}:/var")
@@ -396,11 +400,13 @@ function Set-OctoMoveKubeServer {
 function Test-OctoMoveResult {
     # The checks Get-OctoKubernetesStatus starts with: the published host ports, then the API server through the kubeconfig entry.
     param([Parameter(Mandatory)] [string]$ClusterName, [string]$KubeconfigPath, [bool]$HasKubeEntry)
-    $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName
-    if ($null -eq $hostPorts) { throw 'The host ports of the node could not be read.' }
+    $deadline = [datetime]::UtcNow.AddSeconds(60)
+    while ($null -eq ($hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName)) {
+        if ([datetime]::UtcNow -ge $deadline) { throw 'The host ports of the node could not be read.' }
+        Start-Sleep -Seconds 2
+    }
     if ($hostPorts.reason) { throw "$($hostPorts.reason) $($hostPorts.nextStep)" }
     if (-not $HasKubeEntry) { return }
-    $deadline = [datetime]::UtcNow.AddSeconds(60)
     while ($true) {
         $ready = Invoke-OctoMoveNative -FilePath 'kubectl' -Arguments ((Get-OctoMoveKubeconfigArguments $KubeconfigPath) + @('--context', "kind-$ClusterName", '--request-timeout=5s', 'get', '--raw', '/readyz'))
         if ($ready.ExitCode -eq 0) { return }
@@ -414,9 +420,10 @@ function Get-OctoMoveCommand {
     .SYNOPSIS
         The command line of this cmdlet for the same cluster and kubeconfig (pure), as the output names it.
     #>
-    param([Parameter(Mandatory)] [string]$ClusterName, [string]$KubeconfigPath, [switch]$Undo)
+    param([Parameter(Mandatory)] [string]$ClusterName, [string]$KubeconfigPath, [int]$ApiPort, [switch]$Undo)
     $command = "Move-OctoKubernetesApiPort -ClusterName $ClusterName"
     if ($KubeconfigPath) { $command += " -KubeconfigPath '$($KubeconfigPath.Replace("'", "''"))'" }
+    if ($ApiPort -gt 0) { $command += " -ApiPort $ApiPort" }
     if ($Undo) { $command += ' -Undo' }
     return "$command -Execute"
 }
@@ -439,12 +446,34 @@ function Assert-OctoMoveAllowed([string[]]$Refusals) {
     if ($Refusals.Count -gt 0) { throw "Refused, nothing was changed:$(($Refusals | ForEach-Object { "$([Environment]::NewLine)  - $_" }) -join '')" }
 }
 
-function Write-OctoMoveBackup {
-    param($Names, $State, [string]$UndoCommand)
-    Write-Host "The cluster as it was before is kept in the volume $($State.oldVolume)."
-    Write-Host "  Way back (what was written since the move stays behind): $UndoCommand"
-    Write-Host "  Delete the backup when you no longer need it: docker rm $($Names.Keeper); docker volume rm $($State.oldVolume)"
-    Write-Host "  The image $($State.image) contains the cluster's keys. The node needs it; never push it."
+function Write-OctoMoveVolume {
+    # Every end of the cmdlet says which volume the cluster uses. The delete command is printed only for a volume that the node,
+    # read again here, does not use.
+    param($Names, $State, [ValidateSet('moved', 'back')] [string]$End, [string]$UndoCommand)
+    $live = (Get-OctoMoveContainer -Name $Names.Node).volume
+    Write-Host "  LIVE volume, the cluster runs on it, do not delete it: $live" -ForegroundColor Cyan
+    if ($End -eq 'moved') {
+        Write-Host "  BACKUP volume, the cluster as it was before the move: $($State.oldVolume)" -ForegroundColor Cyan
+        Write-Host "  Way back (what was written since the move stays behind in the live volume): $UndoCommand"
+        Write-Host "  'docker system prune' and 'docker container prune' delete the container $($Names.Keeper), and with it the way back."
+        if ($live -and $live -ne $State.oldVolume) { Write-Host "  Delete the backup when you no longer need it: docker rm $($Names.Keeper); docker volume rm $($State.oldVolume)" }
+        Write-Host "  The image $($State.image) contains the cluster's keys. The node needs it; never push it."
+        return
+    }
+    Write-Host '  This is the original volume. The cluster writes to it again, so it is no backup any more.'
+    if ((Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('volume', 'inspect', '--format', '{{.Name}}', $State.newVolume)).ExitCode -eq 0) {
+        Write-Host "  LEFT BEHIND, not in use: the copy $($State.newVolume), with what a finished move wrote to it" -ForegroundColor Cyan
+        if ($live -and $live -ne $State.newVolume) { Write-Host "  Delete the copy when you no longer need it: docker volume rm $($State.newVolume)" }
+    }
+}
+
+function Write-OctoMoveUnfinished {
+    # After an abort the original volume is the one that counts, whatever runs at the moment. No delete command here.
+    param($State, [string]$What, [string]$UndoCommand)
+    Write-Host "$What $UndoCommand" -ForegroundColor Red
+    Write-Host "  Volume with the data of the cluster, do not delete it: $($State.oldVolume)" -ForegroundColor Red
+    Write-Host "  The copy, which the way back does not use: $($State.newVolume)" -ForegroundColor Red
+    Write-Host "  Until then run no 'docker system prune' or 'docker container prune': it deletes what the way back needs." -ForegroundColor Red
 }
 
 function Move-OctoKubernetesApiPort {
@@ -461,7 +490,8 @@ function Move-OctoKubernetesApiPort {
         is held by something else (it names the container or process and never ends it) and without enough disk space.
 
         After a success and after every abort, also a killed one, -Undo -Execute brings the old cluster back. It works from
-        what docker holds, not from a file. What was written after a finished move stays in the copied volume and is not in
+        what docker holds, not from a file; 'docker system prune' or 'docker container prune' would delete it. When Windows
+        reserves the old API port, the old cluster comes back on the fixed port. What was written after a finished move stays in the copied volume and is not in
         the old cluster.
 
         The committed image contains the keys of the cluster: it is local only and must never be pushed.
@@ -521,7 +551,7 @@ function Start-OctoMove {
         # The original container is removed last, so its absence tells a finished move from an aborted one.
         if ($old -and $old.volume -eq $state.newVolume -and -not (Get-OctoMoveContainer -Name $names.Original)) {
             Write-Host "The cluster '$ClusterName' was moved already (API port $($state.newApiPort))." -ForegroundColor Green
-            Write-OctoMoveBackup -Names $names -State $state -UndoCommand $undoCommand
+            Write-OctoMoveVolume -Names $names -State $state -End moved -UndoCommand $undoCommand
             return
         }
         throw "An earlier move of '$ClusterName' did not finish. Bring the old cluster back first: $undoCommand"
@@ -534,7 +564,14 @@ function Start-OctoMove {
     if ($oldApi.Count -ne 1) { throw "$($names.Node) has no single host port for the API server." }
     if ($oldApi[0].HostPort -eq $ApiPort) { Write-Host "The API server of '$ClusterName' already uses port $ApiPort; nothing to do." -ForegroundColor Green; return }
 
+    $baseImage = "$($old.labels.PSObject.Properties[$Script:OctoMoveBaseLabel].Value)"
+    if (-not $baseImage) { $baseImage = $old.imageId }
+    $null = Invoke-OctoMoveDocker -What "Looking for the image $baseImage of the node" -Arguments @('image', 'inspect', '--format', '{{.Id}}', $baseImage)
+
     $refusals = @(Get-OctoMoveRunningStack -Container $old)
+    foreach ($name in @($names.Original, $names.Copy)) {
+        if (Get-OctoMoveContainer -Name $name) { $refusals += "a container $name exists already; rename or remove it" }
+    }
     $ports = @(Get-OctoMovePortBinding -Container $old -ApiPort $ApiPort)
     foreach ($port in $ports) {
         $holder = Get-OctoMovePortHolder -Port $port.HostPort -OwnName $names.Node
@@ -572,7 +609,7 @@ function Start-OctoMove {
     Write-Host "  Disk space: needs $(Format-OctoMoveSize $space.Needed) including reserve; free: $(Format-OctoMoveSize $space.Free) in the Docker engine$(if ($null -ne $space.DriveFree) { ", $(Format-OctoMoveSize $space.DriveFree) on $($space.Drive)" })."
     Assert-OctoMoveAllowed -Refusals $refusals
     if (-not $Execute) {
-        Write-Host "Nothing was changed. Do it with: $(Get-OctoMoveCommand -ClusterName $ClusterName -KubeconfigPath $KubeconfigPath)" -ForegroundColor Yellow
+        Write-Host "Nothing was changed. Do it with: $(Get-OctoMoveCommand -ClusterName $ClusterName -KubeconfigPath $KubeconfigPath -ApiPort $(if ($ApiPort -ne [int](Get-OctoKindFixedApiPort)) { $ApiPort }))" -ForegroundColor Yellow
         return
     }
 
@@ -586,7 +623,7 @@ function Start-OctoMove {
         newApiPort      = $ApiPort
         replicas        = $replicas
         kubeServer      = $kubeServer
-        createArguments = @(Get-OctoMoveCreateArguments -Container $old -Name $names.Node -Image $image -Volume $old.volume -ApiPort $oldApi[0].HostPort)
+        createArguments = @(Get-OctoMoveCreateArguments -Container $old -Name $names.Node -Image $image -Volume $old.volume -ApiPort $oldApi[0].HostPort -BaseImage $baseImage)
     }
     Write-Host "If this run stops for any reason, bring the old cluster back with: $undoCommand" -ForegroundColor Yellow
     $finished = $false
@@ -594,7 +631,7 @@ function Start-OctoMove {
         Write-Host "Creating $($names.Keeper)" -ForegroundColor Green
         $null = Invoke-OctoMoveDocker -What "Creating $($names.Keeper)" -Arguments @(
             'create', '--name', $names.Keeper, '--network', 'none', '--volume', "$($old.volume):/var",
-            '--label', "$Script:OctoMoveStateLabel=$($state | ConvertTo-Json -Depth 5 -Compress)", $old.imageId)
+            '--label', "$Script:OctoMoveStateLabel=$($state | ConvertTo-Json -Depth 5 -Compress)", $baseImage)
         if ($replicas.Count -gt 0) {
             Write-Host 'Stopping the databases' -ForegroundColor Green
             Stop-OctoMoveDatabase -Node $names.Node -Replicas $replicas
@@ -614,7 +651,7 @@ function Start-OctoMove {
         Write-Host "The copy is complete: $($copy.Files) files, $($copy.Bytes) bytes" -ForegroundColor Green
         Write-Host "Replacing $($names.Node)" -ForegroundColor Green
         $null = Invoke-OctoMoveDocker -What "Renaming $($names.Node)" -Arguments @('rename', $names.Node, $names.Original)
-        $null = Invoke-OctoMoveDocker -What "Creating the new $($names.Node)" -TimeoutSeconds 300 -Arguments (Get-OctoMoveCreateArguments -Container $old -Name $names.Node -Image $image -Volume $newVolume -ApiPort $ApiPort)
+        $null = Invoke-OctoMoveDocker -What "Creating the new $($names.Node)" -TimeoutSeconds 300 -Arguments (Get-OctoMoveCreateArguments -Container $old -Name $names.Node -Image $image -Volume $newVolume -ApiPort $ApiPort -BaseImage $baseImage)
         $lost = @(Get-OctoMoveLostSetting -Old $old -New (Get-OctoMoveContainer -Name $names.Node))
         if ($lost.Count -gt 0) { Write-Warning "These docker settings of the old node differ in the new one: $($lost -join ', ')." }
         $null = Invoke-OctoMoveDocker -What "Starting the new $($names.Node)" -TimeoutSeconds 300 -Arguments @('start', $names.Node)
@@ -631,10 +668,10 @@ function Start-OctoMove {
     }
     finally {
         # Also after Ctrl+C, where no catch block runs.
-        if (-not $finished) { Write-Host "The move did not finish. Bring the old cluster back with: $undoCommand" -ForegroundColor Red }
+        if (-not $finished) { Write-OctoMoveUnfinished -State $state -What 'The move did not finish. Bring the old cluster back with:' -UndoCommand $undoCommand }
     }
     Write-Host "The cluster '$ClusterName' runs on API port $ApiPort. Full check: Get-OctoKubernetesStatus" -ForegroundColor Green
-    Write-OctoMoveBackup -Names $names -State $state -UndoCommand $undoCommand
+    Write-OctoMoveVolume -Names $names -State $state -End moved -UndoCommand $undoCommand
 }
 
 function Undo-OctoMove {
@@ -647,31 +684,40 @@ function Undo-OctoMove {
     $original = Get-OctoMoveContainer -Name $names.Original
     if ($original -and $original.volume -ne $state.oldVolume) { throw "$($names.Original) does not use the volume $($state.oldVolume); it is left alone." }
     if ($node -and $node.volume -notin @($state.oldVolume, $state.newVolume)) { throw "$($names.Node) uses neither volume of the move; it is left alone. Was the cluster installed again?" }
-    $moved = $node -and $node.volume -eq $state.newVolume
-    $recreate = -not $original -and ($moved -or -not $node)
-    if ($recreate) { $null = Invoke-OctoMoveDocker -What "Looking for the image $($state.image) of the old node" -Arguments @('image', 'inspect', '--format', '{{.Id}}', $state.image) }
-
-    $reference = $original ?? $node
+    # The node of an unfinished move or way back is replaced; the old container is the renamed one, or still the node itself.
+    $replace = $node -and ($original -or $node.volume -eq $state.newVolume)
+    $old = if ($original) { $original } elseif ($node -and -not $replace) { $node } else { $null }
+    $runs = $old -and $old.state -eq 'running'
+    $apiPort = if ($old) { (Get-OctoMovePortBinding -Container $old | Where-Object ContainerPort -EQ '6443/tcp').HostPort } else { $state.oldApiPort }
     $refusals = @()
-    if ($reference) {
-        if ($node -and $node.state -eq 'running') { $refusals += @(Get-OctoMoveRunningStack -Container $reference) }
-        foreach ($port in Get-OctoMovePortBinding -Container $reference -ApiPort $state.oldApiPort) {
+    if ($node -and $node.state -eq 'running') { $refusals += @(Get-OctoMoveRunningStack -Container $node) }
+    # Docker does not start a container when one of its ports is reserved, and a reserved API port may be why the cluster was
+    # to be moved. The old node then comes back on the fixed port, still on the original volume.
+    $newPort = -not $runs -and $apiPort -ne $state.newApiPort -and (Get-OctoMovePortHolder -Port $apiPort -OwnName $names.Node) -like 'no process*'
+    if ($newPort) {
+        Write-Warning "Host port $apiPort of the old cluster cannot be used now (Windows reserves it): the old cluster comes back on API port $($state.newApiPort)."
+        $apiPort = $state.newApiPort
+    }
+    if (-not $runs) {
+        foreach ($port in Get-OctoMovePortBinding -Container ($old ?? $node ?? (Get-OctoMoveContainer -Name $names.Keeper)) -ApiPort $apiPort) {
             $holder = Get-OctoMovePortHolder -Port $port.HostPort -OwnName $names.Node
-            # A reserved API port may be why the cluster was to be moved: the old cluster comes back as it was then.
-            if ($holder -like 'no process*') { Write-Warning "Host port $($port.HostPort) is held by $holder. Docker may not publish the ports of the old cluster." }
-            elseif ($holder) { $refusals += "host port $($port.HostPort) is held by $holder; free it" }
+            if ($holder) { $refusals += "host port $($port.HostPort) is held by $holder; free it" }
         }
     }
+    $recreate = $newPort -or -not $old
+    if (-not $old) { $null = Invoke-OctoMoveDocker -What "Looking for the image $($state.image) of the old node" -Arguments @('image', 'inspect', '--format', '{{.Id}}', $state.image) }
+    $kubeServer = if (-not $state.kubeServer -or $apiPort -eq $state.oldApiPort) { $state.kubeServer } else { "https://127.0.0.1:$apiPort" }
 
-    Write-Host "Way back of the kind cluster '$ClusterName' to API port $($state.oldApiPort):" -ForegroundColor Cyan
+    Write-Host "Way back of the kind cluster '$ClusterName' to API port ${apiPort}:" -ForegroundColor Cyan
     Write-OctoMovePlan -Plan @(
-        if ($moved) { "stop and remove the moved $($names.Node); its volume $($state.newVolume) stays, with everything written since the move" }
-        if ($original) { "rename $($names.Original) back to $($names.Node)" }
+        if ($replace) { "stop and remove the new $($names.Node); the volume $($state.newVolume) stays, with everything written since the move" }
+        if ($original -and -not $recreate) { "rename $($names.Original) back to $($names.Node)" }
+        if ($recreate -and $old) { "commit the old node to the image $($state.image)" }
         if ($recreate) { "create $($names.Node) from the image $($state.image) on the original volume $($state.oldVolume)" }
         "start $($names.Node)"
         if ($state.replicas.Count -gt 0) { "scale back: $(($state.replicas.Keys | ForEach-Object { "$_ to $($state.replicas[$_])" }) -join ', ')" }
-        if ($state.kubeServer) { "set the server of the kubeconfig entry kind-$ClusterName to $($state.kubeServer)" }
-        "remove the container $($names.Keeper)"
+        if ($kubeServer) { "set the server of the kubeconfig entry kind-$ClusterName to $kubeServer" }
+        "remove the container $($names.Keeper)$(if ($recreate -and $old) { " and the old container" })"
     )
     Assert-OctoMoveAllowed -Refusals $refusals
     if (-not $Execute) { Write-Host "Nothing was changed. Do it with: $command" -ForegroundColor Yellow; return }
@@ -679,48 +725,57 @@ function Undo-OctoMove {
     $finished = $false
     try {
         if (Get-OctoMoveContainer -Name $names.Copy) { $null = Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('rm', '--force', $names.Copy) }
-        if ($moved) {
+        if ($replace) {
             if ($node.state -eq 'running') {
                 # The copy keeps what was written since the move, so its databases close their files too; a half-started node may not answer.
                 try { Stop-OctoMoveDatabase -Node $names.Node -Replicas (Get-OctoMoveReplica -Node $names.Node) }
-                catch { Write-Warning "The databases of the moved node were not stopped first: $($_.Exception.Message)" }
+                catch { Write-Warning "The databases of the new node were not stopped first: $($_.Exception.Message)" }
             }
             if ($node.state -notin @('exited', 'created')) { Stop-OctoMoveNode -Name $names.Node }
-            $null = Invoke-OctoMoveDocker -What "Removing the moved $($names.Node)" -Arguments @('rm', $names.Node)
+            $null = Invoke-OctoMoveDocker -What "Removing the new $($names.Node)" -Arguments @('rm', $names.Node)
         }
-        if ($original) { $null = Invoke-OctoMoveDocker -What "Renaming $($names.Original)" -Arguments @('rename', $names.Original, $names.Node) }
-        if ($recreate) { $null = Invoke-OctoMoveDocker -What "Creating $($names.Node)" -TimeoutSeconds 300 -Arguments @($state.createArguments) }
+        if ($original -and -not $recreate) { $null = Invoke-OctoMoveDocker -What "Renaming $($names.Original)" -Arguments @('rename', $names.Original, $names.Node) }
+        if ($recreate) {
+            if ($old) {
+                if (-not $original) { $null = Invoke-OctoMoveDocker -What "Renaming $($names.Node)" -Arguments @('rename', $names.Node, $names.Original) }
+                $null = Invoke-OctoMoveDocker -What "Committing $($names.Original)" -TimeoutSeconds 1800 -Arguments @('commit', $names.Original, $state.image)
+            }
+            $arguments = @($state.createArguments | ForEach-Object { $_ -replace ":$($state.oldApiPort):6443/tcp$", ":${apiPort}:6443/tcp" })
+            $null = Invoke-OctoMoveDocker -What "Creating $($names.Node)" -TimeoutSeconds 300 -Arguments $arguments
+        }
         $null = Invoke-OctoMoveDocker -What "Starting $($names.Node)" -TimeoutSeconds 300 -Arguments @('start', $names.Node)
         Wait-OctoMoveNode -Node $names.Node
         Start-OctoMoveDatabase -Node $names.Node -Replicas $state.replicas
-        if ($state.kubeServer) { Set-OctoMoveKubeServer -ClusterName $ClusterName -KubeconfigPath $KubeconfigPath -Server $state.kubeServer }
+        if ($kubeServer) { Set-OctoMoveKubeServer -ClusterName $ClusterName -KubeconfigPath $KubeconfigPath -Server $kubeServer }
+        if ($recreate -and $old) { $null = Invoke-OctoMoveDocker -What "Removing $($names.Original)" -Arguments @('rm', $names.Original) }
         # Last: until here a repeated -Undo finds everything it needs. The node references the volume now.
         $null = Invoke-OctoMoveDocker -What "Removing $($names.Keeper)" -Arguments @('rm', $names.Keeper)
         $finished = $true
     }
     finally {
-        if (-not $finished) { Write-Host "The way back did not finish. Repeat it with: $command" -ForegroundColor Red }
+        if (-not $finished) { Write-OctoMoveUnfinished -State $state -What 'The way back did not finish. Repeat it with:' -UndoCommand $command }
     }
     $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName
     if ($hostPorts.reason) { Write-Warning "$($hostPorts.reason) $($hostPorts.nextStep)" }
-    Write-Host "The old cluster '$ClusterName' runs again on API port $($state.oldApiPort), with the data from before the move." -ForegroundColor Green
-    if ((Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('volume', 'inspect', '--format', '{{.Name}}', $state.newVolume)).ExitCode -eq 0) {
-        Write-Host "  The copy is still there. Delete it when you no longer need it: docker volume rm $($state.newVolume)"
-    }
+    Write-Host "The old cluster '$ClusterName' runs again on API port $apiPort, with the data from before the move." -ForegroundColor Green
+    Write-OctoMoveVolume -Names $names -State $state -End back
     if (-not $recreate -and (Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('image', 'inspect', '--format', '{{.Id}}', $state.image)).ExitCode -eq 0) {
-        Write-Host "  So is the image with the cluster's keys: docker image rm $($state.image)"
+        Write-Host "  Also left behind, the image with the cluster's keys: docker image rm $($state.image)"
     }
 }
 
 function Remove-OctoKubernetesMovedVolume {
     <#
     .SYNOPSIS
-        For Uninstall-OctoKubernetes, after the cluster is gone: removes the volumes a move created for it, which 'kind delete
-        cluster' leaves behind, and names the backup of the move, which only the developer deletes.
+        For Uninstall-OctoKubernetes, after the cluster is gone: removes the volumes that 'kind delete cluster' leaves behind
+        because a move gave them to the node by name, and names the backup of the move, which only the developer deletes.
     #>
-    param([Parameter(Mandatory)] [string]$ClusterName)
+    param([Parameter(Mandatory)] [string]$ClusterName, [string]$NodeVolume)
     $list = Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('volume', 'ls', '--filter', "label=$Script:OctoMoveClusterLabel=$ClusterName", '--format', '{{.Name}}')
-    foreach ($volume in @("$($list.Output)" -split "`r?`n" | Where-Object { $_ })) {
+    $volumes = @("$($list.Output)" -split "`r?`n" | Where-Object { $_ })
+    # After a way back the node lies on its original volume by name. While a backup exists, that is not the node's volume.
+    if ($NodeVolume -and $NodeVolume -notin $volumes -and (Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('volume', 'inspect', '--format', '{{.Name}}', $NodeVolume)).ExitCode -eq 0) { $volumes += $NodeVolume }
+    foreach ($volume in $volumes) {
         $result = Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('volume', 'rm', $volume)
         if ($result.ExitCode -ne 0) { Write-Warning "The volume $volume of the deleted cluster could not be removed: $("$($result.Error)".Trim())" }
     }

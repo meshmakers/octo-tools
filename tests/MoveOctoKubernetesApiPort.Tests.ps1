@@ -36,11 +36,12 @@ BeforeAll {
         $global:Fake = @{
             containers = [ordered]@{ 'kind-control-plane' = New-FakeNode }
             volumes    = [System.Collections.Generic.List[string]]@('oldvolume')
-            images     = [System.Collections.Generic.List[string]]@()
+            images     = [System.Collections.Generic.List[string]]@('sha256:base')
             replicas   = @{ oldvolume = [ordered]@{ cratedb = 1; mongodb = 1 } }
             kubeServer = 'https://127.0.0.1:64082'
             kubeFile   = $null
             holders    = @{}
+            reserved   = @()
             freeBytes  = 900GB
             copyHash   = 'a' * 64
             calls      = [System.Collections.Generic.List[string]]::new()
@@ -88,13 +89,19 @@ BeforeAll {
             '^docker rename' { $f.containers[$Arguments[2]] = $f.containers[$Arguments[1]]; $f.containers.Remove($Arguments[1]); return & $answer }
             '^docker rm' { $f.containers.Remove($Arguments[-1]); return & $answer }
             '^docker stop' { $f.containers[$Arguments[-1]].state = 'exited'; return & $answer }
-            '^docker start' { $f.containers[$Arguments[-1]].state = 'running'; return & $answer }
+            '^docker start' {
+                if ($f.containers[$Arguments[-1]].state -eq 'running') { return & $answer }
+                # Docker refuses to start a container on a port Windows reserves.
+                foreach ($b in $f.containers[$Arguments[-1]].hostConfig.PortBindings.Values) { if ([int]$b[0].HostPort -in $f.reserved) { return & $answer '' 1 'ports are not available' } }
+                $f.containers[$Arguments[-1]].state = 'running'; return & $answer }
             '^docker create' {
                 $name = $Arguments[[array]::IndexOf($Arguments, '--name') + 1]
                 $volume = [regex]::Match($line, '(\S+):/var(\s|$)').Groups[1].Value
                 $api = [regex]::Match($line, ':(\d+):6443/tcp').Groups[1].Value
                 $c = New-FakeNode -Volume $volume -ApiPort ([int]"0$api") -State 'created'
-                $c.labels = @{}
+                # 'docker commit' keeps the labels of the container in the image.
+                $c.imageId = $Arguments[-1]
+                $c.labels = if ($Arguments[-1] -like 'localhost/*') { @{ 'io.x-k8s.kind.cluster' = 'kind' } } else { @{} }
                 for ($i = 0; $i -lt $Arguments.Count; $i++) { if ($Arguments[$i] -eq '--label') { $k, $v = $Arguments[$i + 1] -split '=', 2; $c.labels[$k] = $v } }
                 $f.containers[$name] = $c
                 return & $answer
@@ -118,7 +125,14 @@ BeforeAll {
         "$($n.state) $($n.volume) $($n.hostConfig.PortBindings['6443/tcp'][0].HostPort) $(($global:Fake.replicas[$n.volume].Values) -join ',') $($global:Fake.kubeServer)"
     }
     # Runs the cmdlet and returns its host output, warnings and errors as one text.
-    function global:Invoke-Move([hashtable]$Parameters = @{}) { (Move-OctoKubernetesApiPort @Parameters 2>&1 3>&1 6>&1 | ForEach-Object { "$_" }) -join "`n" }
+    function global:Invoke-Move([hashtable]$Parameters = @{}) {
+        $text = (Move-OctoKubernetesApiPort @Parameters 2>&1 3>&1 6>&1 | ForEach-Object { "$_" }) -join "`n"
+        # In every test: no printed delete command names the volume the node uses, and an unfinished run prints none at all.
+        $live = "$($global:Fake.containers['kind-control-plane'].volume)"
+        foreach ($match in [regex]::Matches($text, 'docker volume rm (\S+)')) { $match.Groups[1].Value | Should -Not -Be $live }
+        if ($text -match 'did not finish. (Bring|Repeat)') { $text | Should -Not -Match 'docker volume rm' }
+        return $text
+    }
     # Everything that changes something: docker verbs, scaling, kubeconfig writes.
     function global:Get-FakeChange { @($global:Fake.calls | Where-Object { $_ -match '^docker (create|commit|rename|rm|stop|start|volume create|volume rm)|tar |scale|set-cluster' }) }
     $script:OldCluster = 'running oldvolume 64082 1,1 https://127.0.0.1:64082'
@@ -138,7 +152,7 @@ Describe 'Move-OctoKubernetesApiPort' {
         Mock -ModuleName $script:M Get-OctoMoveDaemonStack { @() }
         Mock -ModuleName $script:M Get-OctoMoveListener { @() }
         Mock -ModuleName $script:M Get-OctoMoveClient { @() }
-        Mock -ModuleName $script:M Test-OctoMovePortBindable { $true }
+        Mock -ModuleName $script:M Test-OctoMovePortBindable { $Port -notin $global:Fake.reserved }
         Mock -ModuleName $script:M Get-OctoMoveHostDrive { [pscustomobject]@{ Name = 'D:\'; Free = 500GB } }
         Mock -ModuleName $script:M Get-OctoKindFixedApiPort { 26443 }
         Mock -ModuleName $script:M Get-OctoKindHostPortStatus { [pscustomobject]@{ reason = $null; nextStep = $null } }
@@ -200,7 +214,7 @@ Describe 'Move-OctoKubernetesApiPort' {
         }
 
         It 'refuses when a needed port cannot be bound though nobody holds it' {
-            Mock -ModuleName $script:M Test-OctoMovePortBindable { $Port -ne 26443 }
+            $global:Fake.reserved = @(26443)
             Invoke-Move @{ Execute = $true } | Should -Match 'Refused[\s\S]*host port 26443 is held by no process that can be named .*excluded port range'
         }
 
@@ -222,6 +236,12 @@ Describe 'Move-OctoKubernetesApiPort' {
         It 'refuses a cluster with a second node' {
             $global:Fake.containers['kind-worker'] = New-FakeNode
             Invoke-Move @{ Execute = $true } | Should -Match 'Only a cluster with the one node kind-control-plane can be moved'
+        }
+
+        It 'refuses before it stops anything when the name <_> is taken' -ForEach @('kind-control-plane-original', 'kind-control-plane-port-move-copy') {
+            $global:Fake.containers[$_] = New-FakeNode
+            $global:Fake.containers[$_].labels = @{}
+            Invoke-Move @{ Execute = $true } | Should -Match "Refused[\s\S]*a container $_ exists already"
         }
 
         It 'refuses a container of that name that is not its own keeper' {
@@ -274,6 +294,21 @@ Describe 'Move-OctoKubernetesApiPort' {
             $keeper.state | Should -Be 'created'
             $keeper.labels.Keys | Should -Not -Contain 'io.x-k8s.kind.cluster'
             ($global:Fake.calls -match '--name kind-control-plane-before-port-move')[0] | Should -Match 'sha256:base$' -Because 'the committed image carries the kind label'
+        }
+
+        It 'keeps the kind label away from the keeper also after a way back and a second move' {
+            $null = Invoke-Move @{ Execute = $true }
+            $null = Invoke-Move @{ Undo = $true; Execute = $true }
+            Invoke-Move @{ Execute = $true } | Should -Match 'runs on API port 26443'
+            $global:Fake.containers['kind-control-plane-before-port-move'].labels.Keys | Should -Not -Contain 'io.x-k8s.kind.cluster'
+        }
+
+        It 'warns of the prune commands that delete the way back' {
+            Invoke-Move @{ Execute = $true } | Should -Match "'docker system prune' and 'docker container prune' delete the container kind-control-plane-before-port-move"
+        }
+
+        It 'names a port other than the fixed one in the command to repeat' {
+            Invoke-Move @{ ApiPort = 26500 } | Should -Match 'Move-OctoKubernetesApiPort -ClusterName kind -ApiPort 26500 -Execute'
         }
 
         It 'never pushes the image with the cluster keys and says that it holds them' {
@@ -350,6 +385,19 @@ Describe 'Move-OctoKubernetesApiPort' {
             $global:Fake.volumes | Should -Contain 'oldvolume'
         }
 
+        It 'at <At> brings the old cluster back on the fixed port when Windows reserves the old one' -ForEach ($aborts | Where-Object { -not $_.NoKeeper }) {
+            # As on a machine that needs the move: the node runs, but Docker would not start it again.
+            $global:Fake.reserved = @(64082)
+            $global:Fake.failOn = $Pattern
+            $null = Invoke-Move @{ Execute = $true }
+            $running = $global:Fake.containers['kind-control-plane'].state -eq 'running' -and $global:Fake.containers['kind-control-plane'].volume -eq 'oldvolume'
+            $global:Fake.failOn = $null
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match "The old cluster 'kind' runs again"
+            Get-FakeCluster | Should -Be $(if ($running) { $script:OldCluster } else { 'running oldvolume 26443 1,1 https://127.0.0.1:26443' })
+            $global:Fake.containers.Keys | Should -Be @('kind-control-plane')
+            $global:Fake.volumes | Should -Contain 'oldvolume'
+        }
+
         It 'in the copy leaves no copying container behind after the way back' {
             $global:Fake.failOn = 'tar '
             $null = Invoke-Move @{ Execute = $true }
@@ -378,7 +426,7 @@ Describe 'Move-OctoKubernetesApiPort' {
             $null = Invoke-Move @{ Execute = $true }
             $text = Invoke-Move @{ Undo = $true; Execute = $true }
             Get-FakeCluster | Should -Be $script:OldCluster
-            $text | Should -Match 'The copy is still there.*docker volume rm kind-control-plane-var-\d+'
+            $text | Should -Match 'Delete the copy .*docker volume rm kind-control-plane-var-\d+'
             $global:Fake.volumes | Should -HaveCount 2
             $global:Fake.containers.Keys | Should -Be @('kind-control-plane')
             $global:Fake.containers['kind-control-plane'].labels['io.x-k8s.kind.cluster'] | Should -Be 'kind'
@@ -394,7 +442,7 @@ Describe 'Move-OctoKubernetesApiPort' {
         It 'changes nothing without -Execute' {
             $null = Invoke-Move @{ Execute = $true }
             $global:Fake.calls.Clear()
-            Invoke-Move @{ Undo = $true } | Should -Match 'stop and remove the moved kind-control-plane[\s\S]*Nothing was changed'
+            Invoke-Move @{ Undo = $true } | Should -Match 'stop and remove the new kind-control-plane[\s\S]*Nothing was changed'
             Get-FakeChange | Should -BeNullOrEmpty
         }
 
@@ -414,12 +462,32 @@ Describe 'Move-OctoKubernetesApiPort' {
             Get-FakeChange | Should -BeNullOrEmpty
         }
 
-        It 'only warns when Windows reserves the old API port' {
+        It 'uses the fixed port on the original volume when Windows reserves the old API port' {
             $null = Invoke-Move @{ Execute = $true }
-            Mock -ModuleName $script:M Test-OctoMovePortBindable { $Port -ne 64082 }
-            $text = Invoke-Move @{ Undo = $true; Execute = $true }
-            $text | Should -Match 'Host port 64082 is held by no process'
-            $text | Should -Match 'runs again'
+            $global:Fake.reserved = @(64082)
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match 'Host port 64082 of the old cluster cannot be used now'
+            Get-FakeCluster | Should -Be 'running oldvolume 26443 1,1 https://127.0.0.1:26443'
+        }
+
+        It 'can be repeated at every step of the way back on another port' -ForEach @('^docker rename', '^docker commit', 'create .*--name kind-control-plane ', '^docker start', 'replicas=1', 'set-cluster', '^docker rm kind-control-plane-original', '^docker rm kind-control-plane-before') {
+            $global:Fake.failOn = '^docker commit'
+            $null = Invoke-Move @{ Execute = $true }
+            $global:Fake.reserved = @(64082)
+            $global:Fake.failOn = $_
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match 'The way back did not finish'
+            $global:Fake.failOn = $null
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match 'runs again on API port 26443'
+            Get-FakeCluster | Should -Be 'running oldvolume 26443 1,1 https://127.0.0.1:26443'
+            $global:Fake.containers.Keys | Should -Be @('kind-control-plane')
+        }
+
+        It 'refuses when another reserved port keeps the old cluster from starting' {
+            $null = Invoke-Move @{ Execute = $true }
+            $global:Fake.containers['kind-control-plane'].state = 'exited'
+            $global:Fake.reserved = @(27017)
+            $global:Fake.calls.Clear()
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match 'Refused[\s\S]*host port 27017 is held by no process'
+            Get-FakeChange | Should -BeNullOrEmpty
         }
 
         It 'can be repeated when it is aborted itself' {
@@ -444,6 +512,35 @@ Describe 'Move-OctoKubernetesApiPort' {
         }
     }
 
+    Context 'the volumes named at the end' {
+        It 'after a move: the copy is live, the original the backup' {
+            $text = Invoke-Move @{ Execute = $true }
+            $text | Should -Match 'LIVE volume, .*: kind-control-plane-var-\d+\n\s+BACKUP volume, .*: oldvolume'
+            $text | Should -Match 'docker volume rm oldvolume'
+            Invoke-Move @{ Execute = $true } | Should -Match 'LIVE volume, .*: kind-control-plane-var-\d+\n\s+BACKUP volume, .*: oldvolume'
+        }
+
+        It 'after an abort: the original holds the data, and nothing is offered for deletion' {
+            $global:Fake.failOn = 'set-cluster'
+            Invoke-Move @{ Execute = $true } | Should -Match 'data of the cluster, do not delete it: oldvolume\n.*does not use: kind-control-plane-var-\d+'
+        }
+
+        It 'after a way back (old API port reserved: <_>): the original is live and no backup, the copy is left behind' -ForEach @($false, $true) {
+            $null = Invoke-Move @{ Execute = $true }
+            if ($_) { $global:Fake.reserved = @(64082) }
+            $text = Invoke-Move @{ Undo = $true; Execute = $true }
+            $text | Should -Match 'LIVE volume, .*: oldvolume\n.*original volume.*no backup any more\.\n\s+LEFT BEHIND, not in use: the copy kind-control-plane-var-\d+'
+            $text | Should -Match 'docker volume rm kind-control-plane-var-\d+'
+            $text | Should -Not -Match 'docker volume rm oldvolume'
+        }
+
+        It 'after an unfinished way back: the original holds the data' {
+            $null = Invoke-Move @{ Execute = $true }
+            $global:Fake.failOn = '^docker start'
+            Invoke-Move @{ Undo = $true; Execute = $true } | Should -Match 'The way back did not finish[\s\S]*do not delete it: oldvolume'
+        }
+    }
+
     Context 'Remove-OctoKubernetesMovedVolume (Uninstall-OctoKubernetes)' {
         It 'removes the copy, never the original volume, and names the backup' {
             $null = Invoke-Move @{ Execute = $true }
@@ -451,6 +548,14 @@ Describe 'Move-OctoKubernetesApiPort' {
             $text = (Remove-OctoKubernetesMovedVolume -ClusterName kind 3>&1 | ForEach-Object { "$_" }) -join "`n"
             $global:Fake.volumes | Should -Be @('oldvolume')
             $text | Should -Match 'docker rm kind-control-plane-before-port-move; docker volume rm oldvolume'
+        }
+
+        It 'removes the volume of a cluster that came back from a move' {
+            $null = Invoke-Move @{ Execute = $true }
+            $null = Invoke-Move @{ Undo = $true; Execute = $true }
+            $global:Fake.containers.Remove('kind-control-plane')
+            Remove-OctoKubernetesMovedVolume -ClusterName kind -NodeVolume oldvolume 3>&1 | Should -BeNullOrEmpty
+            $global:Fake.volumes | Should -BeNullOrEmpty
         }
 
         It 'says nothing for a cluster that was never moved' {
