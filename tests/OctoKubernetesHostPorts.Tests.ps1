@@ -235,7 +235,10 @@ Describe 'Get-OctoKubernetesStatus -Json with host ports that are not published'
         $result.apiServerReachable | Should -BeTrue
         $result.PSObject.Properties.Name | Should -Not -Contain 'reason'
         $result.hostPorts.missing.Count | Should -Be 4
-        $result.hostPorts.note | Should -Match 'something else .* forwards them.*fixed API port'
+        $result.hostPorts.note | Should -Match 'something else .* forwards them'
+        # Only Windows has excluded port ranges, so only there the move to the fixed port is the fix.
+        if ($IsWindows) { $result.hostPorts.note | Should -Match 'fixed API port' }
+        else { $result.hostPorts.note | Should -Match 'Restart Docker Desktop' }
     }
 
     It 'keeps the reason when the API server answers but an infrastructure port does not' {
