@@ -113,6 +113,24 @@ function Get-OctoKindHostPortStatus {
         -FixedApiPort (Get-OctoKindFixedApiPort) -ClusterName $ClusterName
 }
 
+function Test-OctoKindHostPortsForwarded {
+    <#
+    .SYNOPSIS
+        Whether every infrastructure port Docker did not publish answers all the same, because something else forwards it (a port
+        bridge container). The infrastructure is usable then: the finding moves from reason to note.
+    #>
+    param([Parameter(Mandatory)] $HostPorts)
+    if ($HostPorts.nodeState -ne 'running') { return $false }
+    # The API port is not probed here: the kubeconfig may point to another port, and /readyz is asked separately.
+    foreach ($port in @($HostPorts.missing | Where-Object { $_.hostPort -ne $HostPorts.apiPort })) {
+        if (-not (Test-HostPortOpen 'localhost' $port.hostPort)) { return $false }
+    }
+    $HostPorts.note = "$($HostPorts.reason) The ports answer because something else (another container or process) forwards them. $($HostPorts.nextStep)"
+    $HostPorts.reason = $null
+    $HostPorts.nextStep = $null
+    return $true
+}
+
 function Get-OctoKubernetesStatus {
     param(
         [Parameter()] [string]$ClusterName = "kind",
@@ -144,23 +162,21 @@ function Get-OctoKubernetesStatus {
             Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $false })
             return
         }
-        # Before the API server: when Docker did not publish its port, kubectl can only time out, and "does not answer" would
-        # hide the cause (AB#10608).
+        # A host port Docker did not publish is the cause of an API server that does not answer, so it is the reason then
+        # (AB#10608). The API server is asked all the same: another container may forward the ports.
         $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
         $hostPortProblem = [ordered]@{}
         if ($hostPorts -and $hostPorts.reason) {
             $hostPortProblem = [ordered]@{ step = 'hostPorts'; reason = $hostPorts.reason; nextStep = $hostPorts.nextStep }
-            if ($hostPorts.apiBlocked) {
-                Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $true; apiServerReachable = $false; hostPorts = $hostPorts } + $hostPortProblem)
-                return
-            }
         }
         $api = Invoke-OctoStatusProbe -FilePath 'kubectl' -Arguments @('--context', $ctx, $kubeTimeout, 'get', '--raw', '/readyz') -TimeoutSeconds ($RequestTimeoutSeconds + 1)
         $problem = Get-OctoKubernetesStatusProblem -ApiProbe $api -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
         if ($problem) {
+            if ($hostPorts -and $hostPorts.reason -and $hostPorts.apiBlocked) { $problem = $hostPortProblem }
             Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $true; apiServerReachable = $false; hostPorts = $hostPorts } + $problem)
             return
         }
+        if ($hostPortProblem.Count -gt 0 -and (Test-OctoKindHostPortsForwarded -HostPorts $hostPorts)) { $hostPortProblem = [ordered]@{} }
     }
     elseif (-not ((& kind get clusters 2>$null) -split "`n" | Where-Object { $_ -eq $ClusterName })) {
         Write-Host "kind cluster '$ClusterName' does not exist." -ForegroundColor Yellow
@@ -212,12 +228,15 @@ function Get-OctoKubernetesStatus {
     }
 
     $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
-    if ($hostPorts -and $hostPorts.reason) {
+    if ($hostPorts -and $hostPorts.reason -and -not (Test-OctoKindHostPortsForwarded -HostPorts $hostPorts)) {
         Write-Host "== Host ports of $($hostPorts.node) ==" -ForegroundColor Cyan
         Write-Host "  $($hostPorts.reason)" -ForegroundColor Red
         Write-Host "  $($hostPorts.nextStep)" -ForegroundColor Yellow
-        # Without the API port every kubectl and helm call below would only time out.
-        if ($hostPorts.apiBlocked) { return }
+        # An API server that does not answer would let every kubectl and helm call below time out.
+        if ($hostPorts.apiBlocked) {
+            $api = Invoke-OctoStatusProbe -FilePath 'kubectl' -Arguments @('--context', $ctx, $kubeTimeout, 'get', '--raw', '/readyz') -TimeoutSeconds ($RequestTimeoutSeconds + 1)
+            if ($api.ExitCode -ne 0) { return }
+        }
     }
     elseif ($hostPorts -and $hostPorts.note) {
         Write-Host "Note: $($hostPorts.note)" -ForegroundColor Yellow

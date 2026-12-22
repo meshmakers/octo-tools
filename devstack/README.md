@@ -48,12 +48,13 @@ missing cluster), an API server that does not answer ends it within about 15 s w
 come back with a non-empty `reason`. `stack_attention` lists a Docker engine that does not answer (`kind: infra`) and
 `setup_check` its Docker item, both from the same `docker info` probe.
 
-**Host ports Docker did not publish** (AB#10608). Before it asks the API server, the read compares the host ports the node
+**Host ports Docker did not publish** (AB#10608). The read compares the host ports the node
 container `kind-control-plane` was created with (`docker inspect`) with the published ones (`docker port`), and on Windows
 with the excluded TCP port ranges (`netsh int ipv4 show excludedportrange protocol=tcp`, read-only, any display language).
 `data.hostPorts` lists `missing` and `excluded` ports by name; a missing port gives `success: false` with `step: hostPorts`,
 the `reason` and the fix as `nextStep`. `data.hostPorts.note` names a cluster that works but still has a random API port.
-macOS and Linux skip netsh.
+macOS and Linux skip netsh. When the API server answers and every unpublished infrastructure port answers too, because another
+container or process forwards them, the status succeeds and the finding is in `data.hostPorts.note`.
 
 #### Troubleshooting: Docker runs, but MongoDB, RabbitMQ and CrateDB do not answer (Windows)
 

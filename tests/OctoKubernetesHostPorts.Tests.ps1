@@ -199,6 +199,7 @@ Describe 'Get-OctoKindHostPortStatus' {
 Describe 'Get-OctoKubernetesStatus -Json with host ports that are not published' {
     BeforeEach {
         $script:ApiPublished = $false
+        $script:ApiAnswers = $true
         Mock Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus {
             $output = switch ("$FilePath $($Arguments[0])") {
                 'docker info' { "28.0.1`n" }
@@ -208,23 +209,42 @@ Describe 'Get-OctoKubernetesStatus -Json with host ports that are not published'
                 'netsh int' { $script:NetshGerman }
                 default { '' }
             }
-            [pscustomobject]@{ ExitCode = 0; Output = $output; TimedOut = $false }
+            $exit = if (($Arguments -contains '/readyz') -and -not $script:ApiAnswers) { 1 } else { 0 }
+            [pscustomobject]@{ ExitCode = $exit; Output = $output; TimedOut = $false }
         }
+        Mock Test-OctoKubernetesS3Store -ModuleName Get-OctoKubernetesStatus { '{"data":null}' }
         Mock Test-HostPortOpen -ModuleName Get-OctoKubernetesStatus { $false }
     }
 
-    It 'answers with step hostPorts and never waits on kubectl when the API port is missing' {
+    It 'answers with step hostPorts, not apiServer, when the API port is missing and the API server does not answer' {
+        $script:ApiAnswers = $false
         $result = (Get-OctoKubernetesStatus -SkipS3Probe -Json | ConvertFrom-Json).data
         $result.step | Should -Be 'hostPorts'
         $result.apiServerReachable | Should -BeFalse
         $result.reason | Should -Match '27017 \(mongodb\)'
         $result.hostPorts.missing.Count | Should -Be 4
-        Should -Invoke Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus -ParameterFilter { $FilePath -eq 'kubectl' } -Times 0 -Exactly
+        Should -Invoke Invoke-OctoStatusProbe -ModuleName Get-OctoKubernetesStatus -ParameterFilter { $FilePath -eq 'kubectl' } -Times 1 -Exactly
+    }
+
+    It 'only notes unpublished ports that all answer through something else' {
+        Mock Test-HostPortOpen -ModuleName Get-OctoKubernetesStatus { $true }
+        $result = (Get-OctoKubernetesStatus -SkipS3Probe -Json | ConvertFrom-Json).data
+        $result.apiServerReachable | Should -BeTrue
+        $result.PSObject.Properties.Name | Should -Not -Contain 'reason'
+        $result.hostPorts.missing.Count | Should -Be 4
+        $result.hostPorts.note | Should -Match 'something else .* forwards them.*fixed API port'
+    }
+
+    It 'keeps the reason when the API server answers but an infrastructure port does not' {
+        Mock Test-HostPortOpen -ModuleName Get-OctoKubernetesStatus { $port -ne 5672 }
+        $result = (Get-OctoKubernetesStatus -SkipS3Probe -Json | ConvertFrom-Json).data
+        $result.apiServerReachable | Should -BeTrue
+        $result.step | Should -Be 'hostPorts'
+        $result.PSObject.Properties.Name | Should -Contain 'pods'
     }
 
     It 'still reads the pods, with the reason, when only other ports are missing' {
         $script:ApiPublished = $true
-        Mock Test-OctoKubernetesS3Store -ModuleName Get-OctoKubernetesStatus { '{"data":null}' }
         $result = (Get-OctoKubernetesStatus -SkipS3Probe -Json | ConvertFrom-Json).data
         $result.apiServerReachable | Should -BeTrue
         $result.step | Should -Be 'hostPorts'
