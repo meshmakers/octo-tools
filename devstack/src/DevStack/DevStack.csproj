@@ -19,7 +19,7 @@
 
     <ItemGroup>
         <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
-        <PackageReference Include="YamlDotNet" Version="18.1.0" />
+        <PackageReference Include="YamlDotNet" Version="18.1.2" />
         <!-- slot_verify reads the local MongoDB (database names, tenant registry, ownership markers); read-only. -->
         <PackageReference Include="MongoDB.Driver" Version="3.14.1" />
     </ItemGroup>

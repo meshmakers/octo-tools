@@ -456,6 +456,65 @@ keeps running on its own (`--restart unless-stopped`); its fixed IPv4 and IPv6 a
 taking the node's addresses, whichever of the two Docker starts first. `Test-OctoKubernetesS3Store` shows whether
 everything is back.
 
+## Moving an existing cluster to the fixed API port
+
+`kind-cluster.yaml` fixes the host port of the API server to `26443`. A cluster created before that has a random port, which
+Windows can block after a reboot; Docker then publishes **none** of the node's ports. kind cannot change the ports of an
+existing cluster, and a `git pull` changes nothing about it: the cluster keeps running as it is, and
+`Get-OctoKubernetesStatus` names this section. Move it when it suits you:
+
+```powershell
+Move-OctoKubernetesApiPort             # checks everything and shows the plan, changes nothing
+Move-OctoKubernetesApiPort -Execute    # the move
+```
+
+**Before the move** stop every stack (octo-devstack stacks, `Stop-Octo`) and close database tools. The cmdlet refuses
+otherwise, and names what is still connected. It also refuses when something else holds one of the host ports the node needs (it
+names the container or process and never ends it), and when there is not enough disk space for a second copy of the cluster.
+
+**What happens to the local data: it is kept.** The cmdlet
+
+1. scales MongoDB, CrateDB and the S3 store to 0, stops the node and commits it to a local image;
+2. copies the volume of the node (all databases, objects, Kubernetes secrets, pulled images) and compares the copy with the
+   original: number of files, bytes, and names, owners, modes, times and link targets;
+3. starts a new node container from the image on the **copy**, with port 26443 and otherwise the same settings;
+4. scales the databases back, changes the server address of the entry `kind-kind` in your kubeconfig (nothing else in it, also not
+   the current context) and checks the host ports and the API server.
+
+Nothing has to be installed or deployed again. RabbitMQ queues are not kept, as after every stop of the cluster. The original
+volume is not changed and stays as the backup; the cmdlet never deletes it, it prints the commands for it.
+
+**The way back** works after a finished move and after one that was aborted at any point, also when the window was closed or the
+machine restarted. The output of the move names the exact command:
+
+```powershell
+Move-OctoKubernetesApiPort -Undo             # shows the plan
+Move-OctoKubernetesApiPort -Undo -Execute
+```
+
+After an aborted move, do this first; a second move is refused until then. After a finished move the old cluster comes back as it
+was before the move: what was written since then is not in it, but stays in the copied volume. The cluster then **writes to the
+original volume again**, so that one is live and no backup any more; the copy is what is left behind. Every finished
+or aborted run ends with the live volume and the other one: read that before you delete a volume. If Windows blocks the old API
+port, the old cluster comes back on port 26443, on its original volume.
+
+**Do not run `docker system prune` or `docker container prune`** while a move is unfinished or while you may want to go back: both
+delete stopped containers, and with them what the way back needs. `docker image prune` without `-a` is safe; with `-a` it can
+delete an image that an unfinished way back or a later move needs.
+
+**What stays behind on purpose**
+
+| | |
+|---|---|
+| Container `kind-control-plane-before-port-move` | Never started. It keeps the original volume from `docker volume prune` and holds what the way back needs. Do not remove it while you may want to go back. |
+| The original volume | The backup, as large as the cluster. Delete both with the command from the output: `docker rm kind-control-plane-before-port-move; docker volume rm <volume>`. |
+| Image `localhost/octo-kind-node:kind-<time>` | The new node runs from it. **It contains the keys of the cluster: never push or share it.** |
+| Volume `kind-control-plane-var-<time>` | The volume of the moved cluster. `Uninstall-OctoKubernetes` removes it with the cluster; a plain `kind delete cluster` leaves it behind. |
+
+The move is proven on Windows with Docker Desktop. On macOS and Linux it is untested, and the cmdlet says so. Only clusters
+with one node can be moved, which is what `Install-OctoKubernetes` creates. `-ClusterName` and `-KubeconfigPath` select another
+cluster or kubeconfig.
+
 ## Teardown
 
 ```powershell
@@ -515,6 +574,9 @@ The legacy volume-tar backup cmdlets (`Backup-OctoInfrastructure` / `Restore-Oct
 
 - **`Install-OctoKubernetes` refuses immediately** — the docker-compose infra is running. Run
   `Stop-OctoInfrastructure` (or `docker stop mongo-0.mongo rabbitmq cratedb01 ...`).
+- **Windows: the pods run, but nothing answers on `localhost` (27017, 5672, 4301, 443, ...) and `kubectl` times out** — a host
+  port of the node lies in a TCP port range Windows excludes, and Docker then publishes none of them.
+  `Get-OctoKubernetesStatus` names the ports, the range and the fix; background: "infra_status" in `devstack/README.md`.
 - **Operator pod is Ready but pools show "Unregistered" / logs say "Cannot connect to controller"**
   — the host Communication Controller isn't running, or unreachable from the cluster. Start it via
   `Start-Octo`. The operator reaches it via the stable Docker host-gateway (`host.docker.internal`

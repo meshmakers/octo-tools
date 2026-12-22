@@ -15,7 +15,7 @@ the local stack daemon in `devstack/` (C#; it has its own `devstack/CLAUDE.md`).
 - `tests/` - Pester 5 tests; `docs/testing.md`.
 - `kubernetes/` - manifests and runbooks (`README.md`, `QUICKSTART.md`) of the local kind cluster, the only supported
   local infrastructure: MongoDB and CrateDB as single-replica StatefulSets, RabbitMQ, a local S3 store; host ports in
-  `kubernetes/kind-cluster.yaml:20-27`. The .NET services run as host processes via `Start-Octo`.
+  `kubernetes/kind-cluster.yaml:29-36`. The .NET services run as host processes via `Start-Octo`.
 - `infrastructure/` - the deprecated docker-compose infrastructure (planned removal 2026-12-31).
 - `overlays/` identity overlay YAML, `metrics/` Python scripts of the scheduled reports in `.github/workflows/`,
   `assets/` logos.

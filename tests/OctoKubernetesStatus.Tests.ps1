@@ -8,6 +8,7 @@
 
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '../modules/OctoJsonOutput.psm1') -Force
+    Import-Module (Join-Path $PSScriptRoot '../modules/OctoKubernetesHostPorts.psm1') -Force
     Import-Module (Join-Path $PSScriptRoot '../modules/Get-OctoKubernetesStatus.psm1') -Force
 }
 

@@ -22,6 +22,8 @@ function Uninstall-OctoKubernetes {
         $ans = Read-Host "Type 'yes' to continue"
         if ($ans -ne "yes") { Write-Host "Aborted." -ForegroundColor Yellow; return }
     }
+    # Read before the delete: a move to the fixed API port gives the node its volume by name, and kind does not delete that one.
+    $nodeVolume = "$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/var"}}{{.Name}}{{end}}{{end}}' "$ClusterName-control-plane" 2>$null)".Trim()
     & kind delete cluster --name $ClusterName
     if ($LASTEXITCODE -ne 0) {
         if ($Json) {
@@ -38,6 +40,8 @@ function Uninstall-OctoKubernetes {
     if (Get-Command Remove-OctoKubernetesS3Relay -ErrorAction SilentlyContinue) {
         if ((Remove-OctoKubernetesS3Relay -ClusterName $ClusterName) -and -not $Json) { Write-Host "S3 store relay container removed." -ForegroundColor Green }
     }
+
+    if (Get-Command Remove-OctoKubernetesMovedVolume -ErrorAction SilentlyContinue) { Remove-OctoKubernetesMovedVolume -ClusterName $ClusterName -NodeVolume $nodeVolume }
 
     # Reverse the OS-level CA trust that Install-OctoKubernetes added. The CA's private key
     # died with the cluster, but its public cert lingers as a trusted root in the system
