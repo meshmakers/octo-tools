@@ -350,6 +350,16 @@ Describe 'Move-OctoKubernetesApiPort' {
             $global:Fake.volumes | Should -Contain 'oldvolume'
         }
 
+        It 'in the copy leaves no copying container behind after the way back' {
+            $global:Fake.failOn = 'tar '
+            $null = Invoke-Move @{ Execute = $true }
+            $global:Fake.failOn = $null
+            # A killed cmdlet: the container it started copies on.
+            $global:Fake.containers['kind-control-plane-port-move-copy'] = New-FakeNode
+            $null = Invoke-Move @{ Undo = $true; Execute = $true }
+            $global:Fake.containers.Keys | Should -Be @('kind-control-plane')
+        }
+
         It 'because the copy differs keeps the old node' {
             $global:Fake.copyHash = 'b' * 64
             Invoke-Move @{ Execute = $true } | Should -Match 'The copy differs from the original'

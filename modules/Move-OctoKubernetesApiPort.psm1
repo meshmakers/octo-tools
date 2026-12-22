@@ -70,7 +70,7 @@ function Get-OctoMoveContainer {
 function Get-OctoMoveNames {
     param([Parameter(Mandatory)] [string]$ClusterName)
     $node = "$ClusterName-control-plane"
-    return [pscustomobject]@{ Node = $node; Original = "$node-original"; Keeper = "$node-before-port-move" }
+    return [pscustomobject]@{ Node = $node; Original = "$node-original"; Keeper = "$node-before-port-move"; Copy = "$node-port-move-copy" }
 }
 
 function Get-OctoMovePortBinding {
@@ -352,10 +352,11 @@ function Wait-OctoMoveNode {
 
 function Copy-OctoMoveVolume {
     # Copies a volume with owners, modes, links, sparse files and extended attributes (containerd's image layers need them).
-    param([Parameter(Mandatory)] [string]$From, [Parameter(Mandatory)] [string]$To, [Parameter(Mandatory)] [string]$Image)
+    # The container has a name because it copies on when this process is killed; the way back ends it.
+    param([Parameter(Mandatory)] [string]$From, [Parameter(Mandatory)] [string]$To, [Parameter(Mandatory)] [string]$Image, [Parameter(Mandatory)] [string]$Name)
     $script = 'set -f -o pipefail; o="--xattrs --xattrs-include=* --acls --numeric-owner"; tar -C /from $o --sparse -cf - . | tar -C /to $o -xpf -'
     $null = Invoke-OctoMoveDocker -What 'Copying the volume' -TimeoutSeconds 14400 -Arguments @(
-        'run', '--rm', '--privileged', '--network', 'none', '--entrypoint', 'bash', '--volume', "${From}:/from:ro", '--volume', "${To}:/to", $Image, '-c', $script)
+        'run', '--rm', '--name', $Name, '--privileged', '--network', 'none', '--entrypoint', 'bash', '--volume', "${From}:/from:ro", '--volume', "${To}:/to", $Image, '-c', $script)
 }
 
 function Get-OctoMoveVolumeSummary {
@@ -604,7 +605,7 @@ function Start-OctoMove {
         $null = Invoke-OctoMoveDocker -What "Committing $($names.Node)" -TimeoutSeconds 1800 -Arguments @('commit', $names.Node, $image)
         Write-Host "Copying the volume ($(Format-OctoMoveSize $space.Volume))" -ForegroundColor Green
         $null = Invoke-OctoMoveDocker -What "Creating the volume $newVolume" -Arguments @('volume', 'create', '--label', "$Script:OctoMoveClusterLabel=$ClusterName", $newVolume)
-        Copy-OctoMoveVolume -From $old.volume -To $newVolume -Image $old.imageId
+        Copy-OctoMoveVolume -From $old.volume -To $newVolume -Image $old.imageId -Name $names.Copy
         $source = Get-OctoMoveVolumeSummary -Volume $old.volume -Image $old.imageId
         $copy = Get-OctoMoveVolumeSummary -Volume $newVolume -Image $old.imageId
         if ($source.Files -ne $copy.Files -or $source.Bytes -ne $copy.Bytes -or $source.Hash -ne $copy.Hash) {
@@ -677,6 +678,7 @@ function Undo-OctoMove {
 
     $finished = $false
     try {
+        if (Get-OctoMoveContainer -Name $names.Copy) { $null = Invoke-OctoMoveNative -FilePath 'docker' -Arguments @('rm', '--force', $names.Copy) }
         if ($moved) {
             if ($node.state -eq 'running') {
                 # The copy keeps what was written since the move, so its databases close their files too; a half-started node may not answer.
