@@ -1,6 +1,6 @@
 #Requires -Modules Pester
 <#
-    Pester tests for the host ports of the kind node (AB#10608): the fixed API port of kind-cluster.yaml, and the diagnosis of
+    Pester tests for the host ports of the kind node: the fixed API port of kind-cluster.yaml, and the diagnosis of
     ports Docker did not publish or Windows excludes. No docker, kind, kubectl or netsh runs: the samples below are their
     output, and Invoke-OctoStatusProbe is mocked.
 

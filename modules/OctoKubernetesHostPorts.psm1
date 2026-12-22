@@ -1,4 +1,4 @@
-# Host ports of the local kind cluster (AB#10608): which ports the node container should publish, which ones Docker really
+# Host ports of the local kind cluster: which ports the node container should publish, which ones Docker really
 # published, and on Windows which of them lie in an excluded TCP port range (WinNAT/Hyper-V reserve blocks in the dynamic
 # range at boot). Docker publishes NO port of a container when it cannot bind one of them, so a single blocked port - the
 # kind API port, which kind used to pick at random - takes MongoDB, RabbitMQ, CrateDB and the ingress down with it.
@@ -112,7 +112,7 @@ function Get-OctoKindHostPortReport {
     $excludedText = if ($excluded.Count -gt 0) {
         "Windows excludes " + (($excluded | ForEach-Object { "$($_.excludedRange), which contains $($_.hostPort) ($($_.name))" }) -join '; ') + '.'
     }
-    $migration = "move the cluster to the fixed API port $FixedApiPort (kubernetes/README.md, 'Moving an existing cluster to the fixed API port'; it says what happens to the local data)"
+    $migration = "move the cluster to the fixed API port $FixedApiPort with Move-OctoKubernetesApiPort, which keeps the local data (kubernetes/README.md, 'Moving an existing cluster to the fixed API port')"
     $winnat = "in an elevated shell 'net stop winnat' and 'net start winnat', then restart Docker Desktop (WSL can lose its network until Windows is restarted, and the range can come back after a reboot)"
 
     $reason = $null

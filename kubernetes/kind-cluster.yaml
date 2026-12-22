@@ -9,12 +9,12 @@ containerdConfigPatches:
   - |-
     [plugins."io.containerd.grpc.v1.cri".registry]
       config_path = "/etc/containerd/certs.d"
-# Fixed host port of the API server (AB#10608). Without it kind picks a random free port, usually in the dynamic range of the
+# Fixed host port of the API server. Without it kind picks a random free port, usually in the dynamic range of the
 # operating system, where Windows (WinNAT/Hyper-V) reserves blocks at boot: when the port falls into one, Docker publishes
 # none of the ports below. 26443 lies below every default dynamic range (Windows and macOS from 49152, Linux from 32768), is
 # used by none of our services, and no lane stack (configured ports + n * 100) can reach it, because no shifted port ends in 43.
 # The API stays on loopback, also with -ExposeLan (which only rewrites listenAddress). Takes effect when the cluster is
-# created; an existing one is moved as described in README.md, "Moving an existing cluster to the fixed API port".
+# created; an existing one is moved with Move-OctoKubernetesApiPort (README.md, "Moving an existing cluster to the fixed API port").
 networking:
   apiServerAddress: "127.0.0.1"
   apiServerPort: 26443

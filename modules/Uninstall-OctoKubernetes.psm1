@@ -39,6 +39,9 @@ function Uninstall-OctoKubernetes {
         if ((Remove-OctoKubernetesS3Relay -ClusterName $ClusterName) -and -not $Json) { Write-Host "S3 store relay container removed." -ForegroundColor Green }
     }
 
+    # A cluster moved to the fixed API port lies on a named volume, which kind does not delete.
+    if (Get-Command Remove-OctoKubernetesMovedVolume -ErrorAction SilentlyContinue) { Remove-OctoKubernetesMovedVolume -ClusterName $ClusterName }
+
     # Reverse the OS-level CA trust that Install-OctoKubernetes added. The CA's private key
     # died with the cluster, but its public cert lingers as a trusted root in the system
     # store until removed. Non-fatal + guarded so a missing cmdlet or a declined sudo prompt

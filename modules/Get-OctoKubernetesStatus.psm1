@@ -162,8 +162,8 @@ function Get-OctoKubernetesStatus {
             Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $false })
             return
         }
-        # A host port Docker did not publish is the cause of an API server that does not answer, so it is the reason then
-        # (AB#10608). The API server is asked all the same: another container may forward the ports.
+        # A host port Docker did not publish is the cause of an API server that does not answer, so it is the reason then.
+        # The API server is asked all the same: another container may forward the ports.
         $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
         $hostPortProblem = [ordered]@{}
         if ($hostPorts -and $hostPorts.reason) {
