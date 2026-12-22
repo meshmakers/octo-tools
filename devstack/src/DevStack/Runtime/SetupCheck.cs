@@ -430,7 +430,10 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
         var unreachable = await probes.UnreachableInfra();
         items.Add(unreachable.Count == 0
             ? new SetupItem("kind infrastructure", "ok", "MongoDB, RabbitMQ and CrateDB answer", null)
-            : new SetupItem("kind infrastructure", "warn", $"not reachable: {string.Join(", ", unreachable)}", "Install-OctoKubernetes (first time), else start Docker"));
+            : new SetupItem("kind infrastructure", "warn", $"not reachable: {string.Join(", ", unreachable)}",
+                docker is { Available: true }
+                    ? "Install-OctoKubernetes (first time); with an existing cluster infra_status names the cause, e.g. host ports Docker could not publish"
+                    : "start Docker, then Install-OctoKubernetes when there is no cluster yet"));
 
         if (probes.Which != null)
         {

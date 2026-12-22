@@ -185,6 +185,10 @@ Requires kind, helm, and kubectl on PATH. The CRDs chart is read from
     $existingClusters = (& kind get clusters 2>$null) -split "`n" | Where-Object { $_ -ne "" }
     if ($existingClusters -contains $ClusterName) {
         Write-Host "kind cluster '$ClusterName' already exists, leaving it untouched" -ForegroundColor Yellow
+        $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName
+        foreach ($line in @($hostPorts.reason, $hostPorts.nextStep, $hostPorts.note)) {
+            if ($line) { Write-Warning $line }
+        }
     }
     else {
         $kindConfig = Join-Path $kubernetesPath "kind-cluster.yaml"
@@ -198,7 +202,7 @@ Requires kind, helm, and kubectl on PATH. The CRDs chart is read from
         $configToUse = $kindConfig
         if ($ExposeLan) {
             $configToUse = Join-Path ([System.IO.Path]::GetTempPath()) "octo-kind-cluster-lan.yaml"
-            ((Get-Content $kindConfig -Raw) -replace 'listenAddress:\s*"127\.0\.0\.1"', 'listenAddress: "0.0.0.0"') | Set-Content -Path $configToUse -NoNewline
+            ConvertTo-OctoKindLanConfig -Text (Get-Content $kindConfig -Raw) | Set-Content -Path $configToUse -NoNewline
             Write-Host "  -ExposeLan: binding host ports on 0.0.0.0 (LAN-reachable; this exposes the dev infra to the network)" -ForegroundColor Yellow
         }
         Write-Host "Creating kind cluster '$ClusterName' from $configToUse" -ForegroundColor Green

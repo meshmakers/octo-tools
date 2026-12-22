@@ -44,7 +44,9 @@ public sealed class InfoTools(ConfigStore store, DockerVm? docker = null, IPwshR
                  "holds the CrateDB and MongoDB data; diskWarning below diskSpace.warnFreeGb). Fails fast with a reason: Docker not running " +
                  "answers within about 10 s (step docker), a kind that does not answer or is missing gives step kind, an API server that does not answer within about 15 s (step apiServer, every kubectl " +
                  "call has a request timeout); success=false always carries 'reason' with the next step. The infrastructure itself is not " +
-                 "managed by this server. Read-only.")]
+                 "managed by this server. hostPorts compares the host ports of the kind node with the ones Docker published: a missing port, or on " +
+                 "Windows one in an excluded port range, is named with the fix (step hostPorts); hostPorts.note names a cluster that still has a " +
+                 "random API port. Read-only.")]
     public Task<InfraStatusResult> Infra(
         [Description("Return the full pod objects instead of name/phase/ready/restarts/images (large).")] bool full = false,
         CancellationToken cancellationToken = default) =>

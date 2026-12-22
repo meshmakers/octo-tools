@@ -87,6 +87,32 @@ function Get-OctoKubernetesStatusProblem {
     return $null
 }
 
+function Get-OctoKindHostPortStatus {
+    <#
+    .SYNOPSIS
+        Reads the host ports of a kind cluster's node container (docker inspect, docker port; netsh on Windows) and reports what
+        is missing or excluded and what to do. Read-only. $null when the container cannot be read.
+    #>
+    param(
+        [string]$ClusterName = 'kind',
+        [ValidateRange(1, 120)] [int]$TimeoutSeconds = 5,
+        [bool]$Windows = $IsWindows
+    )
+    $node = "$ClusterName-control-plane"
+    $inspect = Invoke-OctoStatusProbe -FilePath 'docker' -TimeoutSeconds $TimeoutSeconds -Arguments @(
+        'inspect', '--type', 'container', '--format', '{"state":{{json .State.Status}},"bindings":{{json .HostConfig.PortBindings}}}', $node)
+    if ($inspect.ExitCode -ne 0) { return $null }
+    $published = Invoke-OctoStatusProbe -FilePath 'docker' -Arguments @('port', $node) -TimeoutSeconds $TimeoutSeconds
+    # No answer is not "no port published": without the published ports there is nothing to compare.
+    if ($published.ExitCode -ne 0) { return $null }
+    $netsh = ''
+    if ($Windows) {
+        $netsh = (Invoke-OctoStatusProbe -FilePath 'netsh' -Arguments @('int', 'ipv4', 'show', 'excludedportrange', 'protocol=tcp') -TimeoutSeconds $TimeoutSeconds).Output
+    }
+    return Get-OctoKindHostPortReport -InspectJson $inspect.Output -DockerPortText $published.Output -NetshText $netsh `
+        -FixedApiPort (Get-OctoKindFixedApiPort) -ClusterName $ClusterName
+}
+
 function Get-OctoKubernetesStatus {
     param(
         [Parameter()] [string]$ClusterName = "kind",
@@ -118,10 +144,21 @@ function Get-OctoKubernetesStatus {
             Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $false })
             return
         }
+        # Before the API server: when Docker did not publish its port, kubectl can only time out, and "does not answer" would
+        # hide the cause (AB#10608).
+        $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
+        $hostPortProblem = [ordered]@{}
+        if ($hostPorts -and $hostPorts.reason) {
+            $hostPortProblem = [ordered]@{ step = 'hostPorts'; reason = $hostPorts.reason; nextStep = $hostPorts.nextStep }
+            if ($hostPorts.apiBlocked) {
+                Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $true; apiServerReachable = $false; hostPorts = $hostPorts } + $hostPortProblem)
+                return
+            }
+        }
         $api = Invoke-OctoStatusProbe -FilePath 'kubectl' -Arguments @('--context', $ctx, $kubeTimeout, 'get', '--raw', '/readyz') -TimeoutSeconds ($RequestTimeoutSeconds + 1)
         $problem = Get-OctoKubernetesStatusProblem -ApiProbe $api -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
         if ($problem) {
-            Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $true; apiServerReachable = $false } + $problem)
+            Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data ([ordered]@{ dockerReachable = $true; clusterExists = $true; apiServerReachable = $false; hostPorts = $hostPorts } + $problem)
             return
         }
     }
@@ -167,10 +204,23 @@ function Get-OctoKubernetesStatus {
             pods          = $podsByNs
             helmReleases  = $helmReleases
             ports         = $ports
+            hostPorts     = $hostPorts
             s3Store       = $s3
-        }
+        } + $hostPortProblem
         Write-OctoJson -Command 'Get-OctoKubernetesStatus' -Data $data
         return
+    }
+
+    $hostPorts = Get-OctoKindHostPortStatus -ClusterName $ClusterName -TimeoutSeconds $RequestTimeoutSeconds
+    if ($hostPorts -and $hostPorts.reason) {
+        Write-Host "== Host ports of $($hostPorts.node) ==" -ForegroundColor Cyan
+        Write-Host "  $($hostPorts.reason)" -ForegroundColor Red
+        Write-Host "  $($hostPorts.nextStep)" -ForegroundColor Yellow
+        # Without the API port every kubectl and helm call below would only time out.
+        if ($hostPorts.apiBlocked) { return }
+    }
+    elseif ($hostPorts -and $hostPorts.note) {
+        Write-Host "Note: $($hostPorts.note)" -ForegroundColor Yellow
     }
 
     Write-Host "== Pods ==" -ForegroundColor Cyan
@@ -198,4 +248,4 @@ function Get-OctoKubernetesStatus {
     }
 }
 
-Export-ModuleMember -Function @('Get-OctoKubernetesStatus', 'Invoke-OctoStatusProbe', 'Get-OctoKubernetesStatusProblem')
+Export-ModuleMember -Function @('Get-OctoKubernetesStatus', 'Invoke-OctoStatusProbe', 'Get-OctoKubernetesStatusProblem', 'Get-OctoKindHostPortStatus')

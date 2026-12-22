@@ -515,6 +515,9 @@ The legacy volume-tar backup cmdlets (`Backup-OctoInfrastructure` / `Restore-Oct
 
 - **`Install-OctoKubernetes` refuses immediately** — the docker-compose infra is running. Run
   `Stop-OctoInfrastructure` (or `docker stop mongo-0.mongo rabbitmq cratedb01 ...`).
+- **Windows: the pods run, but nothing answers on `localhost` (27017, 5672, 4301, 443, ...) and `kubectl` times out** — a host
+  port of the node lies in a TCP port range Windows excludes, and Docker then publishes none of them.
+  `Get-OctoKubernetesStatus` names the ports, the range and the fix; background: "infra_status" in `devstack/README.md`.
 - **Operator pod is Ready but pools show "Unregistered" / logs say "Cannot connect to controller"**
   — the host Communication Controller isn't running, or unreachable from the cluster. Start it via
   `Start-Octo`. The operator reaches it via the stable Docker host-gateway (`host.docker.internal`

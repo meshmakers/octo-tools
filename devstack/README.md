@@ -48,6 +48,29 @@ missing cluster), an API server that does not answer ends it within about 15 s w
 come back with a non-empty `reason`. `stack_attention` lists a Docker engine that does not answer (`kind: infra`) and
 `setup_check` its Docker item, both from the same `docker info` probe.
 
+**Host ports Docker did not publish** (AB#10608). Before it asks the API server, the read compares the host ports the node
+container `kind-control-plane` was created with (`docker inspect`) with the published ones (`docker port`), and on Windows
+with the excluded TCP port ranges (`netsh int ipv4 show excludedportrange protocol=tcp`, read-only, any display language).
+`data.hostPorts` lists `missing` and `excluded` ports by name; a missing port gives `success: false` with `step: hostPorts`,
+the `reason` and the fix as `nextStep`. `data.hostPorts.note` names a cluster that works but still has a random API port.
+macOS and Linux skip netsh.
+
+#### Troubleshooting: Docker runs, but MongoDB, RabbitMQ and CrateDB do not answer (Windows)
+
+- **Symptom**: after a reboot or a Docker or WSL restart every service fails to reach MongoDB, RabbitMQ or CrateDB, and
+  `kubectl` times out, although Docker Desktop runs and `docker ps` shows `kind-control-plane` as up. `docker port
+  kind-control-plane` prints nothing or only some ports.
+- **Cause**: Windows (WinNAT, used by Hyper-V and WSL) reserves blocks of TCP ports at boot, most of them in its dynamic port
+  range. When one host port of the node lies in such a block, Docker can publish **none** of the node's ports. Clusters
+  created before AB#10608 have a random API port in that range; new ones use the fixed port 26443, below it.
+- **Check**: `infra_status` (or `Get-OctoKubernetesStatus`) names the missing ports, the range and the fix.
+- **Lasting fix** for a random API port: move the cluster to the fixed port, see "Moving an existing cluster to the fixed API
+  port" in `kubernetes/README.md`. The dynamic port range of Windows is not changed.
+- **Until then**: `net stop winnat`, `net start winnat` in an elevated shell, then restart Docker Desktop. WSL can lose its
+  network until the next Windows restart, and the block can come back after any reboot.
+- Ranges marked with `*` in the netsh output are reservations of an administrator; they do not block Docker and are not
+  reported.
+
 ## For agents (octo-claude-pm)
 
 The agents of octo-claude-pm - the workers Daidalos, Ariadne, Penelope, Argos and Odysseus, the coordinators Odin,

@@ -118,6 +118,18 @@ public sealed class SetupCheckTests : IDisposable
         Item(report, "installations.json").State.Should().Be("info");
     }
 
+    [Theory]
+    [InlineData(true, "infra_status names the cause")]
+    [InlineData(false, "start Docker, then")]
+    public async Task An_unreachable_infrastructure_points_to_docker_only_when_docker_is_down(bool docker, string fix)
+    {
+        var report = await new SetupCheck(Store(FromOctoTools()), Probes(docker: docker, unreachable: ["MongoDB (127.0.0.1:27017)"])).RunAsync();
+
+        Item(report, "kind infrastructure").State.Should().Be("warn");
+        Item(report, "kind infrastructure").Fix.Should().Contain(fix);
+        Item(report, "kind infrastructure").Fix!.Contains("start Docker").Should().Be(!docker, "Docker that runs is not the cause");
+    }
+
     [Fact]
     public async Task An_older_octo_tools_fails_and_a_missing_installations_json_is_a_warning_with_its_fix()
     {

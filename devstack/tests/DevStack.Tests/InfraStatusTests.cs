@@ -110,6 +110,19 @@ public sealed class InfraStatusTests : IDisposable
     }
 
     [Fact]
+    public void Missing_host_ports_fail_the_status_although_the_api_server_answers_and_reach_the_answer()
+    {
+        var output = FakePwsh.Ok("Get-OctoKubernetesStatus",
+            """{"dockerReachable":true,"clusterExists":true,"apiServerReachable":true,"pods":{},"hostPorts":{"missing":[{"name":"mongodb","hostPort":27017}]},"step":"hostPorts","reason":"Docker published only 8 of the 9 host ports of kind-control-plane; missing: 27017 (mongodb).","nextStep":"Restart Docker Desktop."}""").Output;
+
+        var result = InfoTools.Interpret(new PwshResult(0, output, false, false), false, null, 60, TimeSpan.FromSeconds(60));
+
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Be("Docker published only 8 of the 9 host ports of kind-control-plane; missing: 27017 (mongodb). Restart Docker Desktop.");
+        result.Data!["hostPorts"]!["missing"]![0]!["hostPort"]!.GetValue<int>().Should().Be(27017);
+    }
+
+    [Fact]
     public void A_healthy_status_succeeds_and_warns_about_a_full_docker_disk()
     {
         var output = FakePwsh.Ok("Get-OctoKubernetesStatus", """{"dockerReachable":true,"clusterExists":true,"apiServerReachable":true,"pods":{}}""").Output;
