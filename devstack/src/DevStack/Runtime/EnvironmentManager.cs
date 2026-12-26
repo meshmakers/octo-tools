@@ -9,6 +9,9 @@ using Meshmakers.Octo.DevStack.Leasing;
 namespace Meshmakers.Octo.DevStack.Runtime;
 
 /// <summary>One lane in lane_list: the manifest, the slot its stack runs in and the jobs that run or wait for it.</summary>
+/// <summary>lane_dotnet's answer: the lane, its .NET setting before and after (null: the daemon's), and notes.</summary>
+public sealed record LaneDotnetResult(string Lane, LaneDotnet? Before, LaneDotnet? After, IReadOnlyList<string> Notes);
+
 public sealed record EnvironmentRow(
     string Name,
     string Path,
@@ -67,6 +70,14 @@ public sealed record EnvironmentRow(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Orphaned { get; init; }
+
+    /// <summary>The lane's own .NET SDK and target framework (lane_dotnet, AB#9580); null: the daemon's.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LaneDotnet? Dotnet { get; init; }
+
+    /// <summary>Why the lane's .NET setting cannot be used (its builds fail until lane_dotnet sets it again).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DotnetProblem { get; init; }
 
     /// <summary>
     ///     AB#11458: the lane stack's CA bundle (system roots + the lane's development certificate, owner-only): set
@@ -330,6 +341,78 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         return new LaneTakeoverResult(info.Name, before, after);
     }
 
+    /// <summary>
+    ///     lane_dotnet (AB#9580): sets or clears the lane's own .NET SDK root and target framework, for the lane's owner only.
+    ///     Takes effect for the lane's next build step, test run and service start; running ones keep what they started with.
+    /// </summary>
+    public LaneDotnetResult SetDotnet(string owner, string lane, string? dotnetRoot, string? targetFramework, bool clear)
+    {
+        RequireOwner(owner);
+        supervisor.Removals.Refuse(lane);
+        var config = store.Load();
+        var info = EnvironmentDiscovery.Find(config, lane);
+        supervisor.LaneOwners.Require(info, owner, LeaseSession.Of(owner.Trim()), "lane_dotnet");
+        if (info.Problem != null)
+        {
+            throw new InvalidOperationException($"Lane '{info.Name}' cannot be used: {info.Problem}");
+        }
+
+        var root = string.IsNullOrWhiteSpace(dotnetRoot) ? null : dotnetRoot.Trim().TrimEnd('/', '\\');
+        var framework = string.IsNullOrWhiteSpace(targetFramework) ? null : targetFramework.Trim();
+        if (clear && (root != null || framework != null))
+        {
+            throw new ArgumentException("clear=true removes the lane's .NET setting; pass no dotnetRoot or targetFramework with it.");
+        }
+
+        if (!clear && root == null && framework == null)
+        {
+            throw new ArgumentException("Pass dotnetRoot and/or targetFramework, or clear=true to go back to the daemon's SDK.");
+        }
+
+        if (root != null && LaneDotnet.RootProblem(root) is { } rootProblem)
+        {
+            throw new ArgumentException(rootProblem);
+        }
+
+        if (framework != null && LaneDotnet.FrameworkProblem(framework) is { } frameworkProblem)
+        {
+            throw new ArgumentException(frameworkProblem);
+        }
+
+        LaneDotnet? before = null;
+        try
+        {
+            before = LaneDotnet.Read(info.Path);
+        }
+        catch (InvalidOperationException)
+        {
+            // An unusable earlier setting is replaced.
+        }
+
+        var after = clear ? new LaneDotnet(null, null) : new LaneDotnet(root ?? before?.DotnetRoot, framework ?? before?.TargetFramework);
+        LaneDotnet.Write(info.Path, after);
+        logger?.LogInformation("{Owner} set the .NET of lane {Lane}: root {Root}, target framework {Framework}", owner, info.Name,
+            after.DotnetRoot ?? "(daemon's)", after.TargetFramework ?? "(daemon's)");
+        var notes = new List<string>
+        {
+            "Applies to the lane's next build step, test run and service start; a running build, test run or service keeps the SDK it started with " +
+            "(restart the lane's services with service_restart)."
+        };
+        if (after.DotnetRoot != null)
+        {
+            notes.Add($"SDKs in {after.DotnetRoot}: {string.Join(", ", LaneDotnet.Sdks(after.DotnetRoot))}. Without an sdk pin in a repo's global.json " +
+                      "dotnet takes the newest of them.");
+        }
+
+        if (after.TargetFramework != null)
+        {
+            notes.Add($"Services of the lane's own repos run from bin/<configuration>/{after.TargetFramework}; services from the base lane keep " +
+                      $"{config.TargetFramework} and the daemon's dotnet.");
+        }
+
+        return new LaneDotnetResult(info.Name, before, after.IsEmpty ? null : after, notes);
+    }
+
     public async Task<EnvironmentCommandResult> SyncAsync(string owner, string env, CancellationToken cancellationToken)
     {
         RequireOwner(owner);
@@ -433,12 +516,24 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
         // UC-A: the shared stack's services that run this lane's worktree of their repo.
         var shared = slots.FirstOrDefault(s => s.Name == SlotInfo.DefaultName)?.Services
             .Where(s => s.RunsFrom == LaneSource.Prefix + env.Name).Select(s => s.Name).ToList();
+        LaneDotnet? dotnet = null;
+        string? dotnetProblem = null;
+        try
+        {
+            dotnet = LaneDotnet.Read(env.Path);
+        }
+        catch (InvalidOperationException e)
+        {
+            dotnetProblem = e.Message;
+        }
+
         // The lease with its last activity and idle minutes, as lease_status(lane) shows it.
         return new EnvironmentRow(env.Name, env.Path, m?.WorkItem, m?.Base, m?.Owner, m?.Created, m?.Repos ?? [], env.Slot, slot?.Running == true,
             slot?.Healthy ?? 0, slot?.Total ?? 0, supervisor.Leases.Find(env.Slot)?.Snapshot().Holder,
             queue.ActiveFor(env.Name).Select(b => $"{b.Id} {b.Kind} {b.State} ({b.Owner})").ToList(), env.Problem)
         {
             SlotInfo = slotInfo, InSharedStack = shared is { Count: > 0 } ? shared : null, Removing = supervisor.Removals.Of(env.Name),
+            Dotnet = dotnet, DotnetProblem = dotnetProblem,
             CaBundlePath = slotInfo is { Reserved: true }
                 ? LaneCaBundle.Existing(SlotDeriver.SlotDirectory(supervisor.StateDirectory, new SlotInfo(slotInfo.Name, slotInfo.Index, slotInfo.PortOffset, slotInfo.Prefix)))
                 : null

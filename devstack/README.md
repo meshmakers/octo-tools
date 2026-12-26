@@ -468,6 +468,7 @@ The tools speak the vocabulary of octo-claude-pm (the server instructions say th
 | Lanes | `lane_list(lane?)` | The lanes (`<rootPath>/wt-<lane>` folders with a manifest): work item, base lane, owner, repos with their paths (edit there), the lane stack with health and lease (`lane:<name>`, its session, `lastActivityAt`, `idleMinutes`), queued/running jobs, `inSharedStack` (the shared stack's services that run the lane's build), `disk` (size on disk, its age, last write) and `volumeFreeGb`, problems; with `lane`: that one plus `Get-OctoEnvironment`'s details (per repo exists, dirty, unpushed) |
 | | `lane_create(owner, lane, repos, branch, workItem, session, addAffected, skipPackageCacheSeed)` | `New-OctoEnvironment`: feature worktrees on `branch`, own feed and package cache (filled from a local cache), its slot reserved; a note names libraries outside the lane whose base-lane packages were built from a commit behind their upstream (nuspec commit, else the checkout HEAD), with the fix `lane_add_repo(role=consumer)`, and says when that check failed |
 | | `lane_add_repo(owner, lane, repo \| path, role, addAffected, inPlace, session)` | `Add-OctoEnvironmentRepo`: a new feature/consumer worktree, or an existing worktree adopted; `role=feature` for a repo that is in the lane as a consumer promotes it (branch created at its HEAD and recorded in the manifest, AB#10122; `promoted[]` in the answer); waits up to 45 s for the lane's running or queued jobs (then `success=false`, `retryAfterJob=<id>`: call again after `job_status` says it ended); deletes the added repo's `obj/project.nuget.cache` so the next `lane_build` restores it against the lane feed; refused while a service of that repo runs in its stack; notes name stale base-lane packages |
+| | `lane_dotnet(owner, lane, dotnetRoot?, targetFramework?, clear, session)` | The lane's own .NET SDK (AB#9580): `dotnetRoot` goes first on the PATH of the lane's build steps, test runs and the services of its own repos (DOTNET_ROOT set, MSBuild pins removed), `targetFramework` is the `${tfm}` of those services; the lane's owner only; `clear=true` goes back to the daemon's (see "A lane on another .NET SDK") |
 | | `lane_sync(owner, lane, session)` | `Sync-OctoEnvironment`: refresh the snapshot of the base lane's feed and catalogs; refused while a range/all build of the base lane runs or waits, or the lane builds |
 | | `lane_affected(lane, target?)` | `Get-OctoAffectedRepos [-target]`: the repos the lane's changes reach (read-only) |
 | | `lane_build(owner, lane, repos, skip, verifyTests = true, syncMain, stopServices, restartServices, buildUnchanged, includeTests, maxParallel, refreshCatalogs, dryRun, session)` | `Invoke-BuildEnvironment`: the lane's repos that changed into its own feed, test projects compiled; a job (see "Lanes") |
@@ -1535,6 +1536,35 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   lane's worktree of the service's repo in the shared stack (with the shared stack's lease; a lane that does not hold the
   repo is refused with the lanes that do) - required for features that need
   Refinery Studio, the frontend libraries, the HTTP activator or operator workloads.
+
+### A lane on another .NET SDK
+
+A lane that moves to a new .NET major (AB#9580: net11.0) needs an SDK the daemon does not use. The `dotnet` muxer takes
+the SDK from its own folder (and a repo's `global.json`), not from `DOTNET_ROOT`: the SDK a build gets is the first
+`dotnet` on the daemon's PATH. A shared dotnet root with both SDKs is no way out either - without an sdk pin in
+`global.json` (the repos have none) every lane would build with the newest SDK. So the SDK is set per lane:
+
+```
+lane_dotnet(owner, lane="ab9580-dotnet11", dotnetRoot="/opt/homebrew/opt/dotnet/libexec", targetFramework="net11.0")
+```
+
+- `dotnetRoot`: an absolute folder with the dotnet host and `sdk/<version>` (refused otherwise; the answer lists its
+  SDKs). The lane's build steps (`lane_build`, a `base_build` of a lane folder), test runs (`lane_test`) and the services
+  of the lane's own repos (its lane stack, and `source: lane:<name>` in the shared stack) get it first on PATH,
+  `DOTNET_ROOT` set to it, and `DOTNET_HOST_PATH`, `MSBuildSDKsPath`, `MSBUILD_EXE_PATH`, `MSBuildExtensionsPath` and the
+  `DOTNET_MSBUILD_SDK_RESOLVER_*` variables removed.
+- `targetFramework`: the `${tfm}` of those services (`bin/<configuration>/net11.0`). Services of the base lane in the
+  lane stack keep `targetFramework` of `devstack.yaml` and the daemon's dotnet.
+- Each value is kept when left out; `clear=true` removes the setting. Only the lane's owner sets it (AB#10934). It is
+  kept in `<lane>/.octo/devstack-lane.json` (removed with the lane; octo-tools never writes it) and shown by
+  `lane_list` (`dotnet`, or `dotnetProblem` for a file that cannot be used - such a lane's builds fail instead of
+  falling back to the daemon's SDK).
+- `setup_check` keeps checking the daemon's own SDK (.NET 10, what every other lane uses) and adds one item per lane
+  with its own SDK (`.NET SDK of lane <name>`: ok with root and SDKs, fail for a setting that cannot be used).
+- It applies from the lane's next build step, test run or service start; running ones keep what they started with.
+  Other lanes, the base lane and the shared stack's other services are not touched.
+- Not covered: the octo-tools cmdlets that look for a published tool below `net10.0` (e.g. `Resolve-OctoCkc`,
+  `$publishVersion` in `profile.ps1`); a lane whose repos compile CK models with octo-ckc on net11.0 needs them too.
 
 ### Removing a lane
 

@@ -241,6 +241,14 @@ public static class ServicePlanner
             : defaultRepoPath;
 
         var variables = BuiltIns(context, name, repoPath);
+        // AB#9580: a service that runs a lane's build of its repo (the lane stack's own repos, or source lane:<name> in the
+        // shared stack) runs it with the lane's .NET setting (lane_dotnet); every other service keeps the daemon's.
+        var dotnet = LaneDotnetOf(config, context, service.Repo, overrides?.Source, repoPath, defaultRepoPath);
+        if (dotnet?.TargetFramework is { } tfm)
+        {
+            variables["tfm"] = tfm;
+        }
+
         foreach (var (key, value) in service.Variables)
         {
             variables[key] = value;
@@ -282,6 +290,11 @@ public static class ServicePlanner
             env[key] = value;
         }
 
+        foreach (var (key, value) in dotnet?.Variables(env.GetValueOrDefault("PATH") ?? System.Environment.GetEnvironmentVariable("PATH")) ?? [])
+        {
+            env[key] = value;
+        }
+
         foreach (var (key, value) in service.Env)
         {
             env[key] = X(value);
@@ -298,6 +311,26 @@ public static class ServicePlanner
         return new ServicePlan(name, repoPath, workingDirectory, X(service.Command), args, env, logFile,
             service.Ports.ToList(), service.HealthUrl is null ? null : X(service.HealthUrl), service.StartAfter.ToList(),
             repoPath == defaultRepoPath ? null : repoPath);
+    }
+
+    /// <summary>
+    ///     The lane .NET setting (<see cref="LaneDotnet"/>) a service runs with: the named lane's for source lane:&lt;name&gt;, the
+    ///     lane stack's for a repo the lane holds (no other source), else null - a base-lane service of a lane stack keeps the
+    ///     daemon's SDK and target framework.
+    /// </summary>
+    internal static LaneDotnet? LaneDotnetOf(DevStackConfig config, StackContext context, string repo, string? source, string repoPath, string defaultRepoPath)
+    {
+        if (LaneSource.Is(source))
+        {
+            return LaneDotnet.Read(Discovery.EnvironmentDiscovery.Find(config, source![LaneSource.Prefix.Length..].Trim()).Path);
+        }
+
+        if (context.Environment == null || repoPath != defaultRepoPath || context.EnvironmentRepos?.ContainsKey(repo) != true)
+        {
+            return null;
+        }
+
+        return LaneDotnet.Read(context.Checkout);
     }
 
     /// <summary>
