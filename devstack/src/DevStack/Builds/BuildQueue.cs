@@ -2208,19 +2208,45 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
     ///     The environment of a step's process: the step's own, and for a test run the job, its owner and session, which
     ///     Invoke-OctoTestRun records in the docker test lock and its queue ticket, so an overdue holder names who ends it and how.
     /// </summary>
-    private static IReadOnlyDictionary<string, string?> LaunchEnvironment(BuildJob job, StepRun step)
+    private IReadOnlyDictionary<string, string?> LaunchEnvironment(BuildJob job, StepRun step)
     {
+        // AB#9580: a lane with its own .NET SDK (lane_dotnet) builds and tests with it; every other job keeps the daemon's.
+        var env = LaneDotnetOf(job) is { } dotnet
+            ? dotnet.Apply(step.Spec.Environment, System.Environment.GetEnvironmentVariable("PATH"))
+            : step.Spec.Environment;
         if (step.Spec.Kind != BuildKind.Test)
         {
-            return step.Spec.Environment;
+            return env;
         }
 
-        return new Dictionary<string, string?>(step.Spec.Environment)
+        return new Dictionary<string, string?>(env)
         {
             ["OCTO_DEVSTACK_JOB"] = job.Id,
             ["OCTO_DEVSTACK_OWNER"] = job.Request.Owner,
             ["OCTO_DEVSTACK_SESSION"] = job.Request.Session
         };
+    }
+
+    /// <summary>
+    ///     The .NET setting of the lane a job runs in (its folder's <see cref="LaneDotnet"/> file), null for a job outside a lane or
+    ///     a lane without one. An unusable setting throws, so the step fails instead of building with the daemon's SDK.
+    /// </summary>
+    private LaneDotnet? LaneDotnetOf(BuildJob job)
+    {
+        var folder = job.Planned.EnvironmentPath;
+        if (folder == null && (job.Request.Environment ?? job.Planned.Environment) is { Length: > 0 } lane)
+        {
+            try
+            {
+                folder = EnvironmentDiscovery.Find(_store.Load(), lane).Path;
+            }
+            catch (InvalidOperationException)
+            {
+                return null; // the lane is gone: nothing of it to apply
+            }
+        }
+
+        return LaneDotnet.Read(folder);
     }
 
     /// <summary>
