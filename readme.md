@@ -206,8 +206,10 @@ Pages mirror `https://meshmakers.github.io/construction-kit-libraries-build/`, n
 byte, ascending, with `octo-ckc -c Publish -f <file> -c LocalFileSystemCatalog -lcr <lane>/.octo/local-catalog` (index
 updated). Only published versions are copied; a local catalog without a version of that major gets nothing. An
 unreachable mirror is a warning and changes nothing; a failed publish prints a warning with the exact command. octo-ckc
-is the lane's `octo-construction-kit-engine/bin/DebugL/net10.0/publish/octo-ckc` (in a feature environment without the
+is the lane's `octo-construction-kit-engine/bin/DebugL/<net10.0 or net11.0>/publish/octo-ckc` (the newest published build; AB#9580; in a feature environment without the
 engine: the base lane's), else the one on `PATH` (`-ckc`).
+
+`Start-Octo` and the profile (octo-cli path) read the services' target framework folder from `OCTO_PUBLISH_TFM` (default `net10.0`; AB#9580), so a lane that builds for .NET 11 sets `OCTO_PUBLISH_TFM=net11.0`.
 The logic is the script block of `octo-pipeline-templates/templates/steps/ck-sync-intermediate-versions.yml` (the same
 rule the r* tag builds use to fill the public catalog), vendored verbatim as `modules/scripts/Sync-CkIntermediateVersions.ps1`;
 `tests/CkIntermediateSync.Tests.ps1` checks the copy when a templates checkout is found (`OCTO_PIPELINE_TEMPLATES_PATH`).

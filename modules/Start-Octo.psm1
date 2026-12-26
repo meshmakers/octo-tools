@@ -250,7 +250,8 @@ Use this function to selectively start OctoMesh services based on your requireme
     
     $logDir = "logFiles"
     $jobs = New-Object System.Collections.ArrayList
-    $publishVersion = "net10.0"
+    # Target framework folder of the services (AB#9580): OCTO_PUBLISH_TFM overrides, default is today's net10.0.
+    $publishVersion = if ($env:OCTO_PUBLISH_TFM) { $env:OCTO_PUBLISH_TFM } else { "net10.0" }
 
     if (!(Test-Path $rootPath)) {
         Write-Error "Root path $rootPath does not exist"
