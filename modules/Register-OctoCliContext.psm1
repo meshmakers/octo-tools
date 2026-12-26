@@ -110,9 +110,34 @@ function Register-OctoCliContext {
         return
     }
     $ok = -not ($results | Where-Object { -not $_.Data.success })
-    Write-OctoJson -Command 'Register-OctoCliContext' -Data (New-OctoActionResult -Success $ok -ExitCode ($results | ForEach-Object { $_.Data.exitCode } | Where-Object { $_ } | Select-Object -First 1) -Extra @{
-        contexts = @($results | ForEach-Object { [ordered]@{ tenantId = $_.TenantId; context = $_.ContextName; success = $_.Data.success; exitCode = $_.Data.exitCode } })
-    })
+    # AB#11764: every failed context carries its error, and the result names the first one (the devstack shows it).
+    $extra = @{
+        contexts = @($results | ForEach-Object {
+                $context = [ordered]@{ tenantId = $_.TenantId; context = $_.ContextName; success = $_.Data.success; exitCode = $_.Data.exitCode }
+                if ($_.Data.error) { $context.error = $_.Data.error }
+                $context
+            })
+    }
+    $firstError = $results | Where-Object { -not $_.Data.success -and $_.Data.error } | ForEach-Object { "$($_.TenantId): $($_.Data.error)" } | Select-Object -First 1
+    if ($firstError) { $extra.error = $firstError }
+    Write-OctoJson -Command 'Register-OctoCliContext' -Data (New-OctoActionResult -Success $ok -ExitCode ($results | ForEach-Object { $_.Data.exitCode } | Where-Object { $_ } | Select-Object -First 1) -Extra $extra)
+}
+
+function Get-OctoCliFailureText {
+    # AB#11764: one line for a failed octo-cli call under -Json - step, exit code and the line of its output that names
+    # the cause (the first line that reads like an error, else the last line), at most 300 characters. octo-cli prints
+    # no secret for AddContext or UseContext.
+    param([string]$Step, [int]$ExitCode, $Output)
+
+    $lines = @($Output | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+    $line = $lines | Where-Object { $_ -match '(?i)error|exception|fail|must install|not found|denied|refused|invalid|cannot|could not' } | Select-Object -First 1
+    if (-not $line) { $line = $lines | Select-Object -Last 1 }
+    $text = "octo-cli $Step failed (exit $ExitCode)"
+    if ($line) {
+        if ($line.Length -gt 300) { $line = $line.Substring(0, 297) + '...' }
+        $text += ": $line"
+    }
+    return $text
 }
 
 function Register-OctoCliContextForTenant {
@@ -178,15 +203,18 @@ function Register-OctoCliContextForTenant {
     }
 
     if ($Json) {
-        & octo-cli @addArgs | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            return [pscustomobject]@{ TenantId = $TenantId; ContextName = $contextName; Data = (New-OctoActionResult -Success $false -ExitCode $LASTEXITCODE -Extra @{ error = 'octo-cli AddContext failed' }) }
+        # AB#11764: keep octo-cli's output (stdout and stderr) so a failure names its cause instead of only the exit code.
+        $output = & octo-cli @addArgs 2>&1
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0) {
+            return [pscustomobject]@{ TenantId = $TenantId; ContextName = $contextName; Data = (New-OctoActionResult -Success $false -ExitCode $exitCode -Extra @{ error = (Get-OctoCliFailureText -Step 'AddContext' -ExitCode $exitCode -Output $output) }) }
         }
 
         if (-not $NoSwitch) {
-            & octo-cli -c UseContext -n $contextName | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                return [pscustomobject]@{ TenantId = $TenantId; ContextName = $contextName; Data = (New-OctoActionResult -Success $false -ExitCode $LASTEXITCODE -Extra @{ error = 'octo-cli UseContext failed' }) }
+            $output = & octo-cli -c UseContext -n $contextName 2>&1
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0) {
+                return [pscustomobject]@{ TenantId = $TenantId; ContextName = $contextName; Data = (New-OctoActionResult -Success $false -ExitCode $exitCode -Extra @{ error = (Get-OctoCliFailureText -Step 'UseContext' -ExitCode $exitCode -Output $output) }) }
             }
         }
 

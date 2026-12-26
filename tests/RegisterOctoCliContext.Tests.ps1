@@ -110,3 +110,41 @@ Describe 'several tenants in one call' {
         $doc.data.contexts.success | Should -Be $true, $false, $true
     }
 }
+
+Describe '-Json names why octo-cli failed (AB#11764)' {
+    BeforeAll {
+        # What the .NET host prints when the apphost finds no runtime it can use (exit 150), on stderr.
+        $script:HostMissing = {
+            Write-Output 'Octo Mesh Management Tool, Version 999.0.0.0'
+            Write-Error 'You must install or update .NET to run this application.' -ErrorAction Continue 2>&1
+            Write-Output "Framework: 'Microsoft.NETCore.App', version '10.0.0' (arm64)"
+            $global:LASTEXITCODE = 150
+        }
+    }
+    It 'a single tenant carries octo-cli''s error line and exit code in data.error' {
+        Install-CliMock $script:HostMissing
+        $doc = Register-OctoCliContext -Installation inst -TenantId t -NoSwitch -NoLogin -Json | ConvertFrom-Json
+        $doc.data.success | Should -BeFalse
+        $doc.data.exitCode | Should -Be 150
+        $doc.data.error | Should -Be 'octo-cli AddContext failed (exit 150): You must install or update .NET to run this application.'
+    }
+    It 'several tenants: every failed context has its error and data.error names the first' {
+        Install-CliMock { if ($args[0] -contains 'inst_b') { Write-Output 'Error: context file is locked'; $global:LASTEXITCODE = 4 } else { $global:LASTEXITCODE = 0 } }
+        $doc = Register-OctoCliContext -Installation inst -TenantId a, b -NoLogin -Json | ConvertFrom-Json
+        $doc.data.error | Should -Be 'b: octo-cli AddContext failed (exit 4): Error: context file is locked'
+        $doc.data.exitCode | Should -Be 4
+        ($doc.data.contexts | Where-Object context -EQ 'inst_b').error | Should -Be 'octo-cli AddContext failed (exit 4): Error: context file is locked'
+        ($doc.data.contexts | Where-Object context -EQ 'inst_a').PSObject.Properties.Name | Should -Not -Contain 'error'
+    }
+    It 'a failed UseContext names its step' {
+        Install-CliMock { if ($args[0] -contains 'UseContext') { Write-Output 'Context not found'; $global:LASTEXITCODE = 5 } else { $global:LASTEXITCODE = 0 } }
+        $doc = Register-OctoCliContext -Installation inst -TenantId t -NoLogin -Json | ConvertFrom-Json
+        $doc.data.error | Should -Be 'octo-cli UseContext failed (exit 5): Context not found'
+    }
+    It 'without an error-like line the last output line is shown, cut to 300 characters' {
+        $text = InModuleScope Register-OctoCliContext { Get-OctoCliFailureText -Step AddContext -ExitCode 1 -Output @('banner', ('x' * 400)) }
+        $text | Should -BeLike 'octo-cli AddContext failed (exit 1): xxx*...'
+        ($text -replace '^octo-cli AddContext failed \(exit 1\): ').Length | Should -Be 300
+        InModuleScope Register-OctoCliContext { Get-OctoCliFailureText -Step AddContext -ExitCode 1 -Output @() } | Should -Be 'octo-cli AddContext failed (exit 1)'
+    }
+}

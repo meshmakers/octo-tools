@@ -327,7 +327,7 @@ public sealed partial class SlotOperations : ISlotSetup
                     ? new SlotSetupStep(SlotSetupSteps.OctoCli, "done",
                         $"{registration.Notes[0]} Contexts {string.Join(", ", registration.Contexts)} (the active context was not changed).")
                     : new SlotSetupStep(SlotSetupSteps.OctoCli, "failed",
-                        $"Register-OctoCliContext failed: {PwshErrors.Summary(registration.OutputTail)}");
+                        $"Register-OctoCliContext failed: {registration.Error ?? PwshErrors.Summary(registration.OutputTail)}");
             });
         }
 
