@@ -41,7 +41,7 @@
     Default pages:https://meshmakers.github.io/construction-kit-libraries-build/.
 
 .PARAMETER ckc
-    octo-ckc executable. Default: <lane>/octo-construction-kit-engine/bin/DebugL/net10.0/publish/octo-ckc; in a
+    octo-ckc executable. Default: <lane>/octo-construction-kit-engine/bin/DebugL/<newest net*.0>/publish/octo-ckc; in a
     feature environment without the engine the same path in its base lane (.octo/environment.json "base"); else
     octo-ckc from PATH.
 
@@ -51,6 +51,24 @@
 .EXAMPLE
     Sync-OctoCkIntermediateVersions -repositoryPath ~/RiderProjects/meshmakers/main/octo-identity-services -WhatIf
 #>
+function Find-OctoCkcPublished {
+    <#
+    .SYNOPSIS
+        The published octo-ckc of a lane or base-lane root: octo-construction-kit-engine/bin/DebugL/<tfm>/publish/octo-ckc.
+        The target framework is not fixed (AB#9580: the engine moves from net10.0 to net11.0 inside a lane while the base lane
+        still holds net10.0): of the framework folders that hold a published octo-ckc the newest build wins. $null when none.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$root, [Parameter(Mandatory = $true)] [string]$exeName)
+    $debugL = Join-Path $root 'octo-construction-kit-engine/bin/DebugL'
+    if (-not (Test-Path -LiteralPath $debugL -PathType Container)) { return $null }
+    $found = @(Get-ChildItem -LiteralPath $debugL -Directory -Filter 'net*.0' -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName "publish/$exeName" } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Sort-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } -Descending)
+    if ($found.Count -gt 0) { return $found[0] }
+    return $null
+}
+
 function Sync-OctoCkIntermediateVersions {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -106,8 +124,7 @@ function Sync-OctoCkIntermediateVersions {
 
     if ([string]::IsNullOrWhiteSpace($ckc)) {
         $exeName = if ($IsWindows) { 'octo-ckc.exe' } else { 'octo-ckc' }
-        $relativeCkc = "octo-construction-kit-engine/bin/DebugL/net10.0/publish/$exeName"
-        $laneCkc = if ($laneRoot) { Join-Path $laneRoot $relativeCkc } else { $null }
+        $laneCkc = if ($laneRoot) { Find-OctoCkcPublished -root $laneRoot -exeName $exeName } else { $null }
         # A feature environment without the engine uses its base lane's octo-ckc (manifest "base", relative to
         # the workspace root that holds <root>/wt-<env>) before falling back to PATH.
         $baseCkc = $null
@@ -117,7 +134,7 @@ function Sync-OctoCkIntermediateVersions {
                 $base = [string](Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).base
                 if ($base) {
                     $workspaceRoot = Split-Path -Parent ([IO.Path]::GetFullPath($laneRoot).TrimEnd('/', '\'))
-                    $baseCkc = Join-Path (Join-Path $workspaceRoot $base) $relativeCkc
+                    $baseCkc = Find-OctoCkcPublished -root (Join-Path $workspaceRoot $base) -exeName $exeName
                 }
             }
             catch { Write-Warning "Cannot read $manifestPath - no base-lane octo-ckc fallback: $_" }
