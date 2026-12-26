@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Meshmakers.Octo.DevStack.Builds;
 using Meshmakers.Octo.DevStack.Common;
 using Meshmakers.Octo.DevStack.Configuration;
@@ -48,7 +49,9 @@ public sealed record OctoCliRegistration(
     bool Success,
     IReadOnlyList<string> Notes,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? OutputTail);
+    string? OutputTail,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Error = null);
 
 /// <summary>service_env: the environment the daemon started a service with, secret values masked.</summary>
 public sealed record ServiceEnvResult(string Service, string Slot, int Pid, string Source, IReadOnlyDictionary<string, string?> EnvVars, string Note)
@@ -367,7 +370,81 @@ public sealed partial class SlotOperations(ConfigStore store, StackSupervisor su
                       "(device code) or pass login=true.");
         }
 
-        return new OctoCliRegistration(name, file, backup, replaced, contexts, success, notes, success ? null : PwshRunner.Tail(result.Output, 30));
+        return new OctoCliRegistration(name, file, backup, replaced, contexts, success, notes, success ? null : PwshRunner.Tail(result.Output, 30),
+            success ? null : DescribeRegistrationFailure(json, result.ExitCode, result.Output));
+    }
+
+    [GeneratedRegex(@"Framework: '(?<name>[^']+)', version '(?<version>[^']+)'")]
+    private static partial Regex DotnetHostFramework();
+
+    /// <summary>The first line the .NET host prints when an apphost finds no runtime it can use.</summary>
+    private const string DotnetHostMissing = "You must install or update .NET to run this application.";
+
+    /// <summary>
+    ///     AB#11764: why Register-OctoCliContext failed, in one line - the octo-cli exit code, the contexts it failed for and
+    ///     the error it reported (its -Json data.error, the per-context errors, a pwsh error record or the .NET host's message),
+    ///     never the last output line (the closing brace of the -Json document). Exit 150 (the .NET host found no runtime the
+    ///     apphost can use) gets the hint to check the DOTNET_ROOT octo-cli was started with. Null when pwsh printed no -Json
+    ///     result and no .NET host message: the caller then shows the first pwsh error record (<see cref="PwshErrors.Summary"/>).
+    /// </summary>
+    internal static string? DescribeRegistrationFailure(JsonObject? json, int exitCode, string output)
+    {
+        var data = json?["data"] as JsonObject;
+        var failed = (data?["contexts"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Where(c => BuildPlanner.Bool(c["success"]) == false)
+            .ToList();
+        var code = Int(data?["exitCode"]) ?? failed.Select(c => Int(c["exitCode"])).FirstOrDefault(c => c is not null and not 0) ??
+                   (exitCode != 0 ? exitCode : null);
+        var names = failed.Select(c => Text(c["context"]) ?? Text(c["tenantId"])).OfType<string>().ToList();
+        var error = Text(data?["error"]) ?? failed.Select(c => Text(c["error"])).FirstOrDefault(e => e != null) ?? PwshErrors.FirstError(output);
+        var lines = output.Replace("\r", "").Split('\n');
+        var hostMissing = lines.Any(l => l.Trim() == DotnetHostMissing) || error?.Contains(DotnetHostMissing, StringComparison.Ordinal) == true;
+        if (error == null && hostMissing)
+        {
+            error = DotnetHostMissing;
+        }
+
+        if (json == null && !hostMissing)
+        {
+            return null; // no -Json result (pwsh failed before it): the caller shows the error record, PwshErrors.Summary
+        }
+
+        var text = new StringBuilder(code is { } exit ? $"exit {exit}" : "failed");
+        if (names.Count > 0)
+        {
+            text.Append($" for {string.Join(", ", names)}");
+        }
+
+        if (error != null)
+        {
+            text.Append($": {error}");
+        }
+
+        if (hostMissing || code == 150)
+        {
+            var framework = DotnetHostFramework().Match(output);
+            text.Append(" (the .NET host found no runtime octo-cli can use" +
+                        (framework.Success ? $": {framework.Groups["name"].Value} {framework.Groups["version"].Value} is missing" : "") +
+                        "; check the DOTNET_ROOT pwsh hands to octo-cli - Homebrew's pwsh is a wrapper that sets DOTNET_ROOT to brew's dotnet, " +
+                        "which may hold no runtime of octo-cli's major version, AB#11764)");
+        }
+
+        return text.ToString();
+
+        static string? Text(JsonNode? node) =>
+            node is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s.Trim() : null;
+
+        // A non-zero exit code; 0, null and anything else are no code.
+        static int? Int(JsonNode? node)
+        {
+            if (node is not JsonValue v || v.GetValueKind() != JsonValueKind.Number || !v.TryGetValue<double>(out var number))
+            {
+                return null;
+            }
+
+            return number is 0 or > int.MaxValue or < int.MinValue ? null : (int)number;
+        }
     }
 
     /// <summary>

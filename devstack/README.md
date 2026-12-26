@@ -1315,6 +1315,16 @@ the client's 60 s still finish; a login script that was cancelled says so in its
 - A failed step's summary is the message of the first PowerShell error record of the step (e.g. "Register-OctoCliContext:
   The term 'octo-cli' is not recognized ..."), not the last, wrapped line of the output. That one means the daemon's own
   PATH lacks octo-cli - a daemon keeps the PATH of the shell it was started from; `setup_check` reports it with the fix.
+- A failed `octoCli` step (and a `login` that registers the contexts itself) names octo-cli's exit code, the contexts it
+  failed for and the error `Register-OctoCliContext -Json` reports (`data.error`, per context `contexts[].error`),
+  e.g. `Register-OctoCliContext failed: exit 150 for local-ab1_octosystem, local-ab1_meshtest: octosystem: octo-cli
+  AddContext failed (exit 150): You must install or update .NET to run this application. (the .NET host found no runtime
+  ...)` - never the closing brace of the -Json document (AB#11764). Exit 150 is the .NET host's "framework missing":
+  octo-cli (net10) was started with a DOTNET_ROOT that holds no .NET 10 runtime. Homebrew's `pwsh` is a wrapper script
+  that sets DOTNET_ROOT to brew's default dotnet for pwsh and everything it starts, whatever the daemon's DOTNET_ROOT is;
+  once brew's dotnet moves to a new major, octo-cli started from pwsh fails. A single DOTNET_ROOT cannot serve a pwsh
+  that needs the newer major and an octo-cli that needs the older one; the fix is on the machine (a pwsh that does not
+  depend on DOTNET_ROOT, or a dotnet root that holds both runtimes).
 - A failed step is a warning that names the call that repeats it (`stack_setup(owner, lane="ab1", steps=["login"])`);
   a step that needs it (`login` after `octoCli`, `overlay` after `login`) is `skipped`. A start that does not wait for
   health, or `slotOptions.autoSetup: false`, only names `stack_setup` in its notes.

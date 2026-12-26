@@ -286,6 +286,79 @@ public sealed partial class SlotSetupTests : IDisposable
     }
 
     [Fact]
+    public async Task A_failed_octo_cli_step_names_the_exit_code_the_contexts_and_the_dotnet_hosts_message_not_the_closing_brace()
+    {
+        // AB#11764 (2026-12-25, lanes ab11749/ab11771): octo-cli exited 150 under the daemon (Homebrew's pwsh set a DOTNET_ROOT
+        // without .NET 10); the -Json document of the older cmdlet had no error text and the summary was "}".
+        var setup = Create();
+        _fake.Build = (_, _, _) => Task.FromResult(new PwshResult(0,
+            "You must install or update .NET to run this application.\n\n" +
+            "App: /x/octo-cli/bin/DebugL/net10.0/osx-arm64/octo-cli\nArchitecture: arm64\n" +
+            "Framework: 'Microsoft.NETCore.App', version '10.0.0' (arm64)\n.NET location: /opt/homebrew/Cellar/dotnet/11.0.101/libexec\n" +
+            "{\n  \"schemaVersion\": 1,\n  \"command\": \"Register-OctoCliContext\",\n  \"data\": {\n    \"success\": false,\n    \"exitCode\": 150,\n" +
+            "    \"contexts\": [\n      { \"tenantId\": \"octosystem\", \"context\": \"local-ab1-one_octosystem\", \"success\": false, \"exitCode\": 150 },\n" +
+            "      { \"tenantId\": \"meshtest\", \"context\": \"local-ab1-one_meshtest\", \"success\": false, \"exitCode\": 150 }\n    ]\n  }\n}\n",
+            false, false));
+
+        var result = await setup.Ops.SetupAsync("agent-1", Lane, null, ["octoCli"], [], false, Ct);
+
+        var step = result.Steps.Single();
+        step.Status.Should().Be("failed");
+        step.Summary.Should().StartWith("Register-OctoCliContext failed: exit 150 for local-ab1-one_octosystem, local-ab1-one_meshtest: " +
+                                        "You must install or update .NET to run this application.")
+            .And.Contain("Microsoft.NETCore.App 10.0.0 is missing").And.Contain("DOTNET_ROOT").And.NotEndWith("}");
+        result.Warnings.Single().Should().Contain("exit 150");
+    }
+
+    [Fact]
+    public async Task A_failed_octo_cli_step_shows_the_error_the_cmdlet_reports_and_so_does_the_login_step()
+    {
+        var setup = Create();
+        _fake.Build = (_, _, _) => Task.FromResult(new PwshResult(0,
+            """
+            {
+              "schemaVersion": 1,
+              "command": "Register-OctoCliContext",
+              "data": {
+                "success": false,
+                "exitCode": 4,
+                "error": "meshtest: octo-cli AddContext failed (exit 4): Error: context file is locked",
+                "contexts": [
+                  { "tenantId": "octosystem", "context": "local-ab1-one_octosystem", "success": true, "exitCode": 0 },
+                  { "tenantId": "meshtest", "context": "local-ab1-one_meshtest", "success": false, "exitCode": 4, "error": "octo-cli AddContext failed (exit 4): Error: context file is locked" }
+                ]
+              }
+            }
+            """, false, false));
+
+        var result = await setup.Ops.SetupAsync("agent-1", Lane, null, ["octoCli"], [], false, Ct);
+
+        result.Steps.Single().Summary.Should().Be("Register-OctoCliContext failed: exit 4 for local-ab1-one_meshtest: " +
+                                                  "meshtest: octo-cli AddContext failed (exit 4): Error: context file is locked");
+    }
+
+    [Theory]
+    [InlineData("""{"schemaVersion":1,"command":"Register-OctoCliContext","data":{"success":false,"exitCode":3,"error":"octo-cli AddContext failed (exit 3): boom"}}""", 0,
+        "exit 3: octo-cli AddContext failed (exit 3): boom")]
+    [InlineData("""{"schemaVersion":1,"command":"Register-OctoCliContext","data":{"success":false,"exitCode":2}}""", 0, "exit 2")]
+    [InlineData("""{"schemaVersion":1,"command":"Register-OctoCliContext","data":{"success":true}}""", 1, "exit 1")]
+    [InlineData("no json at all", 1, null)]
+    public void The_registration_failure_is_described_from_the_json_result(string output, int exitCode, string? expected)
+    {
+        SlotOperations.DescribeRegistrationFailure(PwshRunner.ExtractOctoJson(output, "Register-OctoCliContext"), exitCode, output).Should().Be(expected);
+    }
+
+    [Fact]
+    public void Without_a_json_result_the_dotnet_hosts_message_is_still_described_with_the_hint()
+    {
+        const string output = "You must install or update .NET to run this application.\nFramework: 'Microsoft.NETCore.App', version '10.0.0' (arm64)\n";
+
+        SlotOperations.DescribeRegistrationFailure(null, 150, output).Should()
+            .StartWith("exit 150: You must install or update .NET to run this application. (the .NET host found no runtime octo-cli can use: " +
+                       "Microsoft.NETCore.App 10.0.0 is missing");
+    }
+
+    [Fact]
     public async Task Stack_setup_refuses_unknown_steps_the_shared_stack_and_a_caller_without_the_lease()
     {
         var setup = Create();

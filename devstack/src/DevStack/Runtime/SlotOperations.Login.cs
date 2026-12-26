@@ -118,7 +118,7 @@ public sealed partial class SlotOperations
             notes.Add(registration.Notes[0]);
             if (!registration.Success)
             {
-                notes.Add("Registering the octo-cli contexts failed; nothing else was done.");
+                notes.Add($"Registering the octo-cli contexts failed ({registration.Error ?? "no error reported"}); nothing else was done.");
                 return new SlotLoginResult(target.Slot.Name, clientId, secretFile, false, false, [], ShellLines(clientId, secretFile), notes, registration.OutputTail);
             }
         }
