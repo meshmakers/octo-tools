@@ -327,6 +327,45 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
             "logon task does not read ~/.zshrc or ~/.bashrc); then run setup_check again - no daemon restart needed");
     }
 
+    /// <summary>
+    ///     One item per lane with its own .NET SDK (lane_dotnet, AB#9580): ok with its root and SDKs, fail when the setting
+    ///     cannot be used (such a lane's builds fail instead of falling back to the daemon's SDK).
+    /// </summary>
+    internal static IEnumerable<SetupItem> LaneDotnetItems(IEnumerable<Discovery.EnvironmentInfo> lanes)
+    {
+        foreach (var lane in lanes.Where(l => l.Problem == null).OrderBy(l => l.Name, StringComparer.Ordinal))
+        {
+            Configuration.LaneDotnet? dotnet = null;
+            string? problem = null;
+            try
+            {
+                dotnet = Configuration.LaneDotnet.Read(lane.Path);
+            }
+            catch (InvalidOperationException e)
+            {
+                problem = e.Message;
+            }
+
+            if (problem != null)
+            {
+                yield return new SetupItem($".NET SDK of lane {lane.Name}", "fail", problem,
+                    $"lane_dotnet(owner, lane=\"{lane.Name}\", dotnetRoot=..., targetFramework=...) again, or clear=true");
+                continue;
+            }
+
+            if (dotnet == null)
+            {
+                continue;
+            }
+
+            var detail = dotnet.DotnetRoot is { } root
+                ? $"{root} (SDKs {string.Join(", ", Configuration.LaneDotnet.Sdks(root))})"
+                : "the daemon's dotnet";
+            yield return new SetupItem($".NET SDK of lane {lane.Name}", "ok",
+                detail + (dotnet.TargetFramework is { } tfm ? $", services of its repos from {tfm}" : ""), null);
+        }
+    }
+
     public async Task<SetupReport> RunAsync()
     {
         var items = new List<SetupItem>();
@@ -397,6 +436,15 @@ public sealed class SetupCheck(ConfigStore store, SetupProbes probes, Func<Persi
         items.Add(sdks is { ExitCode: 0 } s && s.Output.Split('\n').Any(l => l.TrimStart().StartsWith("10.", StringComparison.Ordinal))
             ? new SetupItem(".NET SDK", "ok", "a .NET 10 SDK is installed", null)
             : new SetupItem(".NET SDK", "fail", "no .NET 10 SDK (dotnet --list-sdks)", "install the .NET 10 SDK"));
+        // AB#9580: the daemon's SDK above is what every lane without lane_dotnet uses; a lane with its own SDK is checked here.
+        try
+        {
+            items.AddRange(LaneDotnetItems(Discovery.EnvironmentDiscovery.Discover(config)));
+        }
+        catch (InvalidOperationException)
+        {
+            // No workspace to look for lanes in: the base lane item above says why.
+        }
 
         items.Add(probes.Platform switch
         {

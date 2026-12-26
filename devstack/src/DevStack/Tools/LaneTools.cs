@@ -81,6 +81,27 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
             return await environments.AddRepoAsync(owner, lane, repo, path, role, addAffected, inPlace, token);
         }, cancellationToken, new { repo, path, role, addAffected, inPlace });
 
+    [McpServerTool(Name = "lane_dotnet")]
+    [Description("Gives a lane its own .NET SDK (AB#9580), e.g. for a move to a new .NET major while the other lanes stay on the daemon's: " +
+                 "dotnetRoot (absolute folder with the dotnet host and sdk/<version>, e.g. '/opt/homebrew/opt/dotnet/libexec') goes first on the " +
+                 "PATH of the lane's build steps, test runs and the services of its own repos, with DOTNET_ROOT set to it and the variables that " +
+                 "pin MSBuild to another SDK removed; targetFramework (e.g. 'net11.0') is the build output folder those services run from. Each " +
+                 "is optional and kept when left out; clear=true goes back to the daemon's SDK and targetFramework. Nothing changes for the base " +
+                 "lane, other lanes or the shared stack's other services. Applies from the lane's next build step, test run or service start. " +
+                 "Only the lane's owner. lane_list shows the setting (dotnet).")]
+    public Task<LaneDotnetResult> Dotnet(
+        [Description(StackTools.OwnerDescription)] string owner,
+        [Description(LaneName)] string lane,
+        [Description("Absolute dotnet root with the SDK the lane builds with, e.g. '/opt/homebrew/opt/dotnet/libexec'.")] string? dotnetRoot = null,
+        [Description("Target framework of the lane's own build output, e.g. 'net11.0' (default: the config's targetFramework).")] string? targetFramework = null,
+        [Description("Remove the lane's setting: back to the daemon's SDK and targetFramework.")] bool clear = false,
+        [Description(StackTools.SessionDescription)] string? session = null) =>
+        ToolGuard.Run(() =>
+        {
+            using var caller = StackTools.Caller(session, owner, lane);
+            return Task.FromResult(environments.SetDotnet(owner, lane, dotnetRoot, targetFramework, clear));
+        });
+
     [McpServerTool(Name = "lane_sync")]
     [Description("Refreshes a lane's snapshot of the base lane's packages and catalogs with octo-tools Sync-OctoEnvironment (packages the lane " +
                  "built win) - after a library change was merged and built into the base lane. Refused while a range/all build of the base lane " +
