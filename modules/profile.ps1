@@ -4,7 +4,8 @@ $modulePath = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $rootPath = Join-Path $modulePath "../../"
 $rootPath = Resolve-Path $rootPath
 $env:PSModulePath += "$([System.IO.Path]::PathSeparator)$modulePath"
-$publishVersion = "net10.0"
+# Target framework folder of the published octo-cli (AB#9580): OCTO_PUBLISH_TFM overrides, default is today's net10.0.
+$publishVersion = if ($env:OCTO_PUBLISH_TFM) { $env:OCTO_PUBLISH_TFM } else { "net10.0" }
 $usersFolderPath = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::UserProfile)
 $privateProfilePath = Join-Path $usersFolderPath ".pwsh/profile.ps1";
 

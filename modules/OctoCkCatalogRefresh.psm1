@@ -71,6 +71,24 @@ function Get-OctoCkRemoteCacheFiles {
     return @('public-github-catalog-cache.json', 'private-github-catalog-cache.json') | ForEach-Object { Join-Path $directory $_ }
 }
 
+function Find-OctoCkcPublished {
+    <#
+    .SYNOPSIS
+        The published octo-ckc of a lane or base-lane root: octo-construction-kit-engine/bin/DebugL/<tfm>/publish/octo-ckc.
+        The target framework is not fixed (AB#9580: the engine moves from net10.0 to net11.0 inside a lane while the base lane
+        still holds net10.0): of the framework folders that hold a published octo-ckc the newest build wins. $null when none.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$root, [Parameter(Mandatory = $true)] [string]$exeName)
+    $debugL = Join-Path $root 'octo-construction-kit-engine/bin/DebugL'
+    if (-not (Test-Path -LiteralPath $debugL -PathType Container)) { return $null }
+    $found = @(Get-ChildItem -LiteralPath $debugL -Directory -Filter 'net*.0' -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName "publish/$exeName" } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Sort-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } -Descending)
+    if ($found.Count -gt 0) { return $found[0] }
+    return $null
+}
+
 function Resolve-OctoCkc {
     <#
     .SYNOPSIS
@@ -79,9 +97,8 @@ function Resolve-OctoCkc {
     #>
     param([string]$laneRootPath = '')
     $exeName = if ($IsWindows) { 'octo-ckc.exe' } else { 'octo-ckc' }
-    $relative = "octo-construction-kit-engine/bin/DebugL/net10.0/publish/$exeName"
     if (-not [string]::IsNullOrWhiteSpace($laneRootPath)) {
-        $candidates = @((Join-Path $laneRootPath $relative))
+        $candidates = @($laneRootPath)
         $manifestPath = Join-Path $laneRootPath '.octo/environment.json'
         if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
             try {
@@ -89,12 +106,15 @@ function Resolve-OctoCkc {
                 $base = [string]$manifest.base
                 if ($base) {
                     $basePath = if ([IO.Path]::IsPathRooted($base)) { $base } else { Join-Path (Split-Path -Parent $laneRootPath) $base }
-                    $candidates += (Join-Path $basePath $relative)
+                    $candidates += $basePath
                 }
             }
             catch { Write-Verbose "Cannot read ${manifestPath}: $_" }
         }
-        foreach ($candidate in $candidates) { if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate } }
+        foreach ($candidateRoot in $candidates) {
+            $published = Find-OctoCkcPublished -root $candidateRoot -exeName $exeName
+            if ($published) { return $published }
+        }
     }
     $command = Get-Command octo-ckc -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) { return $command.Source }
