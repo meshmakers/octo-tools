@@ -153,6 +153,9 @@ If set to $true, the AI Service will be started if the octo-ai-services director
 .PARAMETER s3Store
 If set to $true (default) and the local S3 store of the kind cluster is installed and answers on its host port, the Bot Service starts with the S3 artifact store settings (provider, host endpoint, bucket, credential read from the cluster Secret, and the second endpoint under which CrateDB reaches the store). Without the store, or with $false, the bot keeps its file system artifact store. Nothing is printed of the credential. See kubernetes/README.md, "Local S3 store".
 
+.PARAMETER publishVersion
+Target framework folder of the services under bin/<configuration>/ (AB#9580). Defaults to net10.0; pass net11.0 once the services build for .NET 11.
+
 .PARAMETER aiWorker
 If set to $true, the standalone AI Worker (Remote agent-worker host, see #4130 Phase B) will be started if the octo-ai-services directory exists locally. Defaults to $false because the AI Service's default Subprocess mode (AiWorker:Mode=Subprocess) spawns the agent CLI directly without this host — only flip this on when you want to exercise the Remote agent-worker path locally.
 
@@ -187,6 +190,7 @@ Use this function to selectively start OctoMesh services based on your requireme
     param(
         [string]$branch = "",
         [Parameter()] [string]$configuration = "Release",
+        [Parameter()] [string]$publishVersion = "net10.0",
         [Parameter()] [string]$SystemDatabase = "OctoSystem",
         [Parameter()] [Boolean]$botService = $true,
         [Parameter()] [Boolean]$identityService = $true,
@@ -250,7 +254,6 @@ Use this function to selectively start OctoMesh services based on your requireme
     
     $logDir = "logFiles"
     $jobs = New-Object System.Collections.ArrayList
-    $publishVersion = "net10.0"
 
     if (!(Test-Path $rootPath)) {
         Write-Error "Root path $rootPath does not exist"
