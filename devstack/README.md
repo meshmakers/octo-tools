@@ -1325,6 +1325,13 @@ the client's 60 s still finish; a login script that was cancelled says so in its
   once brew's dotnet moves to a new major, octo-cli started from pwsh fails. A single DOTNET_ROOT cannot serve a pwsh
   that needs the newer major and an octo-cli that needs the older one; the fix is on the machine (a pwsh that does not
   depend on DOTNET_ROOT, or a dotnet root that holds both runtimes).
+  The daemon starts every pwsh (build steps, test runs, setup and probe runs, services with `command: pwsh`) without a
+  `DOTNET_ROOT` or `DOTNET_ROOT_<ARCH>` whose root does not hold pwsh's runtime (same major, at least the version of the
+  `pwsh.runtimeconfig.json` next to the pwsh its PATH finds): pwsh puts its own folder first on the PATH of everything it
+  starts, so a child that starts pwsh bypasses Homebrew's wrapper, and the test host of `dotnet test` on a .NET 10 SDK
+  hands its own root to its children - such a pwsh exited with 150 before it ran a line. A root that holds the runtime
+  stays (a lane's own .NET root), and nothing changes for a self-contained pwsh, a wrapper script or other programs
+  (`Common/PwshDotnetRoot.cs`).
 - A failed step is a warning that names the call that repeats it (`stack_setup(owner, lane="ab1", steps=["login"])`);
   a step that needs it (`login` after `octoCli`, `overlay` after `login`) is `skipped`. A start that does not wait for
   health, or `slotOptions.autoSetup: false`, only names `stack_setup` in its notes.

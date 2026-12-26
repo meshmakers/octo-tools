@@ -57,6 +57,8 @@ public sealed class DetachedBuildLauncher(Func<BuildLaunch, (string Program, IRe
             }
         }
 
+        PwshDotnetRoot.ApplyTo(psi.Environment, program); // the step's program behind the wrapper
+
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Could not start the build process.");
         return new LaunchedBuild(process.Id, ProcessTree.StartTime(process), process);
     }

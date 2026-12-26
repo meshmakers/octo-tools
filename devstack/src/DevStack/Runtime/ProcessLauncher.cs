@@ -83,6 +83,8 @@ public static class ProcessLauncher
                 psi.Environment[key] = value;
             }
         }
+
+        PwshDotnetRoot.ApplyTo(psi.Environment, plan.Command); // a service with command pwsh
     }
 
     /// <summary>Keeps the previous run's log as &lt;name&gt;.prev.log (Start-Octo deletes it).</summary>

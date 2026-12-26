@@ -52,6 +52,8 @@ internal static class TestProcess
             psi.ArgumentList.Add(arg);
         }
 
+        // Started straight from the test host, whose DOTNET_ROOT_<ARCH> would keep Homebrew's pwsh from its runtime.
+        Common.PwshDotnetRoot.ApplyTo(psi.Environment, psi.FileName);
         return psi;
     }
 
