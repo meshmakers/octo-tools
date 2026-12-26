@@ -649,10 +649,12 @@ public sealed class SlotTests : IDisposable
         var script = "function Register-OctoCliContext { [CmdletBinding()] param([string]$Installation, [switch]$IncludeReporting, [switch]$IncludeAi) " +
                      "\"reporting=$IncludeReporting ai=$IncludeAi\" }\n" +
                      SlotOperations.IncludePrelude(entry) + "Register-OctoCliContext -Installation 'x' @__include";
-        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(TestProcess.Pwsh)
+        var psi = new System.Diagnostics.ProcessStartInfo(TestProcess.Pwsh)
         {
             ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", script }, RedirectStandardOutput = true, RedirectStandardError = true
-        })!;
+        };
+        Common.PwshDotnetRoot.ApplyTo(psi.Environment, psi.FileName); // started straight from the test host, as TestProcess.Script
+        using var process = System.Diagnostics.Process.Start(psi)!;
         var output = await process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         var error = await process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
         await process.WaitForExitAsync(TestContext.Current.CancellationToken);

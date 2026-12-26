@@ -104,6 +104,8 @@ public static class PwshRunner
             }
         }
 
+        PwshDotnetRoot.ApplyTo(psi.Environment, psi.FileName); // no DOTNET_ROOT_<ARCH> for pwsh
+
         using var process = new Process { StartInfo = psi };
         var captured = new StringBuilder();
         StreamWriter? log = null;
