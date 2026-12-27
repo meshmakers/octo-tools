@@ -823,7 +823,7 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
 - **rerunFailed** reruns the failed tests of one job: the newest finished test run of the repository in that lane; only its
   projects with failed tests run, and a note names the job. Refused before a job exists when that run had no failed test
   (the refusal names an earlier run that had), when octo-devstack knows no such run, or while a run of the repository
-  waits or runs. A run in which no test ran is failed, never succeeded - with one exception (AB#11809): a run without
+  waits or runs. A run in which no test ran is failed, never succeeded - with one exception: a run without
   `project`, `filter` and `rerunFailed` of a repository that has no test project at all (the cmdlet's result says
   `noTestProject: true`, a JSON boolean) succeeds with `tests.noTestProject: true`, `tests.searched` (root and patterns),
   total 0 and the summary "no test project - build only, nothing tested"; the job file keeps it as `NoTestProject` and

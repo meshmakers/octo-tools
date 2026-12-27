@@ -2201,7 +2201,7 @@ function Format-OctoTestDuration {
     run with `dotnet test --project <csproj> ... -- --report-trx`, VSTest projects with `dotnet test <csproj>
     --logger trx`; the result names the runner of each project.
 
-    A repository without any test project (AB#11809: no csproj with <IsTestProject>true</IsTestProject> or a
+    A repository without any test project (no csproj with <IsTestProject>true</IsTestProject> or a
     Microsoft.NET.Test.Sdk reference, no Angular workspace with a test, lint or i18n:check script, no tests/*.Tests.ps1)
     is no error in a run without -project, -filter and -rerunFailed: the run succeeds with noTestProject = $true,
     totals of 0, no projects and `searched` naming what was looked for and where. It tests nothing; octo-devstack
@@ -2370,7 +2370,7 @@ function Invoke-OctoTestRun {
             @(Get-OctoPesterTestProjects -repositoryPath $target.RepoPath) + @(Get-OctoFrontendCheckProjects -repositoryPath $target.RepoPath)
         $noTestProject = $allProjects.Count -eq 0
         $noTestProjectText = "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference, no Angular workspace with a ""test"", ""lint"" or ""i18n:check"" script in its package.json, and no tests/*.Tests.ps1, below $($target.RepoPath))."
-        # AB#11809: only a run of the whole repository may find no test project; a selection that matches nothing stays a mistake.
+        # Only a run of the whole repository may find no test project; a selection that matches nothing stays a mistake.
         if ($noTestProject -and (@($project | Where-Object { $_ }).Count -gt 0 -or $filter -or $rerunFailed)) { throw $noTestProjectText }
         $selected = $allProjects
         if (@($project | Where-Object { $_ }).Count -gt 0) {
@@ -2381,7 +2381,7 @@ function Invoke-OctoTestRun {
     catch { & $fail $_.Exception.Message; return }
 
     if ($noTestProject) {
-        # AB#11809: a repository without any test project is no error for a run of the whole repository: it succeeds, tests
+        # A repository without any test project is no error for a run of the whole repository: it succeeds, tests
         # nothing and says so in a structured field (noTestProject) with what was searched - octo-devstack and the
         # verification record read that field, never the text.
         $searched = [ordered]@{

@@ -1466,7 +1466,7 @@ public sealed partial class BuildQueue : IBuildGuard
             var failedTests = tests.Sum(t => t.Failed ?? 0);
             if (success && NoTestProjectOf(data, tests, job.Request) is { } searched)
             {
-                // AB#11809: an unfiltered run of a repository without any test project succeeds and tests nothing; the
+                // An unfiltered run of a repository without any test project succeeds and tests nothing; the
                 // structured field (never this summary) tells octo-claude-pm's verification record.
                 job.SetNoTestProject(searched);
                 summary = NoTestProjectSummary;

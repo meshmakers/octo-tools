@@ -113,12 +113,12 @@ public sealed partial class BuildQueue
     internal static bool NoTestRan(IReadOnlyList<BuildTestProject> tests) =>
         tests.Count == 0 || (tests.All(t => t.Total != null) && tests.Sum(t => t.Total ?? 0) == 0);
 
-    /// <summary>The summary of a successful run of a repository without any test project (AB#11809).</summary>
+    /// <summary>The summary of a successful run of a repository without any test project.</summary>
     internal const string NoTestProjectSummary = "no test project - build only, nothing tested";
 
     /// <summary>
-    ///     AB#11809: what the cmdlet searched, when a successful test run is the one exception to "no test ran = never green"
-    ///     (AB#9808, AB#8832): the cmdlet's result says noTestProject true (a JSON boolean, not text), it lists no test
+    ///     What the cmdlet searched, when a successful test run is the one exception to "no test ran = never green":
+    ///     the cmdlet's result says noTestProject true (a JSON boolean, not text), it lists no test
     ///     project and counts no test, and the request ran the whole repository - no project list, no filter, no rerun of
     ///     failed tests. Everything else (a filter that matched nothing, a rerun without failed tests, an older octo-tools
     ///     without the field) returns null and stays a failed run.

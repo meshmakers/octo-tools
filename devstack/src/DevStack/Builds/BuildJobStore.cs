@@ -51,14 +51,14 @@ internal sealed class JobRecord
     public List<BuildTestProject>? Tests { get; set; }
 
     /// <summary>
-    ///     AB#11809: true when the finished test run was an unfiltered run of a repository without any test project (it
+    ///     True when the finished test run was an unfiltered run of a repository without any test project (it
     ///     succeeded and tested nothing); null on every other job. octo-claude-pm's verification record compares it with
     ///     the API's tests.noTestProject.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? NoTestProject { get; set; }
 
-    /// <summary>AB#11809: what the cmdlet searched for, when <see cref="NoTestProject"/> is true.</summary>
+    /// <summary>What the cmdlet searched for, when <see cref="NoTestProject"/> is true.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public BuildNoTestProjectSearch? NoTestProjectSearched { get; set; }
 

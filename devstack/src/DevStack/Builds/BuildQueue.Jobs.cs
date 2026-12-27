@@ -481,7 +481,7 @@ public sealed partial class BuildQueue
         }
 
         /// <summary>
-        ///     AB#11809: the finished test run was an unfiltered run of a repository without any test project; it succeeded and
+        ///     The finished test run was an unfiltered run of a repository without any test project; it succeeded and
         ///     tested nothing. Set only by the daemon from the cmdlet's structured field; kept in the job file.
         /// </summary>
         public void SetNoTestProject(BuildNoTestProjectSearch searched)
@@ -656,7 +656,7 @@ public sealed partial class BuildQueue
                 Stopped = record.StoppedNames.Count > 0 ? new StoppedForBuild(record.StoppedNames, record.StoppedOverrides) : StoppedForBuild.None,
                 _success = record.Success, _outcome = record.Outcome, _phase = record.Phase, _outputTail = record.OutputTail,
                 _errorCount = record.ErrorCount, _warningCount = record.WarningCount, _tests = record.Tests,
-                // AB#11809: both fields or none - a hand-edited file with only one of them restores no claim
+                // Both fields or none - a hand-edited file with only one of them restores no claim
                 _noTestProject = record.NoTestProject == true ? record.NoTestProjectSearched : null
             };
             job._stopped.AddRange(record.StoppedNames);

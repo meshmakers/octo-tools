@@ -1897,7 +1897,7 @@ Describe 'Invoke-OctoTestRun' {
             (Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-sample-services -project Nope -Json -ErrorAction SilentlyContinue)).data.error | Should -Match "Test project 'Nope' not found"
         }
 
-        It 'reports a repository without test projects as noTestProject on a whole run, testing nothing (AB#11809)' {
+        It 'reports a repository without test projects as noTestProject on a whole run, testing nothing' {
             New-TestCsproj (Join-Path $ws.Main 'octo-plain/src/Plain') 'Plain'
             $events = Join-Path $TestDrive 'events/no-test-project.jsonl'
             if (Test-Path $events) { Remove-Item $events }
@@ -1917,7 +1917,7 @@ Describe 'Invoke-OctoTestRun' {
             $done[0].noTestProject | Should -BeTrue
         }
 
-        It 'keeps a repository without test projects a preflight error with -project, -filter or -rerunFailed (AB#11809 abuse case 2)' {
+        It 'keeps a repository without test projects a preflight error with -project, -filter or -rerunFailed (abuse case 2)' {
             New-TestCsproj (Join-Path $ws.Main 'octo-plain/src/Plain') 'Plain'
             foreach ($doc in @(
                     (Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-plain -filter 'FullyQualifiedName~Nothing' -Json -ErrorAction SilentlyContinue)),

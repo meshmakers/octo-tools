@@ -6,9 +6,9 @@ using Xunit;
 namespace Meshmakers.Octo.DevStack.Tests;
 
 /// <summary>
-///     AB#11809: a repository without any test project. An unfiltered run that the cmdlet reports with noTestProject true
+///     A repository without any test project. An unfiltered run that the cmdlet reports with noTestProject true
 ///     succeeds, tests nothing and carries tests.noTestProject in the job API and the job file; every other run in which no
-///     test ran stays a failure (AB#9808, AB#8832). The abuse cases of the work item: a selection that matches nothing never
+///     test ran stays a failure. The abuse cases: a selection that matches nothing never
 ///     becomes noTestProject, an octo-tools without the field never does, the field is a JSON boolean (never text), and a
 ///     result that lists projects or counts tests is not taken as one.
 /// </summary>
