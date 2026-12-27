@@ -1724,6 +1724,13 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
                 continue;
             }
 
+            // AB#11812: a lane build of octo-tools builds its devstack solution (Invoke-BuildEnvironment), though the repository
+            // root holds none - reported as skipped, lane_build said "0 repo(s) built" for a build that ran and passed.
+            if (spec.Kind == BuildKind.Env && BuildsDevStackSolution(plan))
+            {
+                continue;
+            }
+
             run.State = "skipped";
             run.Reason = "nothingToBuild";
             // Only a builder that ran and succeeded in this step built it (an excluded or failed one did not).
@@ -1734,6 +1741,10 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
                 ? $"built by {builder.Name} (its build.ps1 builds ../{plan.Name})"
                 : "no solution, project file or build.ps1 in the repository root: nothing was built";
         }
+
+        static bool BuildsDevStackSolution(PlanRepo repo) =>
+            string.Equals(repo.Name, "octo-tools", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(System.IO.Path.Combine(repo.Path, "devstack", "Octo.DevStack.sln"));
 
         static bool BuildsSibling(PlanRepo repo, string sibling)
         {

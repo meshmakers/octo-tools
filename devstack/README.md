@@ -1350,7 +1350,13 @@ the client's 60 s still finish; a login script that was cancelled says so in its
   starts, so a child that starts pwsh bypasses Homebrew's wrapper, and the test host of `dotnet test` on a .NET 10 SDK
   hands its own root to its children - such a pwsh exited with 150 before it ran a line. A root that holds the runtime
   stays (a lane's own .NET root), and nothing changes for a self-contained pwsh, a wrapper script or other programs
-  (`Common/PwshDotnetRoot.cs`).
+  (`Common/PwshDotnetRoot.cs`). What pwsh starts inherits the variable too (AB#11814): a dropped root that held runtimes
+  is replaced by the first usual install location (Homebrew's `opt/dotnet/libexec` first, then `/usr/local/share/dotnet`,
+  `/usr/share/dotnet`, `/usr/lib/dotnet`, `~/.dotnet`; on Windows `%ProgramFiles%\dotnet` and the user's) that holds
+  pwsh's runtime and a runtime of every major the dropped root held, at least its lowest version of that major; only when
+  none has them is it removed. Dropped alone, a daemon started by Homebrew's `dotnet@10` wrapper (which sets
+  `DOTNET_ROOT` to the dotnet@10 keg, whatever the LaunchAgent sets) ran pwsh without a root, pwsh took .NET 11 from the
+  machine's install location, and octo-cli (net10) failed there with 150 in `lane_remove` and `stack_setup`.
 - A failed step is a warning that names the call that repeats it (`stack_setup(owner, lane="ab1", steps=["login"])`);
   a step that needs it (`login` after `octoCli`, `overlay` after `login`) is `skipped`. A start that does not wait for
   health, or `slotOptions.autoSetup: false`, only names `stack_setup` in its notes.

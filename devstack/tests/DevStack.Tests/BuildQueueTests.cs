@@ -131,6 +131,37 @@ public sealed class BuildQueueTests : IDisposable
         failed.Repo("octo-frontend-libraries").Detail.Should().Contain("nothing was built");
     }
 
+    [Fact]
+    public void A_lane_build_of_octo_tools_that_built_its_devstack_solution_counts_as_built()
+    {
+        // AB#11812: no solution in the root of octo-tools, but Invoke-BuildEnvironment builds devstack/Octo.DevStack.sln in a lane.
+        var tools = _checkout.Repo("octo-tools");
+        File.Delete(Path.Combine(tools, "octo-tools.sln"));
+        Directory.CreateDirectory(Path.Combine(tools, "devstack"));
+        File.WriteAllText(Path.Combine(tools, "devstack", "Octo.DevStack.sln"), "");
+        StepSpec Spec(BuildKind kind) => new()
+        {
+            Kind = kind, Target = "t", Script = "s", HistoryLane = "", Timeout = TimeSpan.FromHours(1),
+            Repos = [new PlanRepo("octo-tools", "none", tools)]
+        };
+
+        var lane = new StepEvents();
+        lane.Repo("octo-tools").State = "done";
+        BuildQueue.MarkNothingBuilt(lane, Spec(BuildKind.Env));
+        lane.Repo("octo-tools").State.Should().Be("done", "the lane build built devstack/Octo.DevStack.sln");
+
+        var all = new StepEvents();
+        all.Repo("octo-tools").State = "done";
+        BuildQueue.MarkNothingBuilt(all, Spec(BuildKind.All));
+        all.Repo("octo-tools").Should().Match<RepoRun>(r => r.State == "skipped" && r.Reason == "nothingToBuild", "only a lane build builds the solution");
+
+        File.Delete(Path.Combine(tools, "devstack", "Octo.DevStack.sln"));
+        var without = new StepEvents();
+        without.Repo("octo-tools").State = "done";
+        BuildQueue.MarkNothingBuilt(without, Spec(BuildKind.Env));
+        without.Repo("octo-tools").State.Should().Be("skipped", "without the solution nothing was built");
+    }
+
     // ---------- job_status(waitSeconds) ----------
 
     [Fact]
