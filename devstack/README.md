@@ -825,7 +825,7 @@ kind `test` in `job_list`, cancelled with `job_cancel`, kept across a daemon res
   (the refusal names an earlier run that had), when octo-devstack knows no such run, or while a run of the repository
   waits or runs. A run in which no test ran is failed, never succeeded - with one exception: a run without
   `project`, `filter` and `rerunFailed` of a repository that has no test project and no other tests at all (Python, `*.test.*`/`*.spec.*`
-  files, `.octo-test-providers.json` make the cmdlet refuse the run; its result says
+  files, `*test*.sh` scripts, any file below a `test`, `tests`, `__tests__` or `spec` folder, `.octo-test-providers.json` make the cmdlet refuse the run; its result says
   `noTestProject: true`, a JSON boolean) succeeds with `tests.noTestProject: true`, `tests.searched` (root and patterns),
   total 0 and the summary "no test project - build only, nothing tested"; the job file keeps it as `NoTestProject` and
   `NoTestProjectSearched`. octo-claude-pm's `verify_record.py … devstack --no-tests` reads that field (never the summary)

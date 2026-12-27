@@ -1938,6 +1938,37 @@ Describe 'Invoke-OctoTestRun' {
             $script:Calls.Count | Should -Be 0
         }
 
+        It 'keeps a repository with only render-test scripts a preflight error, never noTestProject' {
+            # shaped like octo-helm-pro and octo-helm-core: charts with src/<chart>/tests/render-tests.sh and devops-build/tests/*-tests.sh
+            foreach ($file in @('src/octo-mesh-pro/tests/render-tests.sh', 'devops-build/tests/operator-tests.sh', 'devops-build/tests/README.md',
+                    'charts/x/test/values.yaml', 'web/__tests__/a.js', 'Spec/fixture.yaml', 'scripts/run-smoke-test.sh')) {
+                $repoPath = Join-Path $ws.Main 'octo-helmlike'
+                if (Test-Path $repoPath) { Remove-Item $repoPath -Recurse -Force }
+                New-TestCsproj (Join-Path $repoPath 'src/Plain') 'Plain'
+                $full = Join-Path $repoPath $file
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+                Set-Content -LiteralPath $full -Value 'x'
+                InModuleScope OctoTests -Parameters @{ repoPath = $repoPath; file = $file } { @(Get-OctoOtherTestMarkers -repositoryPath $repoPath) | Should -Be @($file) }
+                $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-helmlike -Json -ErrorAction SilentlyContinue)
+                $doc.data.success | Should -BeFalse -Because $file
+                $doc.data.failedStep | Should -Be 'preflight' -Because $file
+                $doc.data.error | Should -Match ([regex]::Escape($file)) -Because $file
+                $doc.data.PSObject.Properties['noTestProject'] | Should -BeNullOrEmpty -Because $file
+            }
+            $script:Calls.Count | Should -Be 0
+        }
+
+        It 'does not count folders or scripts that only resemble test names' {
+            $repoPath = Join-Path $ws.Main 'octo-plain3'
+            New-TestCsproj (Join-Path $repoPath 'src/Plain') 'Plain'
+            foreach ($file in @('src/Testing/a.cs', 'src/specs/a.txt', 'contest/a.txt', 'build.sh', 'tests.yaml', 'src/Test.Helpers/a.cs')) {
+                $full = Join-Path $repoPath $file
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+                Set-Content -LiteralPath $full -Value 'x'
+            }
+            InModuleScope OctoTests -Parameters @{ repoPath = $repoPath } { @(Get-OctoOtherTestMarkers -repositoryPath $repoPath).Count | Should -Be 0 }
+        }
+
         It 'ignores test-like files in node_modules, bin, obj, dist and .git' {
             $repoPath = Join-Path $ws.Main 'octo-plain2'
             New-TestCsproj (Join-Path $repoPath 'src/Plain') 'Plain'

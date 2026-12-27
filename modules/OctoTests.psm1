@@ -1299,13 +1299,15 @@ function Get-OctoOtherTestMarkers {
     <#
         Files below a repository that show it has tests this cmdlet cannot run: a .octo-test-providers.json, Python
         tests (test_*.py, *_test.py, conftest.py), JavaScript/TypeScript spec files (*.test.*, *.spec.*), Go tests
-        (*_test.go) and Pester files outside tests/ (*.Tests.ps1). Folders .git, node_modules, bin, obj and dist are
-        skipped. Returns the relative paths, at most -limit of them. A repository with such a file is never reported
+        (*_test.go), Pester files outside tests/ (*.Tests.ps1), test scripts (any *test*.sh) and any file below a folder
+        named test, tests, __tests__ or spec (render-test scripts, fixtures). Folders .git, node_modules, bin, obj and dist
+        are skipped. Returns the relative paths, at most -limit of them. A repository with such a file is never reported
         as one without tests (noTestProject): it needs a run that tests it.
     #>
     param([Parameter(Mandatory = $true)] [string]$repositoryPath, [int]$limit = 5)
     $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($repositoryPath)))
     $skip = @('.git', 'node_modules', 'bin', 'obj', 'dist')
+    $testFolders = @('test', 'tests', '__tests__', 'spec')
     $found = [System.Collections.Generic.List[string]]::new()
     $pending = [System.Collections.Generic.Stack[string]]::new()
     $pending.Push($root)
@@ -1317,10 +1319,13 @@ function Get-OctoOtherTestMarkers {
                 continue
             }
             $name = $item.Name
-            if ($name -ieq '.octo-test-providers.json' -or $name -ieq 'conftest.py' -or $name -like 'test_*.py' -or
+            $relative = [IO.Path]::GetRelativePath($root, $item.FullName).Replace('\', '/')
+            $parents = @($relative -split '/' | Select-Object -SkipLast 1)
+            $inTestFolder = @($parents | Where-Object { $testFolders -contains $_.ToLowerInvariant() }).Count -gt 0
+            if ($inTestFolder -or $name -like '*test*.sh' -or $name -ieq '.octo-test-providers.json' -or $name -ieq 'conftest.py' -or $name -like 'test_*.py' -or
                 $name -like '*_test.py' -or $name -like '*_test.go' -or $name -like '*.test.*' -or $name -like '*.spec.*' -or
                 $name -like '*.Tests.ps1') {
-                $found.Add([IO.Path]::GetRelativePath($root, $item.FullName).Replace('\', '/'))
+                $found.Add($relative)
                 if ($found.Count -ge $limit) { break }
             }
         }
