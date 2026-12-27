@@ -23,8 +23,10 @@ $script:LanesLayoutBase = 'branches/main'
 $script:BaseSettingName = 'OCTO_ENVIRONMENT_BASE'
 $script:CatalogFolders = @('local-catalog', 'local-blueprint-catalog')
 $script:IgnoredSyncFiles = @('.catalog-index.lock', '.DS_Store')
-# Developer tools that live next to the lanes (<rootPath>/<repo>), not in the base lane; never built here.
-$script:ToolRepos = @('octo-tools', 'octo-devstack')
+# Developer tools, never built here: octo-tools and octo-devstack live next to the lanes (<rootPath>/<repo>), not in the
+# base lane; octo-claude-pm (an agent plugin, nothing to build) lies in the base lane. The same list as the daemon's
+# LaneRepositories.DeveloperTools.
+$script:ToolRepos = @('octo-tools', 'octo-devstack', 'octo-claude-pm')
 
 # ---------------------------------------------------------------------------------------------------------------
 # Paths, names, manifest
@@ -3424,14 +3426,22 @@ function Invoke-BuildEnvironment {
     try { $order = @(Get-OctoBuildOrder -branchRootPath $environmentPath -excludeFrontend $false -excludeAdditional $false -additionalRepos $external) }
     catch { & $fail $_.Exception.Message; return }
     if ($order.Count -eq 0) {
-        # Nothing to build is a result only when the manifest names nothing but tools; a repository whose worktree is
-        # gone (deleted, moved) must not turn into "only developer tools".
-        $missing = @($manifest['repos'] | Where-Object { -not (Test-OctoEnvironmentToolRepo -repo $_['name']) } | ForEach-Object { [string]$_['name'] })
+        # Nothing to build is a result only when no repository's worktree is gone: one that was deleted or moved must not
+        # turn into "nothing to build". A repository whose worktree is there but that has no build target is no failure;
+        # the note names it.
+        $others = @($manifest['repos'] | Where-Object { -not (Test-OctoEnvironmentToolRepo -repo $_['name']) })
+        $missing = @($others | Where-Object {
+                $folder = if ($_['path']) { [string]$_['path'] } else { Join-Path $environmentPath ([string]$_['name']) }
+                -not (Test-Path -LiteralPath $folder -PathType Container)
+            } | ForEach-Object { [string]$_['name'] })
         if ($missing.Count -gt 0) { & $fail "Environment $env holds no repository to build: the worktree(s) of $($missing -join ', ') are missing in $environmentPath."; return }
-        if ($toolRepos.Count -eq 0) { & $fail "Environment $env holds no repository."; return }
-        # Only developer tools: nothing to build is a result, not a failure.
+        if ($toolRepos.Count -eq 0 -and $others.Count -eq 0) { & $fail "Environment $env holds no repository."; return }
+        # Only developer tools and repositories without a build target: nothing to build is a result, not a failure.
         $global:LASTEXITCODE = 0
         $note = "Environment $env holds only developer tools ($($toolRepos -join ', ')) - nothing to build."
+        if ($others.Count -gt 0) {
+            $note = "Environment $env holds nothing to build: $(@(@($toolRepos | ForEach-Object { "$_ (developer tool)" }) + @($others | ForEach-Object { "$($_['name']) (no build target)" })) -join ', ')."
+        }
         if ($EventsFile -and -not $DryRun) {
             Write-OctoBuildEvent -Path $EventsFile -Command 'Invoke-BuildEnvironment' -Event 'plan' -Data ([ordered]@{ repos = @(); count = 0 })
             Write-OctoBuildEvent -Path $EventsFile -Command 'Invoke-BuildEnvironment' -Event 'done' -Data ([ordered]@{ success = $true; failedRepo = $null; failedStep = $null; elapsedSeconds = 0 })

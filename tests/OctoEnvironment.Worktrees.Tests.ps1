@@ -372,6 +372,21 @@ Describe 'Developer tools next to the lanes in an environment (AB#8815)' {
         $doc.data.error | Should -Match 'worktree\(s\) of octo-sdk are missing'
     }
 
+    It 'octo-claude-pm in the base lane is a developer tool: a lane of octo-tools and octo-claude-pm has nothing to build, no missing worktree' {
+        New-FakeRepo $ws.Main 'octo-claude-pm' { param($r) New-Item -ItemType Directory -Force -Path (Join-Path $r 'src') | Out-Null; Set-Content -Path (Join-Path $r 'src/readme.txt') -Value 'plugin' } | Out-Null
+        $created = Get-Doc (New-OctoEnvironment -env 'env-p' -repos 'octo-tools,octo-claude-pm' -branchName 'feature/p' -Json)
+        $created.data.success | Should -BeTrue
+        @($created.data.toolRepos) | Should -Be @('octo-tools', 'octo-claude-pm')
+        Test-Path (Join-Path $ws.Root 'wt-env-p/octo-claude-pm/.git') | Should -BeTrue
+
+        $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-p' -repos 'octo-tools' -buildUnchanged -Json)
+
+        $doc.data.success | Should -BeTrue -Because $doc.data.error
+        $doc.data.error | Should -BeNullOrEmpty
+        @($doc.data.environment.toolRepos) | Should -Be @('octo-tools', 'octo-claude-pm')
+        $script:built.Count | Should -Be 0
+    }
+
     It 'a tool name is refused when it is no checkout next to the lanes' {
         Remove-Item (Join-Path $ws.Root 'octo-devstack') -Recurse -Force
         (Get-Doc (New-OctoEnvironment -env 'env-w' -repos octo-devstack -Json)).data.error | Should -Match "not a git checkout in .* or "
