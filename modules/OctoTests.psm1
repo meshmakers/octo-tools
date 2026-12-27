@@ -1295,6 +1295,39 @@ function Get-OctoPesterTestProjects {
         })
 }
 
+function Get-OctoOtherTestMarkers {
+    <#
+        Files below a repository that show it has tests this cmdlet cannot run: a .octo-test-providers.json, Python
+        tests (test_*.py, *_test.py, conftest.py), JavaScript/TypeScript spec files (*.test.*, *.spec.*), Go tests
+        (*_test.go) and Pester files outside tests/ (*.Tests.ps1). Folders .git, node_modules, bin, obj and dist are
+        skipped. Returns the relative paths, at most -limit of them. A repository with such a file is never reported
+        as one without tests (noTestProject): it needs a run that tests it.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$repositoryPath, [int]$limit = 5)
+    $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($repositoryPath)))
+    $skip = @('.git', 'node_modules', 'bin', 'obj', 'dist')
+    $found = [System.Collections.Generic.List[string]]::new()
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($root)
+    while ($pending.Count -gt 0 -and $found.Count -lt $limit) {
+        $folder = $pending.Pop()
+        foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
+            if ($item.PSIsContainer) {
+                if ($skip -notcontains $item.Name) { $pending.Push($item.FullName) }
+                continue
+            }
+            $name = $item.Name
+            if ($name -ieq '.octo-test-providers.json' -or $name -ieq 'conftest.py' -or $name -like 'test_*.py' -or
+                $name -like '*_test.py' -or $name -like '*_test.go' -or $name -like '*.test.*' -or $name -like '*.spec.*' -or
+                $name -like '*.Tests.ps1') {
+                $found.Add([IO.Path]::GetRelativePath($root, $item.FullName).Replace('\', '/'))
+                if ($found.Count -ge $limit) { break }
+            }
+        }
+    }
+    return @($found)
+}
+
 function Test-OctoPesterTestProject {
     param($project)
     return ($null -ne $project.PSObject.Properties['Kind'] -and $project.Kind -eq 'pester')
@@ -2202,8 +2235,9 @@ function Format-OctoTestDuration {
     --logger trx`; the result names the runner of each project.
 
     A repository without any test project (no csproj with <IsTestProject>true</IsTestProject> or a
-    Microsoft.NET.Test.Sdk reference, no Angular workspace with a test, lint or i18n:check script, no tests/*.Tests.ps1)
-    is no error in a run without -project, -filter and -rerunFailed: the run succeeds with noTestProject = $true,
+    Microsoft.NET.Test.Sdk, TUnit, MSTest or xunit.v3 reference, no Angular workspace with a test, lint or i18n:check
+    script, no tests/*.Tests.ps1) and without other tests (Get-OctoOtherTestMarkers: .octo-test-providers.json, Python
+    tests, *.test.*/*.spec.* files, Go tests, Pester files elsewhere) is no error in a run without -project, -filter and -rerunFailed: the run succeeds with noTestProject = $true,
     totals of 0, no projects and `searched` naming what was looked for and where. It tests nothing; octo-devstack
     reports it as "no test project - build only, nothing tested". With -project, -filter or -rerunFailed a repository
     without test projects stays a preflight error (a selection that matches nothing is a mistake).
@@ -2369,7 +2403,15 @@ function Invoke-OctoTestRun {
         $allProjects = @(Get-OctoTestProjects -repositoryPath $target.RepoPath) + @(Get-OctoFrontendTestProjects -repositoryPath $target.RepoPath) +
             @(Get-OctoPesterTestProjects -repositoryPath $target.RepoPath) + @(Get-OctoFrontendCheckProjects -repositoryPath $target.RepoPath)
         $noTestProject = $allProjects.Count -eq 0
-        $noTestProjectText = "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference, no Angular workspace with a ""test"", ""lint"" or ""i18n:check"" script in its package.json, and no tests/*.Tests.ps1, below $($target.RepoPath))."
+        $noTestProjectText = "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk, TUnit, MSTest or xunit.v3 reference, no Angular workspace with a ""test"", ""lint"" or ""i18n:check"" script in its package.json, and no tests/*.Tests.ps1, below $($target.RepoPath))."
+        if ($noTestProject) {
+            # Tests this cmdlet cannot run (Python, spec files, declared test providers) are no "repository without tests":
+            # the run stays a preflight error, so octo-devstack never reports such a repository as tested-nothing-needed.
+            $other = @(Get-OctoOtherTestMarkers -repositoryPath $target.RepoPath)
+            if ($other.Count -gt 0) {
+                throw "$noTestProjectText But it holds tests this cmdlet cannot run ($($other -join ', ')): it is no repository without tests; test it with its own runner."
+            }
+        }
         # Only a run of the whole repository may find no test project; a selection that matches nothing stays a mistake.
         if ($noTestProject -and (@($project | Where-Object { $_ }).Count -gt 0 -or $filter -or $rerunFailed)) { throw $noTestProjectText }
         $selected = $allProjects
@@ -2387,9 +2429,10 @@ function Invoke-OctoTestRun {
         $searched = [ordered]@{
             root     = $target.RepoPath
             patterns = @(
-                '*.csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference (also via Directory.Build.props)',
+                '*.csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk, TUnit, MSTest or xunit.v3 (Exe) reference (also via Directory.Build.props)',
                 'Angular workspace (angular.json) with a test, lint or i18n:check script in its package.json',
-                'tests/*.Tests.ps1 (Pester)')
+                'tests/*.Tests.ps1 (Pester)',
+                'no other tests: .octo-test-providers.json, test_*.py, *_test.py, conftest.py, *.test.*, *.spec.*, *_test.go, *.Tests.ps1 (outside .git, node_modules, bin, obj, dist)')
         }
         $global:LASTEXITCODE = 0
         if (-not $whatIf) {

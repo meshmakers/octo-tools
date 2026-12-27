@@ -1908,13 +1908,47 @@ Describe 'Invoke-OctoTestRun' {
             $doc.data.totals.total | Should -Be 0
             @($doc.data.projects).Count | Should -Be 0
             $doc.data.searched.root | Should -Be (Join-Path $ws.Main 'octo-plain')
-            @($doc.data.searched.patterns).Count | Should -Be 3
+            @($doc.data.searched.patterns).Count | Should -Be 4
             $doc.data.searched.patterns[0] | Should -Match 'IsTestProject'
             $script:Calls.Count | Should -Be 0
             $done = @(Get-Content $events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object event -EQ 'done')
             $done.Count | Should -Be 1
             $done[0].success | Should -BeTrue
             $done[0].noTestProject | Should -BeTrue
+        }
+
+        It 'keeps a repository whose only tests this cmdlet cannot run a preflight error, never noTestProject' {
+            # shaped like octo-claude-pm: Python unit tests, TypeScript test files and declared test providers, no csproj test project
+            foreach ($file in @('.octo-test-providers.json', 'skills/x/scripts/test_gate.py', 'scripts/a_test.py', 'conftest.py',
+                    'hooks/guard.test.ts', 'web/src/app.spec.ts', 'cmd/main_test.go', 'tools/Check.Tests.ps1')) {
+                $repoPath = Join-Path $ws.Main 'octo-pytests'
+                if (Test-Path $repoPath) { Remove-Item $repoPath -Recurse -Force }
+                New-TestCsproj (Join-Path $repoPath 'src/Plain') 'Plain'
+                $full = Join-Path $repoPath $file
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+                Set-Content -LiteralPath $full -Value 'x'
+                $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-pytests -Json -ErrorAction SilentlyContinue)
+                $doc.data.success | Should -BeFalse -Because $file
+                $doc.data.failedStep | Should -Be 'preflight' -Because $file
+                $doc.data.error | Should -Match 'tests this cmdlet cannot run' -Because $file
+                $doc.data.error | Should -Match ([regex]::Escape($file)) -Because $file
+                $doc.data.PSObject.Properties['noTestProject'] | Should -BeNullOrEmpty -Because $file
+            }
+            $global:LASTEXITCODE | Should -Be 1
+            $script:Calls.Count | Should -Be 0
+        }
+
+        It 'ignores test-like files in node_modules, bin, obj, dist and .git' {
+            $repoPath = Join-Path $ws.Main 'octo-plain2'
+            New-TestCsproj (Join-Path $repoPath 'src/Plain') 'Plain'
+            foreach ($file in @('node_modules/lib/a.spec.js', 'src/Plain/bin/x.test.dll', 'src/Plain/obj/test_x.py', 'dist/b.test.js', '.git/hooks/test_hook.py')) {
+                $full = Join-Path $repoPath $file
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
+                Set-Content -LiteralPath $full -Value 'x'
+            }
+            InModuleScope OctoTests -Parameters @{ repoPath = $repoPath } { @(Get-OctoOtherTestMarkers -repositoryPath $repoPath).Count | Should -Be 0 }
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-plain2 -lockPath $script:LockPath -Json)
+            $doc.data.noTestProject | Should -BeTrue
         }
 
         It 'keeps a repository without test projects a preflight error with -project, -filter or -rerunFailed (abuse case 2)' {
