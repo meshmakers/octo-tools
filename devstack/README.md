@@ -279,6 +279,17 @@ On Linux the unit has `KillMode=process` (systemd's default would end every stac
 (`~/Library/LaunchAgents/io.meshmakers.octo-devstack.plist`, `KeepAlive`, `AbandonProcessGroup`) and loads it with
 `launchctl bootstrap`. All of it is octo-tools PowerShell; this repository has no install script of its own.
 
+The plist and the unit take their environment from the installing shell, cleaned for a service that outlives that
+shell and later Homebrew upgrades: `PATH` without missing folders, and every versioned Homebrew keg folder
+(`<prefix>/Cellar/<formula>/<version>/...`) replaced by its stable `<prefix>/opt/<formula>/...` link, or left out when
+there is none; the `dotnet` that starts the daemon the same way. `DOTNET_ROOT` is never the shell's value as it is: it
+is left out when that `dotnet` finds a runtime the daemon targets (same major as its `runtimeconfig.json`, at least
+that version) by itself, else it is the root - among the shell's `DOTNET_ROOT` and the usual install locations - with
+the newest such runtime, and left out when none has one. A shell with `DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec`
+or a pwsh in `Cellar/powershell/7.6.9_1` therefore no longer ends up in the service definition. Changing the plist of
+a loaded LaunchAgent needs `launchctl bootout` and `bootstrap` (`kickstart -k` keeps the old environment); install the
+service again instead.
+
 While that service runs the daemon, `Start-OctoDevStackDaemon -Restart` restarts it through the service manager
 (`launchctl kickstart -k`, `systemctl --user restart`), never by starting a second daemon next to it. On macOS
 `Stop-OctoDevStackDaemon` refuses (launchd would start it again at once); `Uninstall-OctoDevStackDaemonService` stops it
