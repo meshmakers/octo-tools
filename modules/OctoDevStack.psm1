@@ -1033,7 +1033,8 @@ function Get-OctoDevStackSystemdUnitPath {
     return Join-Path $configHome "systemd/user/$script:ServiceName.service"
 }
 
-function Get-OctoDevStackSystemdUnit([string]$RepoPath, [string]$Dll, [string]$Url, [string]$ToolsPath, [string]$Dotnet, [string]$StatePath) {
+function Get-OctoDevStackSystemdUnit([string]$RepoPath, [string]$Dll, [string]$Url, [string]$ToolsPath, [string]$Dotnet, [string]$StatePath, [string]$DotnetRoot) {
+    # DotnetRoot: Get-OctoDevStackServiceDotnetRoot's answer, never the installing shell's DOTNET_ROOT; none = no line.
     # KillMode=process: a stop or restart of the unit ends the daemon only. The stack services it started are in the
     # unit's cgroup, and systemd's default (control-group) would kill them all; the next daemon adopts them instead,
     # like launchd's AbandonProcessGroup on macOS. Restart=on-failure: a crash restarts it, a stop (SIGTERM, exit 0) not.
@@ -1050,7 +1051,7 @@ function Get-OctoDevStackSystemdUnit([string]$RepoPath, [string]$Dll, [string]$U
         'Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1'
         'Environment=OCTO_DEVSTACK_SERVICE=systemd'
     )
-    if ($env:DOTNET_ROOT) { $lines += "Environment=`"DOTNET_ROOT=$env:DOTNET_ROOT`"" }
+    if ($DotnetRoot) { $lines += "Environment=`"DOTNET_ROOT=$DotnetRoot`"" }
     # SuccessExitStatus=75: a daemon that finds its state folder held by another octo-devstack exits with 75 (its
     # daemon.lock): no failure, so Restart=on-failure does not start it again every 5 seconds while the other one runs.
     $lines += @(
@@ -1127,7 +1128,7 @@ function Invoke-OctoDevStackLaunchctl([string[]]$Arguments, [switch]$AllowFailur
     return [pscustomobject]@{ exitCode = $exitCode; output = $text }
 }
 
-function Get-OctoDevStackLaunchAgentPlist([string]$Label, [string]$RepoPath, [string]$Dll, [string]$Url, [string]$ToolsPath, [string]$Dotnet, [string]$StatePath, [string]$PathValue) {
+function Get-OctoDevStackLaunchAgentPlist([string]$Label, [string]$RepoPath, [string]$Dll, [string]$Url, [string]$ToolsPath, [string]$Dotnet, [string]$StatePath, [string]$PathValue, [string]$DotnetRoot) {
     # KeepAlive: launchd starts the daemon again whenever it exits. AbandonProcessGroup: stopping or restarting it never
     # ends the stack services it started (they are in its process group); the next daemon adopts them. Every value is
     # XML-escaped: a folder may hold '&' or '<'. OCTO_DEVSTACK_SERVICE=launchd: a daemon of launchd that finds its state
@@ -1135,7 +1136,8 @@ function Get-OctoDevStackLaunchAgentPlist([string]$Label, [string]$RepoPath, [st
     $e = { param([string]$value) [Security.SecurityElement]::Escape($value) }
     $log = & $e (Join-Path $StatePath 'daemon.log')
     $environment = [ordered]@{ PATH = $PathValue; HOME = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile); DOTNET_CLI_TELEMETRY_OPTOUT = '1'; OCTO_TOOLS_PATH = $ToolsPath; OCTO_DEVSTACK_SERVICE = 'launchd' }
-    if ($env:DOTNET_ROOT) { $environment.DOTNET_ROOT = $env:DOTNET_ROOT }
+    # DotnetRoot: Get-OctoDevStackServiceDotnetRoot's answer, never the installing shell's DOTNET_ROOT.
+    if ($DotnetRoot) { $environment.DOTNET_ROOT = $DotnetRoot }
     $variables = ($environment.GetEnumerator() | ForEach-Object { "    <key>$($_.Key)</key><string>$(& $e $_.Value)</string>" }) -join "`n"
     return @"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1184,10 +1186,26 @@ function Resolve-OctoDevStackLinkedFolder([string]$Folder) {
     return $Folder
 }
 
+function Get-OctoDevStackServiceStablePath([string]$Path) {
+    # A path for a service definition that survives an upgrade of the package it lies in: a versioned Homebrew
+    # keg path (<prefix>/Cellar/<formula>/<version>/<rest>) becomes the stable link <prefix>/opt/<formula>/<rest>, which
+    # Homebrew moves to the new version on every upgrade. $null when the path is a keg path whose stable link does not
+    # exist (the definition must not name a version folder the next `brew upgrade` deletes). Any other path is returned as it is.
+    if (-not $Path) { return $Path }
+    $match = [regex]::Match($Path, '^(?<prefix>.+?)[\\/]Cellar[\\/](?<formula>[^\\/]+)[\\/][^\\/]+(?<rest>[\\/].*)?$')
+    if (-not $match.Success) { return $Path }
+    $stable = Join-Path (Join-Path $match.Groups['prefix'].Value 'opt') $match.Groups['formula'].Value
+    if ($match.Groups['rest'].Success -and $match.Groups['rest'].Value.Trim('/', '\')) { $stable = Join-Path $stable $match.Groups['rest'].Value.Trim('/', '\') }
+    if (Test-Path -LiteralPath $stable -ErrorAction SilentlyContinue) { return [IO.Path]::TrimEndingDirectorySeparator($stable) }
+    return $null
+}
+
 function Get-OctoDevStackServicePathValue([string]$PathValue = $env:PATH) {
     # PATH for a service the OS starts later (LaunchAgent, systemd unit), from the PATH of the shell that installs it:
-    # without duplicates, '~' expanded (launchd and systemd do not), only folders that exist, and a folder of this shell
-    # session only (fnm's fnm_multishells/<id>, removed when the shell ends) replaced by the folder it links to.
+    # without duplicates, '~' expanded (launchd and systemd do not), only folders that exist, a folder of this shell
+    # session only (fnm's fnm_multishells/<id>, removed when the shell ends) replaced by the folder it links to, and a
+    # versioned Homebrew keg folder (Cellar/<formula>/<version>/...) replaced by its stable opt link, or left out when
+    # there is none (a pwsh upgrade had deleted the Cellar folder a plist still named).
     $separator = [IO.Path]::PathSeparator
     $home_ = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
     $result = [System.Collections.Generic.List[string]]::new()
@@ -1198,10 +1216,103 @@ function Get-OctoDevStackServicePathValue([string]$PathValue = $env:PATH) {
         elseif ($folder.StartsWith('~/')) { $folder = Join-Path $home_ $folder.Substring(2) }
         if (-not (Test-Path -LiteralPath $folder -PathType Container -ErrorAction SilentlyContinue)) { continue }   # also a folder this user may not read
         if ($folder -match '[\\/]fnm_multishells[\\/]') { $folder = Resolve-OctoDevStackLinkedFolder $folder }
+        $folder = Get-OctoDevStackServiceStablePath $folder
+        if (-not $folder) { continue }
         $folder = [IO.Path]::TrimEndingDirectorySeparator($folder)
         if (-not $result.Contains($folder)) { $result.Add($folder) }
     }
     return $result -join $separator
+}
+
+function Get-OctoDevStackDaemonRuntime([string]$Dll) {
+    # The Microsoft.NETCore.App version the daemon's runtimeconfig.json asks for ([version], e.g. 10.0.0); $null when the
+    # file is missing or names none.
+    if (-not $Dll) { return $null }
+    $config = [IO.Path]::ChangeExtension($Dll, '.runtimeconfig.json')
+    if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { return $null }
+    try {
+        $options = (Get-Content -LiteralPath $config -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).runtimeOptions
+        foreach ($framework in @($options.framework) + @($options.frameworks)) {
+            if ($framework -and $framework.name -eq 'Microsoft.NETCore.App' -and $framework.version) {
+                $version = $null
+                if ([version]::TryParse(($framework.version -replace '-.*$', ''), [ref]$version)) { return $version }
+            }
+        }
+    }
+    catch { Write-Verbose "Reading $($config): $($_.Exception.Message)" }
+    return $null
+}
+
+function Get-OctoDevStackRootRuntime([string]$Root, [version]$Runtime) {
+    # The newest Microsoft.NETCore.App runtime in a .NET root that can run a program built for $Runtime (same major, at
+    # least that version; every version when $Runtime is $null), as [version]; $null when the root holds none.
+    if (-not $Root) { return $null }
+    $shared = Join-Path $Root 'shared/Microsoft.NETCore.App'
+    if (-not (Test-Path -LiteralPath $shared -PathType Container -ErrorAction SilentlyContinue)) { return $null }
+    $best = $null
+    foreach ($folder in @(Get-ChildItem -LiteralPath $shared -Directory -ErrorAction SilentlyContinue)) {
+        $version = $null
+        if (-not [version]::TryParse(($folder.Name -replace '-.*$', ''), [ref]$version)) { continue }
+        if ($Runtime -and ($version.Major -ne $Runtime.Major -or $version -lt $Runtime)) { continue }
+        if (-not $best -or $version -gt $best) { $best = $version }
+    }
+    return $best
+}
+
+function Get-OctoDevStackDotnetOwnRoots([string]$Dotnet) {
+    # The .NET roots the dotnet a service starts uses by itself: the folder of the executable with every link followed
+    # (the muxer takes its runtimes from there), and for a wrapper script such as Homebrew's bin/dotnet (it execs
+    # ../libexec/dotnet with its own DOTNET_ROOT) the libexec folder next to it.
+    if (-not $Dotnet -or -not (Test-Path -LiteralPath $Dotnet -PathType Leaf -ErrorAction SilentlyContinue)) { return @() }
+    $file = Get-Item -LiteralPath $Dotnet -Force
+    if ($file.LinkTarget) { $target = $file.ResolveLinkTarget($true); if ($target) { $file = Get-Item -LiteralPath $target.FullName -Force } }
+    $folder = Split-Path -Parent $file.FullName
+    return @($folder, (Join-Path (Split-Path -Parent $folder) 'libexec'))
+}
+
+function Get-OctoDevStackServiceDotnet {
+    # The dotnet a service definition starts the daemon with: the one on PATH, as a stable path. Throws when
+    # there is none, or when it lies in a versioned Homebrew keg folder without an opt link.
+    $native = Get-OctoDevStackNativeCommand 'dotnet'
+    if (-not $native) { throw 'dotnet is not on PATH.' }
+    $dotnet = Get-OctoDevStackServiceStablePath $native
+    if (-not $dotnet) { throw "dotnet on PATH ($native) lies in a versioned Homebrew folder without an opt link: put <prefix>/opt/<formula>/bin or <prefix>/bin on PATH first." }
+    return $dotnet
+}
+
+function Get-OctoDevStackServiceDotnetRoot {
+    <#
+        The DOTNET_ROOT a service definition sets for the daemon, never the installing shell's value as it is:
+        - left out ($null) when the dotnet that starts the daemon finds a runtime the daemon targets by itself;
+        - else the root among the shell's DOTNET_ROOT and the usual install locations that has the newest runtime the
+          daemon targets (same major as its runtimeconfig.json, at least that version), as a stable path (a Homebrew keg
+          path becomes its opt link);
+        - $null when no root has one.
+        A DOTNET_ROOT of another major (dotnet@10 while pwsh runs on .NET 11) or of a versioned keg folder never reaches
+        the plist or unit this way.
+    #>
+    param(
+        [string]$Dotnet,
+        [string]$Dll,
+        [AllowEmptyString()] [AllowNull()] [string]$ShellDotnetRoot = $env:DOTNET_ROOT,
+        [string[]]$CandidateRoots = @(
+            '/opt/homebrew/opt/dotnet/libexec', '/usr/local/opt/dotnet/libexec', '/usr/local/share/dotnet', '/usr/share/dotnet',
+            '/usr/lib/dotnet', (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.dotnet'))
+    )
+    $runtime = Get-OctoDevStackDaemonRuntime $Dll
+    foreach ($own in @(Get-OctoDevStackDotnetOwnRoots $Dotnet)) {
+        if (Get-OctoDevStackRootRuntime -Root $own -Runtime $runtime) { return $null }
+    }
+    $best = $null
+    $bestVersion = $null
+    foreach ($candidate in @(@($ShellDotnetRoot) + $CandidateRoots)) {
+        if (-not $candidate) { continue }
+        $root = Get-OctoDevStackServiceStablePath ([IO.Path]::TrimEndingDirectorySeparator($candidate))
+        if (-not $root) { continue }
+        $version = Get-OctoDevStackRootRuntime -Root $root -Runtime $runtime
+        if ($version -and (-not $bestVersion -or $version -gt $bestVersion)) { $best = $root; $bestVersion = $version }
+    }
+    return $best
 }
 
 function Get-OctoDevStackServicePort([string]$Definition) {
@@ -1471,11 +1582,11 @@ function Install-OctoDevStackDaemonService {
                 $data.kind = 'systemdUser'
                 $unitPath = Get-OctoDevStackSystemdUnitPath
                 $data.path = $unitPath
-                $dotnet = Get-OctoDevStackNativeCommand 'dotnet'
-                if (-not $dotnet) { throw 'dotnet is not on PATH.' }
+                $dotnet = Get-OctoDevStackServiceDotnet
                 if (-not (Test-Path -LiteralPath $statePath)) { New-Item -ItemType Directory -Force -Path $statePath -ErrorAction Stop | Out-Null }
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $unitPath) -ErrorAction Stop | Out-Null
-                Set-Content -LiteralPath $unitPath -Value (Get-OctoDevStackSystemdUnit -RepoPath $repoPath -Dll $dll -Url $url -ToolsPath $toolsPath -Dotnet $dotnet -StatePath $statePath) -NoNewline -ErrorAction Stop
+                Set-Content -LiteralPath $unitPath -Value (Get-OctoDevStackSystemdUnit -RepoPath $repoPath -Dll $dll -Url $url -ToolsPath $toolsPath -Dotnet $dotnet -StatePath $statePath `
+                    -DotnetRoot (Get-OctoDevStackServiceDotnetRoot -Dotnet $dotnet -Dll $dll)) -NoNewline -ErrorAction Stop
                 Invoke-OctoDevStackSystemctl @('daemon-reload')
                 if ($NoStart -or $data.alreadyRunning) {
                     Invoke-OctoDevStackSystemctl @('enable', "$script:ServiceName.service")
@@ -1498,12 +1609,11 @@ function Install-OctoDevStackDaemonService {
                     throw "octo-devstack already runs on $url and launchd would start a second one at once: $how, then install again."
                 }
                 if ($NoStart) { throw '-NoStart is not available on macOS: launchd loads the LaunchAgent at once.' }
-                $dotnet = Get-OctoDevStackNativeCommand 'dotnet'
-                if (-not $dotnet) { throw 'dotnet is not on PATH.' }
+                $dotnet = Get-OctoDevStackServiceDotnet
                 if (-not (Test-Path -LiteralPath $statePath)) { New-Item -ItemType Directory -Force -Path $statePath -ErrorAction Stop | Out-Null }
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $data.path) -ErrorAction Stop | Out-Null
                 $plist = Get-OctoDevStackLaunchAgentPlist -Label (Get-OctoDevStackLaunchAgentLabel) -RepoPath $repoPath -Dll $dll -Url $url -ToolsPath $toolsPath `
-                    -Dotnet $dotnet -StatePath $statePath -PathValue (Get-OctoDevStackServicePathValue)
+                    -Dotnet $dotnet -StatePath $statePath -PathValue (Get-OctoDevStackServicePathValue) -DotnetRoot (Get-OctoDevStackServiceDotnetRoot -Dotnet $dotnet -Dll $dll)
                 Set-Content -LiteralPath $data.path -Value $plist -NoNewline -ErrorAction Stop
                 $domain = Get-OctoDevStackLaunchdDomain
                 Invoke-OctoDevStackLaunchctl @('bootout', "$domain/$(Get-OctoDevStackLaunchAgentLabel)") -AllowFailure | Out-Null   # an older copy of it

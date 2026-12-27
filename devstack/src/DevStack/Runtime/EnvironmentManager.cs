@@ -143,7 +143,7 @@ public sealed record EnvironmentCommandResult(
 /// <param name="processLinks">(pid, parent pid) of every process (<see cref="ProcessTree.Links"/>; tests pass their own).</param>
 public sealed class EnvironmentManager(ConfigStore store, StackSupervisor supervisor, BuildQueue queue, IPwshRunner pwsh, SlotDataCleanup cleanup,
     ILogger<EnvironmentManager>? logger = null, Func<DevStackConfig, ISlotInventory>? inventory = null, Func<IEnumerable<(int Pid, int ParentPid)>>? processLinks = null,
-    DiskSpace? disk = null, OrphanedLaneFolders? orphans = null)
+    DiskSpace? disk = null, OrphanedLaneFolders? orphans = null, LaneSdkHost? sdkHost = null)
 {
     /// <summary>The free-space guard and the lane sizes; null: not checked (tests that do not test it).</summary>
     public DiskSpace? Disk => disk;
@@ -722,6 +722,19 @@ public sealed class EnvironmentManager(ConfigStore store, StackSupervisor superv
             }
 
             supervisor.LaneOwners.Record(created, owner, LeaseSession.Of(owner.Trim())); // AB#10934: only its owner changes it
+            // AB#11814: repos whose global.json asks for an SDK the daemon's dotnet lacks get a root that has one (lane_dotnet's
+            // setting), or a note that lane_build refuses until lane_dotnet names one. An existing setting is never replaced.
+            var sdk = LaneSdk.Decide(name, LaneSdk.ReadPins(created.RepoPaths()), sdkHost ?? LaneSdkHost.Machine(), config.TargetFramework);
+            if (sdk.Setting != null && !File.Exists(LaneDotnet.PathOf(created.Path)))
+            {
+                LaneDotnet.Write(created.Path, sdk.Setting);
+            }
+
+            if (sdk.Note != null)
+            {
+                notes.Add(sdk.Note);
+            }
+
             notes.Add($"Slot '{reserved.Name}' reserved: index {reserved.Index}, ports +{reserved.PortOffset}, prefix {reserved.Prefix} " +
                       "(stack_list shows its derived data names).");
             row = Row(created, await supervisor.SummariesAsync());

@@ -372,8 +372,190 @@ Describe 'Developer tools next to the lanes in an environment (AB#8815)' {
         $doc.data.error | Should -Match 'worktree\(s\) of octo-sdk are missing'
     }
 
+    It 'octo-claude-pm in the base lane is a developer tool: a lane of octo-tools and octo-claude-pm has nothing to build, no missing worktree' {
+        New-FakeRepo $ws.Main 'octo-claude-pm' { param($r) New-Item -ItemType Directory -Force -Path (Join-Path $r 'src') | Out-Null; Set-Content -Path (Join-Path $r 'src/readme.txt') -Value 'plugin' } | Out-Null
+        $created = Get-Doc (New-OctoEnvironment -env 'env-p' -repos 'octo-tools,octo-claude-pm' -branchName 'feature/p' -Json)
+        $created.data.success | Should -BeTrue
+        @($created.data.toolRepos) | Should -Be @('octo-tools', 'octo-claude-pm')
+        Test-Path (Join-Path $ws.Root 'wt-env-p/octo-claude-pm/.git') | Should -BeTrue
+
+        $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-p' -repos 'octo-tools' -buildUnchanged -Json)
+
+        $doc.data.success | Should -BeTrue -Because $doc.data.error
+        $doc.data.error | Should -BeNullOrEmpty
+        @($doc.data.environment.toolRepos) | Should -Be @('octo-tools', 'octo-claude-pm')
+        $script:built.Count | Should -Be 0
+    }
+
     It 'a tool name is refused when it is no checkout next to the lanes' {
         Remove-Item (Join-Path $ws.Root 'octo-devstack') -Recurse -Force
         (Get-Doc (New-OctoEnvironment -env 'env-w' -repos octo-devstack -Json)).data.error | Should -Match "not a git checkout in .* or "
+    }
+}
+
+Describe 'octo-tools builds its devstack solution in a lane (AB#11812)' {
+    # Invariant: a lane build never builds in the base checkout or the daemon checkout. One test per abuse case: an
+    # in-place path, a '..' path, a symlinked path, a path equal to the running octo-tools or the daemon checkout.
+    BeforeEach {
+        $script:ws = New-FakeLaneWorkspace 'tool-solution' {
+            New-FakeRepo $global:rootPath 'octo-tools' {
+                param($r)
+                New-Item -ItemType Directory -Force -Path (Join-Path $r 'src'), (Join-Path $r 'devstack') | Out-Null
+                Set-Content -Path (Join-Path $r 'src/readme.txt') -Value 'tool'
+                Set-Content -Path (Join-Path $r 'devstack/Octo.DevStack.sln') -Value 'Microsoft Visual Studio Solution File, Format Version 12.00'
+            } | Out-Null
+            New-FakeRepo $global:rootPath 'octo-tools-daemon' { param($r) New-Item -ItemType Directory -Force -Path (Join-Path $r 'devstack') | Out-Null; Set-Content -Path (Join-Path $r 'devstack/Octo.DevStack.sln') -Value 'daemon' } | Out-Null
+            New-FakeRepo (Join-Path $global:rootPath 'branches/main') 'octo-claude-pm' { param($r) New-Item -ItemType Directory -Force -Path (Join-Path $r 'src') | Out-Null; Set-Content -Path (Join-Path $r 'src/readme.txt') -Value 'plugin' } | Out-Null
+        }
+        Mock -ModuleName Invoke-BuildRange Get-OctoRunningRepoProcesses { @() }
+        Mock -ModuleName OctoEnvironment Invoke-KillDotnet { Write-OctoJson -Command 'Invoke-KillDotnet' -Data ([ordered]@{ success = $true; exitCode = 0; killedCount = 0; processes = @() }) }
+        $script:built = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName Invoke-BuildRange Invoke-OctoBuildRangeRepo { $script:built.Add($entry.Name); [pscustomobject]@{ Success = $true; LogFile = $null } }
+        $script:toolBuilt = [System.Collections.Generic.List[string]]::new()
+        $script:toolExit = 0
+        Mock -ModuleName OctoEnvironment Invoke-OctoToolSolutionBuild { $script:toolBuilt.Add($solutionPath); Set-Content -Path $logFile -Value 'log'; return $script:toolExit }
+        $script:manifestOf = { param([string]$env) Join-Path $ws.Root "wt-$env/.octo/environment.json" }
+        $script:setToolPath = {
+            param([string]$env, [string]$path)
+            $file = & $script:manifestOf $env
+            $manifest = Get-Content $file -Raw | ConvertFrom-Json -AsHashtable
+            foreach ($repo in $manifest['repos']) { if ($repo['name'] -eq 'octo-tools') { $repo['path'] = $path } }
+            Set-Content -Path $file -Value ($manifest | ConvertTo-Json -Depth 10)
+        }
+    }
+
+    It 'a lane of octo-tools and octo-claude-pm builds the devstack solution: a repositories row, repoStart / repoDone events' {
+        (Get-Doc (New-OctoEnvironment -env 'env-s' -repos 'octo-tools,octo-claude-pm' -branchName 'feature/s' -Json)).data.success | Should -BeTrue
+        $lanePath = Join-Path $ws.Root 'wt-env-s/octo-tools'
+
+        $plan = Get-Doc (Invoke-BuildEnvironment -env 'env-s' -repos 'octo-tools' -DryRun -Json)
+        $plan.data.success | Should -BeTrue -Because $plan.data.error
+        @($plan.data.repositories).Count | Should -Be 1
+        $plan.data.repositories[0].repo | Should -Be 'octo-tools'
+        $plan.data.repositories[0].action | Should -Be 'build'
+        $plan.data.repositories[0].path | Should -Be $lanePath
+        $script:toolBuilt.Count | Should -Be 0
+
+        $events = Join-Path $TestDrive 'events-tool-solution.jsonl'
+        $run = Get-Doc (Invoke-BuildEnvironment -env 'env-s' -repos 'tools' -EventsFile $events -Json)
+        $run.data.success | Should -BeTrue -Because $run.data.error
+        $global:LASTEXITCODE | Should -Be 0
+        $run.data.repositories[0].status | Should -Be 'built'
+        @($script:toolBuilt) | Should -Be @((Join-Path $lanePath 'devstack/Octo.DevStack.sln'))
+        $lines = @(Get-Content $events | ForEach-Object { $_ | ConvertFrom-Json })
+        @($lines.event) | Should -Be @('plan', 'repoStart', 'repoDone', 'done')
+        ($lines | Where-Object event -eq 'repoDone').repo | Should -Be 'octo-tools'
+        ($lines | Where-Object event -eq 'repoDone').status | Should -Be 'built'
+        ($lines | Where-Object event -eq 'done').success | Should -BeTrue
+        $script:built.Count | Should -Be 0
+    }
+
+    It 'without -repos octo-tools the lane of tools still has nothing to build, and the note names the way' {
+        (Get-Doc (New-OctoEnvironment -env 'env-n' -repos 'octo-tools' -branchName 'feature/n' -Json)).data.success | Should -BeTrue
+        $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-n' -Json)
+        $doc.data.success | Should -BeTrue
+        $doc.data.note | Should -Match '-repos octo-tools builds'
+        $script:toolBuilt.Count | Should -Be 0
+    }
+
+    It 'next to a repository: the tool builds first, the repository follows; named alone, the repository is not selected' {
+        (Get-Doc (New-OctoEnvironment -env 'env-x' -repos 'octo-sdk,octo-tools' -branchName 'feature/x' -Json)).data.success | Should -BeTrue
+        $both = Get-Doc (Invoke-BuildEnvironment -env 'env-x' -repos 'octo-tools,octo-sdk' -buildUnchanged -Json)
+        $both.data.success | Should -BeTrue -Because $both.data.error
+        @($both.data.repositories.repo) | Should -Be @('octo-tools', 'octo-sdk')
+        $script:toolBuilt.Count | Should -Be 1
+        @($script:built) | Should -Be @('octo-sdk')
+
+        $script:built.Clear()
+        $alone = Get-Doc (Invoke-BuildEnvironment -env 'env-x' -repos 'octo-tools' -Json)
+        $alone.data.success | Should -BeTrue -Because $alone.data.error
+        ($alone.data.repositories | Where-Object repo -eq 'octo-sdk').reason | Should -Be 'notSelected'
+        $script:built.Count | Should -Be 0
+        $script:toolBuilt.Count | Should -Be 2
+    }
+
+    It 'a failed tool build fails the build, names the log, and the repositories after it do not build' {
+        (Get-Doc (New-OctoEnvironment -env 'env-f' -repos 'octo-sdk,octo-tools' -branchName 'feature/f' -Json)).data.success | Should -BeTrue
+        $script:toolExit = 1
+        $events = Join-Path $TestDrive 'events-tool-failed.jsonl'
+        $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-f' -repos 'octo-tools,octo-sdk' -buildUnchanged -EventsFile $events -Json)
+        $doc.data.success | Should -BeFalse
+        $doc.data.error | Should -Match 'octo-tools failed, see .*octo-tools-build\.log'
+        $global:LASTEXITCODE | Should -Be 1
+        $script:built.Count | Should -Be 0
+        (@(Get-Content $events | ForEach-Object { $_ | ConvertFrom-Json }) | Where-Object event -eq 'done').success | Should -BeFalse
+    }
+
+    It 'abuse case: an in-place octo-tools worktree is refused before anything builds' {
+        New-OctoEnvironment -env 'env-i' -repos octo-sdk -branchName 'feature/i' -Json | Out-Null
+        $toolWorktree = Join-Path $ws.Root 'octo-tools/.claude/worktrees/i'
+        Invoke-TestGit (Join-Path $ws.Root 'octo-tools') worktree add -q -b 'feature/tool-i' $toolWorktree | Out-Null
+        (Get-Doc (Add-OctoEnvironmentRepo -env 'env-i' -path $toolWorktree -inPlace -Json -WarningAction SilentlyContinue)).data.success | Should -BeTrue
+        foreach ($dry in @($true, $false)) {
+            $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-i' -repos 'octo-tools' -DryRun:$dry -Json)
+            $doc.data.success | Should -BeFalse
+            $doc.data.error | Should -Match 'refuses to build the developer tool octo-tools: .*in-place worktree is never built'
+        }
+        $script:toolBuilt.Count | Should -Be 0
+        $script:built.Count | Should -Be 0
+    }
+
+    It 'abuse case: a path with a .. segment is refused, also when it ends in the lane''s own folder' {
+        (Get-Doc (New-OctoEnvironment -env 'env-d' -repos 'octo-tools' -branchName 'feature/d' -Json)).data.success | Should -BeTrue
+        & $script:setToolPath 'env-d' (Join-Path $ws.Root 'wt-env-d/sub/../octo-tools')
+        $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-d' -repos 'octo-tools' -Json)
+        $doc.data.success | Should -BeFalse
+        $doc.data.error | Should -Match "contains '\.\.'"
+        & $script:setToolPath 'env-d' (Join-Path $ws.Root 'wt-env-d/../octo-tools-daemon')
+        (Get-Doc (Invoke-BuildEnvironment -env 'env-d' -repos 'octo-tools' -Json)).data.error | Should -Match "contains '\.\.'"
+        $script:toolBuilt.Count | Should -Be 0
+    }
+
+    It 'abuse case: a symlinked worktree folder that points to the base checkout is refused' {
+        (Get-Doc (New-OctoEnvironment -env 'env-l' -repos 'octo-tools' -branchName 'feature/l' -Json)).data.success | Should -BeTrue
+        $lanePath = Join-Path $ws.Root 'wt-env-l/octo-tools'
+        Invoke-TestGit (Join-Path $ws.Root 'octo-tools') worktree remove --force $lanePath | Out-Null
+        New-Item -ItemType SymbolicLink -Path $lanePath -Target (Join-Path $ws.Root 'octo-tools') | Out-Null
+        $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-l' -repos 'octo-tools' -Json)
+        $doc.data.success | Should -BeFalse
+        $doc.data.error | Should -Match 'is a symbolic link'
+        $script:toolBuilt.Count | Should -Be 0
+    }
+
+    It 'abuse case: a symlinked solution inside the lane''s worktree is refused' {
+        (Get-Doc (New-OctoEnvironment -env 'env-k' -repos 'octo-tools' -branchName 'feature/k' -Json)).data.success | Should -BeTrue
+        $devstack = Join-Path $ws.Root 'wt-env-k/octo-tools/devstack'
+        Remove-Item -LiteralPath $devstack -Recurse -Force
+        New-Item -ItemType SymbolicLink -Path $devstack -Target (Join-Path $ws.Root 'octo-tools-daemon/devstack') | Out-Null
+        (Get-Doc (Invoke-BuildEnvironment -env 'env-k' -repos 'octo-tools' -Json)).data.error | Should -Match 'devstack is a symbolic link'
+        $script:toolBuilt.Count | Should -Be 0
+    }
+
+    It 'abuse case: the lane path equal to the running octo-tools or the daemon checkout is refused' {
+        (Get-Doc (New-OctoEnvironment -env 'env-r' -repos 'octo-tools' -branchName 'feature/r' -Json)).data.success | Should -BeTrue
+        $lanePath = Join-Path $ws.Root 'wt-env-r/octo-tools'
+        InModuleScope OctoEnvironment -Parameters @{ lane = $lanePath; envPath = (Join-Path $ws.Root 'wt-env-r'); daemon = (Join-Path $ws.Root 'octo-tools-daemon') } {
+            param($lane, $envPath, $daemon)
+            Get-OctoToolRepoBuildRefusal -name 'octo-tools' -path $lane -environmentPath $envPath -protectedPaths @($daemon) | Should -BeNullOrEmpty
+            Get-OctoToolRepoBuildRefusal -name 'octo-tools' -path $lane -environmentPath $envPath -protectedPaths @($lane) | Should -Match 'is the protected checkout'
+            $protected = @(Get-OctoToolRepoProtectedPaths -name 'octo-tools' -basePath $null)
+            $protected | Should -Contain ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')))
+            $protected | Should -Contain $daemon
+        }
+        # The running octo-tools (here: the lane's own worktree) is never built by its own lane build.
+        Mock -ModuleName OctoEnvironment Get-OctoToolRepoProtectedPaths { @($lanePath) }.GetNewClosure()
+        $doc = Get-Doc (Invoke-BuildEnvironment -env 'env-r' -repos 'octo-tools' -Json)
+        $doc.data.success | Should -BeFalse
+        $doc.data.error | Should -Match 'is the protected checkout'
+        $script:toolBuilt.Count | Should -Be 0
+    }
+
+    It 'abuse case: a worktree folder that is no linked worktree (a copy with a .git folder) is refused' {
+        (Get-Doc (New-OctoEnvironment -env 'env-c2' -repos 'octo-tools' -branchName 'feature/c2' -Json)).data.success | Should -BeTrue
+        $lanePath = Join-Path $ws.Root 'wt-env-c2/octo-tools'
+        Remove-Item -LiteralPath (Join-Path $lanePath '.git') -Force
+        New-Item -ItemType Directory -Path (Join-Path $lanePath '.git') | Out-Null
+        (Get-Doc (Invoke-BuildEnvironment -env 'env-c2' -repos 'octo-tools' -Json)).data.error | Should -Match 'no linked git worktree'
+        $script:toolBuilt.Count | Should -Be 0
     }
 }

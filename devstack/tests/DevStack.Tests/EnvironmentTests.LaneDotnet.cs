@@ -253,4 +253,87 @@ public sealed partial class EnvironmentTests
         broken.Dotnet.Should().BeNull();
         broken.DotnetProblem.Should().Contain("cannot be read");
     }
+
+    // AB#11814 - lane_create picks the SDK the lane's repos pin in global.json. Invariant: a lane whose repos ask for an SDK the
+    // daemon's dotnet lacks never builds with the daemon's dotnet - lane_create writes a root that has one, or lane_build refuses
+    // naming lane_dotnet; a lane without such a pin keeps the daemon's SDK (no setting written).
+
+    private static void PinSdk(string lane, string repo, string version, string rollForward = "latestFeature") =>
+        File.WriteAllText(Path.Combine(lane, repo, "global.json"), $$"""{ "sdk": { "version": "{{version}}", "rollForward": "{{rollForward}}" } }""");
+
+    private EnvironmentManager SdkManager(BuildQueue queue, StackSupervisor supervisor, ConfigStore store, LaneSdkHost host) =>
+        new(store, supervisor, queue, _fake, new SlotDataCleanup(store, supervisor, _data.Stores), inventory: _ => _inventory, sdkHost: host);
+
+    [Fact]
+    public async Task Lane_create_writes_a_root_with_the_pinned_sdk_when_the_daemons_dotnet_lacks_it()
+    {
+        var (queue, supervisor, store) = CreateQueue();
+        var sdk10 = FakeDotnetRoot("10.0.405");
+        var sdk11 = FakeDotnetRoot("11.0.101");
+        var host = new LaneSdkHost(sdk10, [Path.Combine(_checkout.Root, "missing-root"), sdk10, sdk11]);
+        string? lane = null;
+        _fake.Build = (_, _, _) =>
+        {
+            lane = Env("ab1-new", ["octo-a"]);
+            PinSdk(lane, "octo-a", "11.0.100");
+            return Task.FromResult(FakePwsh.Ok("New-OctoEnvironment", """{"success":true,"name":"ab1-new"}"""));
+        };
+
+        var created = await SdkManager(queue, supervisor, store, host).CreateAsync("agent-1", "ab1-new", ["octo-a"], null, null, false, Ct);
+
+        created.Success.Should().BeTrue();
+        LaneDotnet.Read(lane).Should().Be(new LaneDotnet(sdk11, "net11.0"), "the first candidate with an SDK that satisfies 11.0.100/latestFeature, a newer major than net10.0");
+        created.Notes.Should().Contain(n => n.Contains("octo-a: SDK 11.0.100 (rollForward latestFeature)") && n.Contains(sdk11) && n.Contains("lane_dotnet"));
+    }
+
+    [Fact]
+    public async Task Lane_create_without_a_pin_or_with_a_pin_the_daemon_has_writes_no_setting()
+    {
+        var (queue, supervisor, store) = CreateQueue();
+        var sdk10 = FakeDotnetRoot("10.0.405");
+        var sdk11 = FakeDotnetRoot("11.0.101");
+        var host = new LaneSdkHost(sdk10, [sdk11]);
+        string? lane = null;
+        _fake.Build = (_, _, _) =>
+        {
+            lane = Env("ab1-ten", ["octo-a", "octo-b"]);
+            PinSdk(lane, "octo-a", "10.0.400", "latestPatch");
+            return Task.FromResult(FakePwsh.Ok("New-OctoEnvironment", """{"success":true,"name":"ab1-ten"}"""));
+        };
+
+        var created = await SdkManager(queue, supervisor, store, host).CreateAsync("agent-1", "ab1-ten", ["octo-a", "octo-b"], null, null, false, Ct);
+
+        created.Success.Should().BeTrue();
+        File.Exists(LaneDotnet.PathOf(lane!)).Should().BeFalse("the daemon's 10.0.405 satisfies 10.0.400/latestPatch: the lane keeps the daemon's SDK");
+        created.Notes.Should().NotContain(n => n.Contains("global.json"));
+    }
+
+    [Fact]
+    public async Task Without_a_root_that_has_the_pinned_sdk_lane_create_notes_it_and_lane_build_refuses_naming_lane_dotnet()
+    {
+        var (_, queue, _, manager) = Guarded();
+        var sdk10 = FakeDotnetRoot("10.0.405");
+        var sdk11 = FakeDotnetRoot("11.0.101");
+        var lane = Env("ab1-net12", ["octo-a"]);
+        PinSdk(lane, "octo-a", "12.0.100");
+
+        var pins = LaneSdk.ReadPins(new Dictionary<string, string> { ["octo-a"] = Path.Combine(lane, "octo-a") });
+        var decision = LaneSdk.Decide("ab1-net12", pins, new LaneSdkHost(sdk10, [sdk11]), "net10.0");
+        decision.Setting.Should().BeNull();
+        decision.Unmet.Should().BeTrue();
+        decision.Note.Should().Contain("lane_build refuses until then").And.Contain("lane_dotnet(owner, lane=\"ab1-net12\"");
+
+        // The lane's own root (here the 10 SDK) lacks the pinned SDK: refused before a job exists, whatever the daemon has.
+        LaneDotnet.Write(lane, new LaneDotnet(sdk10, null));
+        EnvBuildPlan(lane, "octo-a");
+        await FluentActions.Awaiting(() => queue.EnqueueAsync(new BuildRequest { Owner = LaneOwner, Kind = BuildKind.Env, Environment = "ab1-net12" }, Ct))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("lane_build refused: global.json asks for octo-a: SDK 12.0.100*lane_dotnet(owner, lane=\"ab1-net12\"*");
+        _fake.BuildCalls.Should().NotContain(c => c.StartsWith("Invoke-BuildEnvironment -env 'ab1-net12'", StringComparison.Ordinal));
+
+        // lane_dotnet names a root with the SDK: the build runs.
+        var sdk12 = FakeDotnetRoot("12.0.100");
+        manager.SetDotnet(LaneOwner, "ab1-net12", sdk12, null, clear: false);
+        var job = await queue.EnqueueAsync(new BuildRequest { Owner = LaneOwner, Kind = BuildKind.Env, Environment = "ab1-net12" }, Ct);
+        (await WaitAsync(queue, job.Id)).State.Should().Be("succeeded");
+    }
 }

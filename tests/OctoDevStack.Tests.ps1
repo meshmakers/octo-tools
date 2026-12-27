@@ -1046,6 +1046,156 @@ Describe 'Daemon service files (AB#9377)' {
     }
 }
 
+Describe 'Daemon service environment: DOTNET_ROOT and Homebrew keg paths' {
+    BeforeAll {
+        # A fake Homebrew prefix: kegs under Cellar/<formula>/<version>, stable links under opt/<formula>, as brew lays them out.
+        function New-FakeKeg([string]$Prefix, [string]$Formula, [string]$Version, [string[]]$Runtimes = @()) {
+            $keg = Join-Path $Prefix "Cellar/$Formula/$Version"
+            New-Item -ItemType Directory -Force -Path (Join-Path $keg 'bin'), (Join-Path $keg 'libexec') | Out-Null
+            foreach ($runtime in $Runtimes) { New-Item -ItemType Directory -Force -Path (Join-Path $keg "libexec/shared/Microsoft.NETCore.App/$runtime") | Out-Null }
+            New-Item -ItemType Directory -Force -Path (Join-Path $Prefix 'opt') | Out-Null
+            $opt = Join-Path $Prefix "opt/$Formula"
+            if (-not (Test-Path -LiteralPath $opt)) { New-Item -ItemType SymbolicLink -Path $opt -Target $keg | Out-Null }
+            return $keg
+        }
+        function New-FakeDaemonDll([string]$Folder, [string]$Version) {
+            New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+            $dll = Join-Path $Folder 'octo-devstack.dll'
+            Set-Content -LiteralPath $dll -Value ''
+            Set-Content -LiteralPath (Join-Path $Folder 'octo-devstack.runtimeconfig.json') -Value (@{ runtimeOptions = @{ tfm = 'net10.0'; framework = @{ name = 'Microsoft.NETCore.App'; version = $Version } } } | ConvertTo-Json -Depth 5)
+            return $dll
+        }
+        function Get-PlistEnvironment([string]$Text) {
+            $dict = ([xml]$Text).plist.dict
+            $environment = @{}
+            $nodes = @($dict.dict.ChildNodes)
+            for ($i = 0; $i -lt $nodes.Count; $i += 2) { $environment[$nodes[$i].InnerText] = $nodes[$i + 1].InnerText }
+            return $environment
+        }
+    }
+
+    BeforeEach {
+        $script:SavedDotnetRoot = $env:DOTNET_ROOT
+        $script:Prefix = Join-Path $TestDrive "brew-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    }
+
+    AfterEach { $env:DOTNET_ROOT = $script:SavedDotnetRoot }
+
+    It 'shell with a dotnet@10 DOTNET_ROOT and a dotnet on PATH that has the runtime: DOTNET_ROOT is left out' {
+        $keg10 = New-FakeKeg $script:Prefix 'dotnet@10' '10.0.405' @('10.0.16')
+        Set-Content -LiteralPath (Join-Path $keg10 'bin/dotnet') -Value "#!/bin/bash`nexec `"$keg10/libexec/dotnet`" `"`$@`""
+        $dll = New-FakeDaemonDll (Join-Path $script:Prefix 'daemon') '10.0.0'
+        $env:DOTNET_ROOT = Join-Path $script:Prefix 'opt/dotnet@10/libexec'
+
+        $root = InModuleScope OctoDevStack -Parameters @{ d = (Join-Path $script:Prefix 'opt/dotnet@10/bin/dotnet'); dll = $dll } {
+            param($d, $dll) Get-OctoDevStackServiceDotnetRoot -Dotnet $d -Dll $dll -CandidateRoots @()
+        }
+        $plist = InModuleScope OctoDevStack -Parameters @{ r = $root } {
+            param($r) Get-OctoDevStackLaunchAgentPlist -Label 'l' -RepoPath '/r' -Dll '/r/x.dll' -Url 'http://127.0.0.1:5090' -ToolsPath '/t' -Dotnet '/d/dotnet' -StatePath '/s' -PathValue '/bin' -DotnetRoot $r
+        }
+        $unit = InModuleScope OctoDevStack -Parameters @{ r = $root } {
+            param($r) Get-OctoDevStackSystemdUnit -RepoPath '/r' -Dll '/r/x.dll' -Url 'http://127.0.0.1:5090' -ToolsPath '/t' -Dotnet '/d/dotnet' -StatePath '/s' -DotnetRoot $r
+        }
+
+        $root | Should -BeNullOrEmpty -Because 'the dotnet that starts the daemon finds its runtime by itself'
+        (Get-PlistEnvironment $plist).Keys | Should -Not -Contain 'DOTNET_ROOT' -Because 'the installing shell DOTNET_ROOT is never copied'
+        $unit | Should -Not -Match 'DOTNET_ROOT'
+    }
+
+    It 'shell with a dotnet@10 DOTNET_ROOT while the daemon targets .NET 11: the root with the newest .NET 11 runtime, as its opt link' {
+        New-FakeKeg $script:Prefix 'dotnet@10' '10.0.405' @('10.0.16') | Out-Null
+        New-FakeKeg $script:Prefix 'dotnet' '11.0.101' @('10.0.16', '11.0.0', '11.0.1') | Out-Null
+        $other = Join-Path $script:Prefix 'other-root'
+        New-Item -ItemType Directory -Force -Path (Join-Path $other 'shared/Microsoft.NETCore.App/11.0.0') | Out-Null
+        $dll = New-FakeDaemonDll (Join-Path $script:Prefix 'daemon') '11.0.0'
+        $noRuntime = Join-Path $script:Prefix 'bare/dotnet'   # a dotnet whose folder holds no runtime
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $noRuntime) | Out-Null
+        Set-Content -LiteralPath $noRuntime -Value ''
+
+        $root = InModuleScope OctoDevStack -Parameters @{ d = $noRuntime; dll = $dll; shell = (Join-Path $script:Prefix 'opt/dotnet@10/libexec'); candidates = @($other, (Join-Path $script:Prefix 'Cellar/dotnet/11.0.101/libexec')) } {
+            param($d, $dll, $shell, $candidates) Get-OctoDevStackServiceDotnetRoot -Dotnet $d -Dll $dll -ShellDotnetRoot $shell -CandidateRoots $candidates
+        }
+        $env:DOTNET_ROOT = Join-Path $script:Prefix 'opt/dotnet@10/libexec'
+        $plist = InModuleScope OctoDevStack -Parameters @{ r = $root } {
+            param($r) Get-OctoDevStackLaunchAgentPlist -Label 'l' -RepoPath '/r' -Dll '/r/x.dll' -Url 'http://127.0.0.1:5090' -ToolsPath '/t' -Dotnet '/d/dotnet' -StatePath '/s' -PathValue '/bin' -DotnetRoot $r
+        }
+
+        $root | Should -Be (Join-Path $script:Prefix 'opt/dotnet/libexec') -Because 'it has 11.0.1, the newest .NET 11; dotnet@10 has no .NET 11 at all'
+        (Get-PlistEnvironment $plist).DOTNET_ROOT | Should -Be $root
+        $plist | Should -Not -Match '[\\/]Cellar[\\/]'
+    }
+
+    It 'no DOTNET_ROOT in the shell: left out when dotnet has the runtime, and when no root has one' {
+        $keg = New-FakeKeg $script:Prefix 'dotnet' '11.0.101' @('10.0.16')
+        Set-Content -LiteralPath (Join-Path $keg 'libexec/dotnet') -Value ''
+        $dll = New-FakeDaemonDll (Join-Path $script:Prefix 'daemon') '10.0.0'
+        $env:DOTNET_ROOT = $null
+        $bare = Join-Path $script:Prefix 'bare/dotnet'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $bare) | Out-Null
+        Set-Content -LiteralPath $bare -Value ''
+
+        $withRuntime = InModuleScope OctoDevStack -Parameters @{ d = (Join-Path $keg 'libexec/dotnet'); dll = $dll } {
+            param($d, $dll) Get-OctoDevStackServiceDotnetRoot -Dotnet $d -Dll $dll -CandidateRoots @()
+        }
+        $none = InModuleScope OctoDevStack -Parameters @{ d = $bare; dll = $dll } {
+            param($d, $dll) Get-OctoDevStackServiceDotnetRoot -Dotnet $d -Dll $dll -CandidateRoots @()
+        }
+        $plist = InModuleScope OctoDevStack {
+            Get-OctoDevStackLaunchAgentPlist -Label 'l' -RepoPath '/r' -Dll '/r/x.dll' -Url 'http://127.0.0.1:5090' -ToolsPath '/t' -Dotnet '/d/dotnet' -StatePath '/s' -PathValue '/bin'
+        }
+
+        $withRuntime | Should -BeNullOrEmpty
+        $none | Should -BeNullOrEmpty
+        (Get-PlistEnvironment $plist).Keys | Should -Not -Contain 'DOTNET_ROOT'
+    }
+
+    It 'never copies the installing shell DOTNET_ROOT into the plist or the unit' {
+        $env:DOTNET_ROOT = '/opt/homebrew/opt/dotnet@10/libexec'
+
+        $plist = InModuleScope OctoDevStack {
+            Get-OctoDevStackLaunchAgentPlist -Label 'l' -RepoPath '/r' -Dll '/r/x.dll' -Url 'http://127.0.0.1:5090' -ToolsPath '/t' -Dotnet '/d/dotnet' -StatePath '/s' -PathValue '/bin'
+        }
+        $unit = InModuleScope OctoDevStack { Get-OctoDevStackSystemdUnit -RepoPath '/r' -Dll '/r/x.dll' -Url 'http://127.0.0.1:5090' -ToolsPath '/t' -Dotnet '/d/dotnet' -StatePath '/s' }
+
+        $plist | Should -Not -Match 'DOTNET_ROOT'
+        $unit | Should -Not -Match 'DOTNET_ROOT'
+    }
+
+    It 'a Cellar pwsh path on PATH: the plist names the opt link, never the version folder, and drops a keg without one' {
+        $pwshKeg = New-FakeKeg $script:Prefix 'powershell' '7.7.1'
+        $orphan = Join-Path $script:Prefix 'Cellar/orphan/1.2.3/bin'   # a keg folder that exists but has no opt link
+        New-Item -ItemType Directory -Force -Path $orphan | Out-Null
+        $bin = New-Item -ItemType Directory -Force -Path (Join-Path $script:Prefix 'bin')
+        $separator = [IO.Path]::PathSeparator
+        $gone = Join-Path $script:Prefix 'Cellar/powershell/7.6.9_1/libexec'   # the folder of the version brew removed
+
+        $value = InModuleScope OctoDevStack -Parameters @{ v = (@((Join-Path $pwshKeg 'libexec'), $gone, $orphan, $bin.FullName) -join $separator) } {
+            param($v) Get-OctoDevStackServicePathValue -PathValue $v
+        }
+        $plist = InModuleScope OctoDevStack -Parameters @{ v = $value } {
+            param($v) Get-OctoDevStackLaunchAgentPlist -Label 'l' -RepoPath '/r' -Dll '/r/x.dll' -Url 'http://127.0.0.1:5090' -ToolsPath '/t' -Dotnet '/d/dotnet' -StatePath '/s' -PathValue $v
+        }
+
+        @($value -split [regex]::Escape([string]$separator)) | Should -Be @((Join-Path $script:Prefix 'opt/powershell/libexec'), $bin.FullName)
+        (Get-PlistEnvironment $plist).PATH | Should -Not -Match '[\\/]Cellar[\\/]'
+    }
+
+    It 'gives the dotnet a service starts as its opt link and refuses a keg dotnet without one' {
+        $keg = New-FakeKeg $script:Prefix 'dotnet@10' '10.0.405'
+        Set-Content -LiteralPath (Join-Path $keg 'bin/dotnet') -Value ''
+        $orphan = Join-Path $script:Prefix 'Cellar/dotnet-orphan/1.0.0/bin/dotnet'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $orphan) | Out-Null
+        Set-Content -LiteralPath $orphan -Value ''
+
+        Mock -ModuleName OctoDevStack Get-OctoDevStackNativeCommand -ParameterFilter { $Name -eq 'dotnet' } { Join-Path $script:Prefix 'Cellar/dotnet@10/10.0.405/bin/dotnet' }
+        $stable = InModuleScope OctoDevStack { Get-OctoDevStackServiceDotnet }
+        Mock -ModuleName OctoDevStack Get-OctoDevStackNativeCommand -ParameterFilter { $Name -eq 'dotnet' } { Join-Path $script:Prefix 'Cellar/dotnet-orphan/1.0.0/bin/dotnet' }
+
+        $stable | Should -Be (Join-Path $script:Prefix 'opt/dotnet@10/bin/dotnet')
+        { InModuleScope OctoDevStack { Get-OctoDevStackServiceDotnet } } | Should -Throw '*versioned Homebrew folder*'
+    }
+}
+
 Describe 'Get-OctoDevStackServiceState (AB#9377)' {
     BeforeEach {
         $script:SavedXdg = $env:XDG_CONFIG_HOME

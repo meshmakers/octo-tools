@@ -35,7 +35,9 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
                  "builds or runs yet. The flow: edit in the paths lane_list shows, lane_build(lane), lane_test(lane, repo), stack_start(lane), " +
                  "verify, lane_remove(lane) after the merge. The name also names the lane's stack (lowercase letters, digits, '-'). A note names " +
                  "libraries outside the lane whose base-lane packages were built from a commit behind their upstream (CS0246/CS1061 in the lane's " +
-                 "consumers), with the fix lane_add_repo(role=consumer), and says when that check could not be made. Refused while " +
+                 "consumers), with the fix lane_add_repo(role=consumer), and says when that check could not be made. A repo whose global.json " +
+                 "pins an SDK the daemon's dotnet lacks gives the lane its own .NET setting (as lane_dotnet) with a known dotnet root that has " +
+                 "it, or a note that lane_build refuses until lane_dotnet names one (AB#11814). Refused while " +
                  "the daemon's octo-tools lacks the cmdlet." + ToolGuard.LongCallNote)]
     public Task<object> Create(
         [Description(StackTools.OwnerDescription)] string owner,
@@ -88,7 +90,8 @@ public sealed class LaneTools(EnvironmentManager environments, LongOperations? o
                  "pin MSBuild to another SDK removed; targetFramework (e.g. 'net11.0') is the build output folder those services run from. Each " +
                  "is optional and kept when left out; clear=true goes back to the daemon's SDK and targetFramework. Nothing changes for the base " +
                  "lane, other lanes or the shared stack's other services. Applies from the lane's next build step, test run or service start. " +
-                 "Only the lane's owner. lane_list shows the setting (dotnet).")]
+                 "Only the lane's owner. lane_list shows the setting (dotnet). lane_create sets it by itself when a repo's global.json pins an " +
+                 "SDK the daemon's dotnet lacks; lane_build refuses while neither this root nor the daemon's has a pinned SDK.")]
     public Task<LaneDotnetResult> Dotnet(
         [Description(StackTools.OwnerDescription)] string owner,
         [Description(LaneName)] string lane,

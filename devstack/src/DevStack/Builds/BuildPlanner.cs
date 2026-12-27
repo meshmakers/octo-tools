@@ -1438,6 +1438,25 @@ internal sealed class BuildPlanner(
         }
 
         var lane = scope.Checkout;
+        // AB#11814: a lane whose repos pin an SDK that neither its own dotnet root nor the daemon's has is refused before a job
+        // exists, naming lane_dotnet. A setting that cannot be read is left to the build step, which fails on it (AB#9580).
+        LaneDotnet? laneDotnet = null;
+        var readable = true;
+        try
+        {
+            laneDotnet = LaneDotnet.Read(scope.Environment.Path);
+        }
+        catch (InvalidOperationException)
+        {
+            readable = false;
+        }
+
+        if (readable && LaneSdk.BuildRefusal(scope.Name, LaneSdk.ReadPins(scope.Environment.RepoPaths()), laneDotnet,
+                LaneSdk.DaemonRoot(Environment.GetEnvironmentVariable("PATH"))) is { } sdkRefusal)
+        {
+            throw new InvalidOperationException(sdkRefusal);
+        }
+
         var configuration = request.Configuration ?? config.Configuration;
         var parts = new List<string> { "Invoke-BuildEnvironment", $"-env {PwshRunner.Quote(scope.Name)}" };
         if (request.Configuration != null && !string.Equals(request.Configuration, config.Configuration, StringComparison.OrdinalIgnoreCase))
