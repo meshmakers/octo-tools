@@ -3302,6 +3302,104 @@ function Remove-OctoEnvironmentRepo {
     else { Write-Host "Removed $name from $env ($path)$(if ($entry['branch']) { "; branch $($entry['branch']) is kept" })." -ForegroundColor Green }
 }
 
+# ---------------------------------------------------------------------------------------------------------------
+# Developer tools with a solution of their own (AB#11812): octo-tools builds devstack/Octo.DevStack.sln in a lane.
+# Invariant: a lane build never builds in the base checkout or the daemon checkout - only in the lane's own linked
+# worktree <rootPath>/wt-<env>/<repo>, never through a symlink, a '..' path or an in-place worktree.
+
+$script:ToolSolution = 'devstack/Octo.DevStack.sln'
+
+function Get-OctoToolRepoSolution {
+    # The solution a developer tool builds in a lane (relative to its worktree), or $null when it has none.
+    param([Parameter(Mandatory = $true)] [string]$path)
+    if (Test-Path -LiteralPath (Join-Path $path $script:ToolSolution) -PathType Leaf) { return $script:ToolSolution }
+    return $null
+}
+
+function Resolve-OctoRealPath {
+    # The full path with every symbolic link on the way resolved (Resolve-Path keeps links; realpath is not on every
+    # platform). A component that does not exist ends the walk; the rest is appended as it is.
+    param([Parameter(Mandatory = $true)] [string]$path)
+    $full = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($path))
+    $root = [IO.Path]::GetPathRoot($full)
+    $parts = @($full.Substring($root.Length) -split '[\\/]' | Where-Object { $_ })
+    $current = $root
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        $next = Join-Path $current $parts[$i]
+        $hops = 0
+        while ($hops -lt 40) {
+            $item = Get-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
+            if ($null -eq $item -or [string]::IsNullOrEmpty($item.LinkTarget)) { break }
+            $next = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($item.LinkTarget, (Split-Path -Parent $next)))
+            $hops++
+        }
+        if ($null -eq (Get-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue)) {
+            return [IO.Path]::TrimEndingDirectorySeparator((Join-Path $next (@($parts | Select-Object -Skip ($i + 1)) -join [IO.Path]::DirectorySeparatorChar)))
+        }
+        $current = $next
+    }
+    return [IO.Path]::TrimEndingDirectorySeparator($current)
+}
+
+function Get-OctoToolRepoBuildRefusal {
+    <#
+        Why the developer tool $name of an environment must not be built at $path, or $null when it may (AB#11812):
+        $path must be exactly <environmentPath>/<name> (no in-place worktree, no '..' segment), neither that folder nor
+        its solution may be a symbolic link, it must be a linked git worktree (.git is a file), and neither the path nor
+        its real path may be one of $protectedPaths (the running octo-tools, the daemon checkout, the base checkout).
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$name,
+        [string]$path,
+        [Parameter(Mandatory = $true)] [string]$environmentPath,
+        [string[]]$protectedPaths = @()
+    )
+    if ([string]::IsNullOrWhiteSpace($path)) { return "$name has no worktree path in the manifest" }
+    if (@($path -split '[\\/]') -contains '..') { return "the worktree path $path of $name contains '..'" }
+    $normalize = { param([string]$p) [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($p)) }
+    $full = & $normalize $path
+    $expected = & $normalize (Join-Path $environmentPath $name)
+    if (-not ($full -ieq $expected)) { return "the worktree $full of $name is not the lane's own $expected (an in-place worktree is never built)" }
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { return "the worktree $full of $name does not exist" }
+    foreach ($candidate in @($full, (Join-Path $full (Split-Path -Parent $script:ToolSolution)), (Join-Path $full $script:ToolSolution))) {
+        $item = Get-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+        if ($null -ne $item -and -not [string]::IsNullOrEmpty($item.LinkTarget)) { return "$candidate is a symbolic link (to $($item.LinkTarget))" }
+    }
+    $gitFile = Join-Path $full '.git'
+    if (-not (Test-Path -LiteralPath $gitFile -PathType Leaf) -or -not ((Get-Content -LiteralPath $gitFile -TotalCount 1) -match '^gitdir:')) {
+        return "$full is no linked git worktree (its .git is no file pointing to the main checkout)"
+    }
+    $real = Resolve-OctoRealPath -path $full
+    foreach ($protected in @($protectedPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        $protectedFull = & $normalize $protected
+        if ($full -ieq $protectedFull -or $real -ieq $protectedFull -or $real -ieq (Resolve-OctoRealPath -path $protectedFull)) {
+            return "$full is the protected checkout $protectedFull (the running octo-tools, the daemon checkout or the base checkout)"
+        }
+    }
+    return $null
+}
+
+function Get-OctoToolRepoProtectedPaths {
+    # The checkouts a lane build never builds in: the running octo-tools (the daemon's when the daemon runs the build),
+    # the daemon checkout and the tool's base checkout next to the lanes, and its folder in the base lane.
+    param([Parameter(Mandatory = $true)] [string]$name, [string]$basePath)
+    $paths = @([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')))
+    try {
+        $root = Get-OctoEnvironmentRootPath
+        $paths += @((Join-Path $root 'octo-tools-daemon'), (Join-Path $root $name))
+    }
+    catch { Write-Verbose "rootPath is not set: $($_.Exception.Message)" }
+    if ($basePath) { $paths += Join-Path $basePath $name }
+    return $paths
+}
+
+function Invoke-OctoToolSolutionBuild {
+    # dotnet build of a developer tool's solution (restore included); output into $logFile. Returns the exit code.
+    param([Parameter(Mandatory = $true)] [string]$solutionPath, [Parameter(Mandatory = $true)] [string]$logFile)
+    & dotnet build $solutionPath -c Debug -nologo > $logFile 2>&1
+    return $LASTEXITCODE
+}
+
 <#
 .SYNOPSIS
     Builds a feature environment incrementally: optional sync with the base lane, then Invoke-BuildRange over the
@@ -3350,7 +3448,13 @@ function Remove-OctoEnvironmentRepo {
     them itself, as before. -Json: catalogs { mode, usable, seconds, detail, repo }; per repository catalogSeconds,
     restoreSeconds, compileSeconds and testRestoreSeconds (also on the repoDone event).
     Developer tools in the environment (octo-tools, which contains devstack/) are not built; -Json lists them in
-    environment.toolRepos, and an environment that holds only tools succeeds with nothing to build.
+    environment.toolRepos, and an environment that holds only tools succeeds with nothing to build. Exception
+    (AB#11812): -repos octo-tools builds its devstack/Octo.DevStack.sln (dotnet build -c Debug, log in
+    <env>/.octo/logs/octo-tools-build.log) before the other selected repositories, as a repositories row and with
+    repoStart / repoDone events (status built | failed, reason always). Invariant: a lane build never builds in the
+    base checkout or the daemon checkout - the tool's path must be exactly wt-<env>/<repo>, a linked git worktree,
+    no symbolic link, no '..' segment, and neither it nor its real path may be the running octo-tools, the daemon
+    checkout (<rootPath>/octo-tools-daemon) or the base checkout; otherwise the build is refused before anything runs.
     -syncMain runs Sync-OctoEnvironment first. Before every hand-off use -verifyTests or -includeTests.
     Before the build the kill scope of the environment is cleared: Invoke-KillDotnet -branchRootPath wt-<env>
     -additionalRoots <in-place worktrees> (Windows stops the matched dotnet processes, macOS/Linux list them);
@@ -3406,6 +3510,88 @@ function Invoke-BuildEnvironment {
     # Developer tools (octo-tools, octo-devstack) are part of the environment but never built: not in the build
     # order, not passed to Invoke-BuildRange, and an in-place one is not in the kill scope (a daemon may run from it).
     $toolRepos = @($manifest['repos'] | Where-Object { Test-OctoEnvironmentToolRepo -repo $_['name'] } | ForEach-Object { [string]$_['name'] })
+
+    # AB#11812: a developer tool with a solution of its own (octo-tools: devstack/Octo.DevStack.sln) is built when -repos
+    # names it - only in the lane's own linked worktree (Get-OctoToolRepoBuildRefusal); a refusal fails the build before
+    # anything runs. The other names of -repos select the repositories of the build order as before.
+    $toolBuilds = [System.Collections.Generic.List[object]]::new()
+    $otherRepoNames = @()
+    foreach ($value in @($repos | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        $tool = @($manifest['repos'] | Where-Object { (Test-OctoEnvironmentToolRepo -repo $_['name']) -and ([string]$_['name'] -ieq $value -or [string]$_['name'] -ieq "octo-$value") })
+        $toolPath = if ($tool.Count -gt 0) { [string]$tool[0]['path'] } else { '' }
+        $solution = if ($toolPath -and (Test-Path -LiteralPath $toolPath -PathType Container)) { Get-OctoToolRepoSolution -path $toolPath } else { $null }
+        if ($tool.Count -eq 0 -or -not $solution) { $otherRepoNames += $value; continue }
+        $toolName = [string]$tool[0]['name']
+        if (@($toolBuilds | Where-Object { $_.Name -eq $toolName }).Count -gt 0) { continue }
+        $refusal = Get-OctoToolRepoBuildRefusal -name $toolName -path $toolPath -environmentPath $environmentPath -protectedPaths (Get-OctoToolRepoProtectedPaths -name $toolName -basePath $basePath)
+        if ($refusal) { & $fail "Invoke-BuildEnvironment refuses to build the developer tool ${toolName}: $refusal."; return }
+        $toolBuilds.Add([pscustomobject]@{ Name = $toolName; Path = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($toolPath)); Solution = $solution })
+    }
+    $repos = $otherRepoNames
+    $runTools = {
+        # Builds the selected developer tools one after the other (repoStart / repoDone events); returns their
+        # repositories rows and whether all succeeded. -DryRun predicts them (action build, reason always).
+        $rows = @()
+        $ok = $true
+        $index = 0
+        foreach ($tool in $toolBuilds) {
+            $index++
+            $detail = "developer tool: $($tool.Solution) (dotnet build -c Debug)"
+            if ($DryRun) {
+                $rows += [ordered]@{ repo = $tool.Name; mode = 'dotnet'; path = $tool.Path; solution = $tool.Solution; action = 'build'; reason = 'always'; detail = $detail; dependsOn = @(); exclusive = $false }
+                continue
+            }
+            $logFolder = Join-Path $environmentPath '.octo/logs'
+            New-Item -ItemType Directory -Force -Path $logFolder | Out-Null
+            $logFile = Join-Path $logFolder "$($tool.Name)-build.log"
+            if ($EventsFile) { Write-OctoBuildEvent -Path $EventsFile -Command 'Invoke-BuildEnvironment' -Event 'repoStart' -Data ([ordered]@{ repo = $tool.Name; index = $index; count = $toolBuilds.Count }) }
+            if (-not $Json) { Write-Host "Building developer tool $($tool.Name): $($tool.Solution)" -ForegroundColor Green }
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            $exitCode = Invoke-OctoToolSolutionBuild -solutionPath (Join-Path $tool.Path $tool.Solution) -logFile $logFile
+            $watch.Stop()
+            $success = $exitCode -eq 0
+            if (-not $success) { $ok = $false }
+            if ($EventsFile) {
+                Write-OctoBuildEvent -Path $EventsFile -Command 'Invoke-BuildEnvironment' -Event 'repoDone' -Data ([ordered]@{
+                        repo = $tool.Name; index = $index; count = $toolBuilds.Count; success = $success; status = $(if ($success) { 'built' } else { 'failed' }); reason = 'always'
+                        seconds = $watch.Elapsed.TotalSeconds; buildSeconds = $watch.Elapsed.TotalSeconds; testSeconds = 0; packageSeconds = 0; copied = 0; purged = 0; logFile = $logFile
+                    })
+            }
+            $rows += [ordered]@{ repo = $tool.Name; mode = 'dotnet'; path = $tool.Path; solution = $tool.Solution; success = $success; status = $(if ($success) { 'built' } else { 'failed' }); reason = 'always'; detail = $detail; seconds = $watch.Elapsed.TotalSeconds; exitCode = $exitCode; logFile = $logFile }
+            if (-not $success) { break }
+        }
+        return [pscustomobject]@{ Rows = $rows; Success = $ok; Failed = $(@($rows | Where-Object { $_['status'] -eq 'failed' } | ForEach-Object { $_['repo'] }) | Select-Object -First 1) }
+    }
+    $writeToolsOnly = {
+        # Only developer tools are built (the build order is empty, or -repos named nothing else): plan, the tool
+        # builds, done - and the document with the order's repositories as not selected.
+        param([object[]]$notSelected = @())
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        if ($EventsFile -and -not $DryRun) {
+            Write-OctoBuildEvent -Path $EventsFile -Command 'Invoke-BuildEnvironment' -Event 'plan' -Data ([ordered]@{ repos = @($toolBuilds | ForEach-Object { [ordered]@{ repo = $_.Name; mode = 'dotnet'; action = 'build'; reason = 'always'; dependsOn = @() } }); count = $toolBuilds.Count })
+        }
+        $tools = & $runTools
+        $watch.Stop()
+        if ($EventsFile -and -not $DryRun) {
+            Write-OctoBuildEvent -Path $EventsFile -Command 'Invoke-BuildEnvironment' -Event 'done' -Data ([ordered]@{ success = $tools.Success; failedRepo = $tools.Failed; failedStep = $(if ($tools.Success) { $null } else { 'build' }); elapsedSeconds = $watch.Elapsed.TotalSeconds })
+        }
+        $global:LASTEXITCODE = if ($tools.Success) { 0 } else { 1 }
+        $skippedRows = @($notSelected | ForEach-Object {
+                if ($DryRun) { [ordered]@{ repo = $_.Name; path = $_.Path; action = 'skip'; reason = 'notSelected'; detail = 'not named in -repos' } }
+                else { [ordered]@{ repo = $_.Name; path = $_.Path; success = $true; status = 'skipped'; reason = 'notSelected'; detail = 'not named in -repos' } }
+            })
+        if ($Json) {
+            $data = [ordered]@{ success = $tools.Success; repositories = @(@($tools.Rows) + $skippedRows); synced = $false
+                builtCount = @($tools.Rows | Where-Object { $_['status'] -eq 'built' }).Count; skippedCount = $skippedRows.Count
+                environment = [ordered]@{ name = $env; path = $environmentPath; base = $basePath; repos = @($notSelected | ForEach-Object Name); inPlace = @{}; toolRepos = $toolRepos } }
+            if (-not $tools.Success) { $data['error'] = "The build of the developer tool $($tools.Failed) failed, see $(@($tools.Rows)[-1]['logFile'])."; $data['failedRepo'] = $tools.Failed }
+            if ($DryRun) { $data['whatIf'] = $true }
+            Write-OctoJson -Command 'Invoke-BuildEnvironment' -Data $data
+        }
+        elseif (-not $tools.Success) { Write-Error "The build of the developer tool $($tools.Failed) failed, see $(@($tools.Rows)[-1]['logFile'])." }
+        elseif ($DryRun) { foreach ($row in $tools.Rows) { Write-Host "Would build developer tool $($row['repo']): $($row['solution'])" -ForegroundColor DarkGray } }
+    }
+
     foreach ($repo in @($manifest['repos'] | Where-Object { -not (Test-OctoEnvironmentToolRepo -repo $_['name']) -and (Test-OctoEnvironmentRepoInPlace -repo $_ -environmentPath $environmentPath) })) {
         if (-not (Test-Path -LiteralPath $repo['path'] -PathType Container)) { & $fail "In-place worktree $($repo['path']) of $($repo['name']) does not exist."; return }
         $external[[string]$repo['name']] = [string]$repo['path']
@@ -3436,9 +3622,10 @@ function Invoke-BuildEnvironment {
             } | ForEach-Object { [string]$_['name'] })
         if ($missing.Count -gt 0) { & $fail "Environment $env holds no repository to build: the worktree(s) of $($missing -join ', ') are missing in $environmentPath."; return }
         if ($toolRepos.Count -eq 0 -and $others.Count -eq 0) { & $fail "Environment $env holds no repository."; return }
+        if ($toolBuilds.Count -gt 0) { & $writeToolsOnly; return }
         # Only developer tools and repositories without a build target: nothing to build is a result, not a failure.
         $global:LASTEXITCODE = 0
-        $note = "Environment $env holds only developer tools ($($toolRepos -join ', ')) - nothing to build."
+        $note = "Environment $env holds only developer tools ($($toolRepos -join ', ')) - nothing to build$(if ($toolRepos -contains 'octo-tools') { " (-repos octo-tools builds its $script:ToolSolution)" })."
         if ($others.Count -gt 0) {
             $note = "Environment $env holds nothing to build: $(@(@($toolRepos | ForEach-Object { "$_ (developer tool)" }) + @($others | ForEach-Object { "$($_['name']) (no build target)" })) -join ', ')."
         }
@@ -3459,6 +3646,8 @@ function Invoke-BuildEnvironment {
 
     # AB#8814: -repos / -skip narrow the build; unknown names are refused before anything runs.
     $orderNames = [string[]]@($order | ForEach-Object Name)
+    # -repos named only developer tools (AB#11812): they are built, the repositories of the build order are not selected.
+    if ($toolBuilds.Count -gt 0 -and $repos.Count -eq 0) { & $writeToolsOnly -notSelected $order; return }
     try { $selection = Get-OctoEnvironmentBuildSelection -env $env -order $orderNames -repos $repos -skip $skip -toolRepos $toolRepos }
     catch { & $fail $_.Exception.Message; return }
 
@@ -3563,6 +3752,21 @@ function Invoke-BuildEnvironment {
     if ($EventsFile) { $range['EventsFile'] = $EventsFile }
     if ($DryRun) { $range['WhatIf'] = $true }
 
+    # Developer tools named next to other repositories (AB#11812) build first; a failed one stops the build.
+    $toolRun = $null
+    if ($toolBuilds.Count -gt 0) {
+        $toolRun = & $runTools
+        if (-not $toolRun.Success) {
+            $message = "The build of the developer tool $($toolRun.Failed) failed, see $(@($toolRun.Rows)[-1]['logFile'])."
+            if ($EventsFile) { Write-OctoBuildEvent -Path $EventsFile -Command 'Invoke-BuildEnvironment' -Event 'done' -Data ([ordered]@{ success = $false; failedRepo = $toolRun.Failed; failedStep = 'build'; elapsedSeconds = 0 }) }
+            $global:LASTEXITCODE = 1
+            if ($Json) { Write-OctoJson -Command 'Invoke-BuildEnvironment' -Data ([ordered]@{ success = $false; error = $message; failedRepo = $toolRun.Failed; environment = $env; synced = $null -ne $sync; repositories = @($toolRun.Rows) }) }
+            else { Write-Error $message }
+            return
+        }
+        if (-not $Json -and -not $DryRun) { Write-Host "Developer tool(s) built: $(@($toolRun.Rows | ForEach-Object { $_['repo'] }) -join ', ')" -ForegroundColor Green }
+    }
+
     # The credentials file exists only while the build runs; it is deleted in finally, also after a failure.
     $restoreConfig = $null
     try {
@@ -3606,6 +3810,7 @@ function Invoke-BuildEnvironment {
         else { 'Invoke-BuildRange returned no JSON document (no output).' }
         $exitCode = 1
     }
+    if ($null -ne $toolRun) { $data['repositories'] = @(@($toolRun.Rows) + @($data['repositories'])) }
     $data['environment'] = [ordered]@{ name = $env; path = $environmentPath; base = $basePath; repos = @($order | ForEach-Object Name); inPlace = $external; toolRepos = $toolRepos }
     $data['synced'] = $null -ne $sync
     $data['selection'] = [ordered]@{ repos = @($selection.Build); skipped = $selection.Skipped; buildUnchanged = [bool]$buildUnchanged }

@@ -11,7 +11,9 @@ public static class LaneRepositories
     /// <summary>
     ///     Folders named octo-* that are developer tools, not OctoMesh repositories. After the move to the lanes layout the old
     ///     flat root holds only these (and other folders); counted as repositories, its old failed jobs would stay current
-    ///     failures for ever. Get-OctoBuildOrder leaves out octo-tools and octo-devstack the same way (octo-claude-pm not yet).
+    ///     failures for ever. octo-tools' Invoke-BuildEnvironment counts the same three as developer tools (AB#11812): it builds
+    ///     none of them by default, and builds octo-tools' devstack/Octo.DevStack.sln only when lane_build names octo-tools in
+    ///     repos and the worktree is the lane's own linked worktree (never the base or the daemon checkout).
     /// </summary>
     public static readonly IReadOnlySet<string> DeveloperTools =
         new HashSet<string>(["octo-tools", "octo-devstack", "octo-claude-pm"], StringComparer.OrdinalIgnoreCase);
