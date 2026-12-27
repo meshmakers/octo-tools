@@ -1451,6 +1451,10 @@ lane_remove(owner, session, lane="ab8625-enum-null")
   queue order, and a waiting lane build holds back everything queued after it. `syncMain=true` refreshes the environment's
   snapshot of the base lane's feed first and is refused while a `range` or `all` build of the base lane runs or waits (the
   snapshot would take over a half-built feed).
+- **octo-tools in a lane** (AB#11812): `lane_build(owner, lane, repos=['octo-tools'])` builds `devstack/Octo.DevStack.sln`
+  of the lane's octo-tools worktree (tests included) as a repo of the job, so `verify_record.py devstack` accepts it;
+  without `repos` octo-tools is not built. It builds only in the lane's own linked worktree `wt-<lane>/octo-tools` -
+  never the base checkout, the daemon's checkout or an in-place, symlinked or `..` path (refused before a job exists).
 - **Repos in parallel** (octo-tools AB#8814): `Invoke-BuildEnvironment` builds independent repos of an environment at the
   same time, two by default; `lane_build(maxParallel=n)` (1-16; 1 = one after the other) changes that, and
   `build_plan` shows what each repo waits for (`dependsOn`) and which ones build alone (`exclusive`). While several
@@ -1580,6 +1584,15 @@ lane_dotnet(owner, lane="ab9580-dotnet11", dotnetRoot="/opt/homebrew/opt/dotnet/
   `DOTNET_MSBUILD_SDK_RESOLVER_*` variables removed.
 - `targetFramework`: the `${tfm}` of those services (`bin/<configuration>/net11.0`). Services of the base lane in the
   lane stack keep `targetFramework` of `devstack.yaml` and the daemon's dotnet.
+- `lane_create` sets it by itself (AB#11814) when a repo of the new lane pins an SDK in its `global.json`
+  (`sdk.version`, `rollForward` - default `latestPatch` -, `allowPrerelease`, matched as the muxer matches them) that
+  the daemon's dotnet (the first `dotnet` on its PATH, Homebrew's wrapper resolved to `libexec`) lacks: the first known
+  root that satisfies every pin (Homebrew's `opt/dotnet/libexec` and `opt/dotnet@<n>/libexec`, `/usr/local/share/dotnet`,
+  `/usr/share/dotnet`, `/usr/lib/dotnet`, `~/.dotnet`; Windows `Program Files\dotnet`, `~/.dotnet`), with
+  `targetFramework` `net<major>.0` when the pinned SDK is a newer major than `targetFramework` of `devstack.yaml`; the
+  answer's note says so. Without such a root the note says so, and `lane_build` refuses before a job exists, naming
+  `lane_dotnet`, while neither the lane's root nor the daemon's has the pinned SDK. A repo without a pin is not judged
+  (a target framework bump without `global.json` still shows as NETSDK1045 in the build).
 - Each value is kept when left out; `clear=true` removes the setting. Only the lane's owner sets it (AB#10934). It is
   kept in `<lane>/.octo/devstack-lane.json` (removed with the lane; octo-tools never writes it) and shown by
   `lane_list` (`dotnet`, or `dotnetProblem` for a file that cannot be used - such a lane's builds fail instead of
