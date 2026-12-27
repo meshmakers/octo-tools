@@ -25,7 +25,8 @@ public sealed partial class BuildQueue
         string? OutputTail,
         Dictionary<string, RepoCounts> Counts,
         List<BuildTestProject>? Tests,
-        List<BuildRepoEvidence> Evidence);
+        List<BuildRepoEvidence> Evidence,
+        BuildNoTestProjectSearch? NoTestProject = null);
 
     private sealed class StepRun(StepSpec spec, string eventsFile, string exitFile)
     {
@@ -180,6 +181,7 @@ public sealed partial class BuildQueue
         private string? _phase;
         private bool _success;
         private List<BuildTestProject>? _tests;
+        private BuildNoTestProjectSearch? _noTestProject;
         private int _warningCount;
 
         public BuildJob(string id, long sequence, BuildRequest request, PlannedBuild planned, string logFile, string directory, string jobFile)
@@ -478,6 +480,20 @@ public sealed partial class BuildQueue
             _changed?.Invoke();
         }
 
+        /// <summary>
+        ///     AB#11809: the finished test run was an unfiltered run of a repository without any test project; it succeeded and
+        ///     tested nothing. Set only by the daemon from the cmdlet's structured field; kept in the job file.
+        /// </summary>
+        public void SetNoTestProject(BuildNoTestProjectSearch searched)
+        {
+            lock (_sync)
+            {
+                _noTestProject = searched;
+            }
+
+            _changed?.Invoke();
+        }
+
         /// <summary>Whether the work trees were read when the job started (a job taken over after a daemon restart has them).</summary>
         public bool HasEvidence
         {
@@ -600,7 +616,7 @@ public sealed partial class BuildQueue
                 return new JobSnapshot(State, _success, StartedAt, FinishedAt, _phase, _outcome, _stopped.ToList(), _notes.ToList(),
                     _errors.Where(e => e.Value.Count > 0).ToDictionary(e => e.Key, e => e.Value.ToList()), _errorCount, _warningCount,
                     new Dictionary<string, string>(_perRepoLogs, StringComparer.OrdinalIgnoreCase), _results.ToList(), _outputTail,
-                    new Dictionary<string, RepoCounts>(_counts, StringComparer.OrdinalIgnoreCase), _tests?.ToList(), _evidence.ToList());
+                    new Dictionary<string, RepoCounts>(_counts, StringComparer.OrdinalIgnoreCase), _tests?.ToList(), _evidence.ToList(), _noTestProject);
             }
         }
 
@@ -619,6 +635,7 @@ public sealed partial class BuildQueue
                     ErrorCount = _errorCount, WarningCount = _warningCount, PerRepoLogs = new Dictionary<string, string>(_perRepoLogs),
                     Results = _results.Select(r => (JsonObject)r.DeepClone()).ToList(), OutputTail = _outputTail, Files = _files.ToList(),
                     Steps = Steps.Select(s => s.ToRecord()).ToList(), Reattached = Reattached, Legacy = Legacy, Tests = _tests?.ToList(),
+                    NoTestProject = _noTestProject != null ? true : null, NoTestProjectSearched = _noTestProject,
                     Evidence = _evidence.Count > 0 ? _evidence.ToList() : null
                 };
             }
@@ -638,7 +655,9 @@ public sealed partial class BuildQueue
                 State = record.State, StartedAt = record.StartedAt, FinishedAt = record.FinishedAt, Reattached = record.Reattached,
                 Stopped = record.StoppedNames.Count > 0 ? new StoppedForBuild(record.StoppedNames, record.StoppedOverrides) : StoppedForBuild.None,
                 _success = record.Success, _outcome = record.Outcome, _phase = record.Phase, _outputTail = record.OutputTail,
-                _errorCount = record.ErrorCount, _warningCount = record.WarningCount, _tests = record.Tests
+                _errorCount = record.ErrorCount, _warningCount = record.WarningCount, _tests = record.Tests,
+                // AB#11809: both fields or none - a hand-edited file with only one of them restores no claim
+                _noTestProject = record.NoTestProject == true ? record.NoTestProjectSearched : null
             };
             job._stopped.AddRange(record.StoppedNames);
             job._laneStacks.AddRange(record.LaneStacks ?? []);

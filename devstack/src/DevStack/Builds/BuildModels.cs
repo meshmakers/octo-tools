@@ -167,7 +167,17 @@ public sealed record BuildTests(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? Selection = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    BuildTestWsl? Wsl = null);
+    BuildTestWsl? Wsl = null,
+    // AB#11809: an unfiltered run of a repository without any test project: true, the run succeeded and tested nothing.
+    // Only set from the cmdlet's structured field, never from text; absent on every other run (an older daemon has none).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    bool? NoTestProject = null,
+    // AB#11809: what the cmdlet searched for and where, when NoTestProject is true.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    BuildNoTestProjectSearch? Searched = null);
+
+/// <summary>What Invoke-OctoTestRun searched for in a repository without test projects (AB#11809): the root and the patterns.</summary>
+public sealed record BuildNoTestProjectSearch(string? Root, IReadOnlyList<string> Patterns);
 
 /// <summary>
 ///     What the cmdlet's Docker check found before the Docker projects of a test run (octo-tools AB#8835): check

@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Meshmakers.Octo.DevStack.Common;
 using Meshmakers.Octo.DevStack.Configuration;
 using Meshmakers.Octo.DevStack.Runtime;
@@ -111,6 +112,39 @@ public sealed partial class BuildQueue
     /// </summary>
     internal static bool NoTestRan(IReadOnlyList<BuildTestProject> tests) =>
         tests.Count == 0 || (tests.All(t => t.Total != null) && tests.Sum(t => t.Total ?? 0) == 0);
+
+    /// <summary>The summary of a successful run of a repository without any test project (AB#11809).</summary>
+    internal const string NoTestProjectSummary = "no test project - build only, nothing tested";
+
+    /// <summary>
+    ///     AB#11809: what the cmdlet searched, when a successful test run is the one exception to "no test ran = never green"
+    ///     (AB#9808, AB#8832): the cmdlet's result says noTestProject true (a JSON boolean, not text), it lists no test
+    ///     project and counts no test, and the request ran the whole repository - no project list, no filter, no rerun of
+    ///     failed tests. Everything else (a filter that matched nothing, a rerun without failed tests, an older octo-tools
+    ///     without the field) returns null and stays a failed run.
+    /// </summary>
+    internal static BuildNoTestProjectSearch? NoTestProjectOf(JsonObject? data, IReadOnlyList<BuildTestProject> tests, BuildRequest request)
+    {
+        if (data?["noTestProject"] is not JsonValue flag || !flag.TryGetValue(out bool noTestProject) || !noTestProject)
+        {
+            return null;
+        }
+
+        if (tests.Count > 0 || data["projects"] is JsonArray { Count: > 0 } ||
+            ((data["totals"] as JsonObject)?["total"] is JsonValue total && (!total.TryGetValue(out int count) || count != 0)))
+        {
+            return null;
+        }
+
+        if (request.Projects.Any(p => !string.IsNullOrWhiteSpace(p)) || !string.IsNullOrWhiteSpace(request.Filter) || request.RerunFailed)
+        {
+            return null;
+        }
+
+        var searched = data["searched"] as JsonObject;
+        var patterns = (searched?["patterns"] as JsonArray ?? []).Select(BuildPlanner.Str).OfType<string>().ToList();
+        return new BuildNoTestProjectSearch(BuildPlanner.Str(searched?["root"]), patterns);
+    }
 
     /// <summary>
     ///     lane_test of a frontend repository (octo-frontend-*): refused before it builds anything when the lane does not hold

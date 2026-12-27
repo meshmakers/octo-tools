@@ -1464,7 +1464,14 @@ public sealed partial class BuildQueue : IBuildGuard
             RecordTestDurations(job, events);
             var interrupted = result.Canceled || result.TimedOut || result.IdleTimedOut;
             var failedTests = tests.Sum(t => t.Failed ?? 0);
-            if (success && NoTestRan(tests))
+            if (success && NoTestProjectOf(data, tests, job.Request) is { } searched)
+            {
+                // AB#11809: an unfiltered run of a repository without any test project succeeds and tests nothing; the
+                // structured field (never this summary) tells octo-claude-pm's verification record.
+                job.SetNoTestProject(searched);
+                summary = NoTestProjectSummary;
+            }
+            else if (success && NoTestRan(tests))
             {
                 // AB#9808: a run in which no test ran is never green (b383: a rerunFailed whose last results held no failed test).
                 success = false;
@@ -2166,7 +2173,9 @@ summary = $"{tests.Sum(t => t.Passed ?? 0)} test(s) passed in {tests.Count(t => 
             lockWait, shown,
             Docker: snapshot.Results.Select(r => DockerOf(r["data"] as JsonObject ?? r)).LastOrDefault(d => d != null),
             Selection: Selection(job.Request, job.Planned.Capabilities?.Tests.IncludeSlow == true),
-            Wsl: snapshot.Results.Select(r => WslOf(r["data"] as JsonObject ?? r)).LastOrDefault(w => w != null));
+            Wsl: snapshot.Results.Select(r => WslOf(r["data"] as JsonObject ?? r)).LastOrDefault(w => w != null),
+            NoTestProject: snapshot.NoTestProject != null ? true : null,
+            Searched: snapshot.NoTestProject);
     }
 
     /// <summary>

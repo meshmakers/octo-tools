@@ -2201,6 +2201,13 @@ function Format-OctoTestDuration {
     run with `dotnet test --project <csproj> ... -- --report-trx`, VSTest projects with `dotnet test <csproj>
     --logger trx`; the result names the runner of each project.
 
+    A repository without any test project (AB#11809: no csproj with <IsTestProject>true</IsTestProject> or a
+    Microsoft.NET.Test.Sdk reference, no Angular workspace with a test, lint or i18n:check script, no tests/*.Tests.ps1)
+    is no error in a run without -project, -filter and -rerunFailed: the run succeeds with noTestProject = $true,
+    totals of 0, no projects and `searched` naming what was looked for and where. It tests nothing; octo-devstack
+    reports it as "no test project - build only, nothing tested". With -project, -filter or -rerunFailed a repository
+    without test projects stays a preflight error (a selection that matches nothing is a mistake).
+
 .PARAMETER env
     Feature environment (wt-<env>). Either -env or -branch.
 
@@ -2361,7 +2368,10 @@ function Invoke-OctoTestRun {
         $repo = $target.Repo
         $allProjects = @(Get-OctoTestProjects -repositoryPath $target.RepoPath) + @(Get-OctoFrontendTestProjects -repositoryPath $target.RepoPath) +
             @(Get-OctoPesterTestProjects -repositoryPath $target.RepoPath) + @(Get-OctoFrontendCheckProjects -repositoryPath $target.RepoPath)
-        if ($allProjects.Count -eq 0) { throw "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference, no Angular workspace with a ""test"", ""lint"" or ""i18n:check"" script in its package.json, and no tests/*.Tests.ps1, below $($target.RepoPath))." }
+        $noTestProject = $allProjects.Count -eq 0
+        $noTestProjectText = "$repo has no test project (no csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference, no Angular workspace with a ""test"", ""lint"" or ""i18n:check"" script in its package.json, and no tests/*.Tests.ps1, below $($target.RepoPath))."
+        # AB#11809: only a run of the whole repository may find no test project; a selection that matches nothing stays a mistake.
+        if ($noTestProject -and (@($project | Where-Object { $_ }).Count -gt 0 -or $filter -or $rerunFailed)) { throw $noTestProjectText }
         $selected = $allProjects
         if (@($project | Where-Object { $_ }).Count -gt 0) {
             $names = @($project | Where-Object { $_ } | ForEach-Object { (Resolve-OctoTestProject -name $_ -projects $allProjects).Name })
@@ -2369,6 +2379,50 @@ function Invoke-OctoTestRun {
         }
     }
     catch { & $fail $_.Exception.Message; return }
+
+    if ($noTestProject) {
+        # AB#11809: a repository without any test project is no error for a run of the whole repository: it succeeds, tests
+        # nothing and says so in a structured field (noTestProject) with what was searched - octo-devstack and the
+        # verification record read that field, never the text.
+        $searched = [ordered]@{
+            root     = $target.RepoPath
+            patterns = @(
+                '*.csproj with <IsTestProject>true</IsTestProject> or a Microsoft.NET.Test.Sdk reference (also via Directory.Build.props)',
+                'Angular workspace (angular.json) with a test, lint or i18n:check script in its package.json',
+                'tests/*.Tests.ps1 (Pester)')
+        }
+        $global:LASTEXITCODE = 0
+        if (-not $whatIf) {
+            & $emit 'done' ([ordered]@{ success = $true; failedRepo = $null; failedProject = $null; failedStep = $null; noTestProject = $true; elapsedSeconds = $watch.Elapsed.TotalSeconds; total = 0; passed = 0; failed = 0; skipped = 0 })
+        }
+        if ($Json) {
+            Write-OctoJson -Command $command -Data ([ordered]@{
+                    success        = $true
+                    exitCode       = 0
+                    whatIf         = $whatIf
+                    noTestProject  = $true
+                    searched       = $searched
+                    failedStep     = $null
+                    failedProject  = $null
+                    error          = $null
+                    environment    = $target.Environment
+                    lanePath       = $target.LanePath
+                    repo           = $repo
+                    repoPath       = $target.RepoPath
+                    inPlace        = $target.InPlace
+                    configuration  = $configuration
+                    filter         = $null
+                    rerunFailed    = $false
+                    includeSlow    = [bool]$includeSlow
+                    totals         = $totals
+                    elapsedSeconds = $watch.Elapsed.TotalSeconds
+                    projects       = @()
+                })
+            return
+        }
+        Write-Host "Invoke-OctoTestRun: $noTestProjectText Nothing tested." -ForegroundColor Yellow
+        return
+    }
 
     $resultsRoot = Get-OctoTestResultsRoot -lanePath $target.LanePath -repo $repo
     $laneSettings = Get-OctoLaneBuildSettings -laneRootPath $target.LanePath

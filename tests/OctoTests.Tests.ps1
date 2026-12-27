@@ -1890,15 +1890,44 @@ Describe 'Invoke-OctoTestRun' {
     }
 
     Context 'preflight, plan and events' {
-        It 'refuses -env together with -branch, neither of them, an unknown repository, an unknown project and a repository without tests' {
+        It 'refuses -env together with -branch, neither of them, an unknown repository and an unknown project' {
             (Get-Doc (Invoke-OctoTestRun -env feat-a -branch branches/main -repo octo-sample-services -Json -ErrorAction SilentlyContinue)).data.error | Should -Match 'either -env or -branch'
             (Get-Doc (Invoke-OctoTestRun -repo octo-sample-services -Json -ErrorAction SilentlyContinue)).data.error | Should -Match 'Pass -env'
             (Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-nope -Json -ErrorAction SilentlyContinue)).data.error | Should -Match 'not part of the build order'
             (Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-sample-services -project Nope -Json -ErrorAction SilentlyContinue)).data.error | Should -Match "Test project 'Nope' not found"
+        }
+
+        It 'reports a repository without test projects as noTestProject on a whole run, testing nothing (AB#11809)' {
             New-TestCsproj (Join-Path $ws.Main 'octo-plain/src/Plain') 'Plain'
-            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-plain -Json -ErrorAction SilentlyContinue)
-            $doc.data.error | Should -Match 'has no test project'
-            $doc.data.failedStep | Should -Be 'preflight'
+            $events = Join-Path $TestDrive 'events/no-test-project.jsonl'
+            if (Test-Path $events) { Remove-Item $events }
+            $doc = Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-plain -EventsFile $events -lockPath $script:LockPath -Json)
+            $global:LASTEXITCODE | Should -Be 0
+            $doc.data.success | Should -BeTrue
+            $doc.data.noTestProject | Should -BeTrue
+            $doc.data.totals.total | Should -Be 0
+            @($doc.data.projects).Count | Should -Be 0
+            $doc.data.searched.root | Should -Be (Join-Path $ws.Main 'octo-plain')
+            @($doc.data.searched.patterns).Count | Should -Be 3
+            $doc.data.searched.patterns[0] | Should -Match 'IsTestProject'
+            $script:Calls.Count | Should -Be 0
+            $done = @(Get-Content $events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object event -EQ 'done')
+            $done.Count | Should -Be 1
+            $done[0].success | Should -BeTrue
+            $done[0].noTestProject | Should -BeTrue
+        }
+
+        It 'keeps a repository without test projects a preflight error with -project, -filter or -rerunFailed (AB#11809 abuse case 2)' {
+            New-TestCsproj (Join-Path $ws.Main 'octo-plain/src/Plain') 'Plain'
+            foreach ($doc in @(
+                    (Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-plain -filter 'FullyQualifiedName~Nothing' -Json -ErrorAction SilentlyContinue)),
+                    (Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-plain -project Plain -Json -ErrorAction SilentlyContinue)),
+                    (Get-Doc (Invoke-OctoTestRun -branch branches/main -repo octo-plain -rerunFailed -Json -ErrorAction SilentlyContinue)))) {
+                $doc.data.success | Should -BeFalse
+                $doc.data.error | Should -Match 'has no test project'
+                $doc.data.failedStep | Should -Be 'preflight'
+                $doc.data.PSObject.Properties['noTestProject'] | Should -BeNullOrEmpty
+            }
             $global:LASTEXITCODE | Should -Be 1
             $script:Calls.Count | Should -Be 0
         }
