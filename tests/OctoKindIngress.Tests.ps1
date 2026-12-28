@@ -16,6 +16,7 @@ BeforeAll {
 
 AfterAll {
     Remove-Variable -Name KindIngressHelmCalls -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name KindIngressUpgradeExit -Scope Global -ErrorAction SilentlyContinue
 }
 
 Describe 'Install-OctoKubernetes -IngressController' {
@@ -145,6 +146,28 @@ Describe 'Install-OctoKindIngressController' {
         }
         $ok | Should -BeFalse
         ($global:KindIngressHelmCalls | Where-Object { $_ -like 'upgrade *' }) | Should -BeNullOrEmpty
+    }
+
+    It 'returns exactly <expected> while helm prints output (exit code <code>)' -ForEach @(
+        @{ code = 0; expected = $true }
+        @{ code = 1; expected = $false }
+    ) {
+        $global:KindIngressUpgradeExit = $code
+        Mock -ModuleName Install-OctoKubernetes helm {
+            $global:KindIngressHelmCalls.Add(($args -join ' '))
+            "helm says something about $($args[0])"
+            $global:LASTEXITCODE = if ($args[0] -eq 'upgrade') { $global:KindIngressUpgradeExit } else { 0 }
+        }
+        Mock -ModuleName Install-OctoKubernetes Write-Host {}
+        Mock -ModuleName Install-OctoKubernetes Out-Host {}
+        $ok = InModuleScope Install-OctoKubernetes -Parameters @{ dir = $script:K8sDir } {
+            param($dir)
+            Install-OctoKindIngressController -Plan (Get-OctoKindIngressPlan -IngressController traefik) -KubeContext 'kind-kind' -K8sDir $dir -ErrorAction SilentlyContinue
+        }
+        # A non-empty array would be truthy and let Install-OctoKubernetes go on after a failed install.
+        $ok | Should -BeOfType [bool]
+        @($ok).Count | Should -Be 1
+        $ok | Should -Be $expected
     }
 
     It 'refuses a context that is not a local kind cluster' {

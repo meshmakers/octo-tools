@@ -89,7 +89,8 @@ passed in is touched.
     & helm status $Plan.OtherRelease --kube-context $KubeContext --namespace $Plan.OtherNamespace 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) {
         Write-Host "Removing $($Plan.OtherLabel) (it uses the same host ports 80/443 as $($Plan.Label))" -ForegroundColor Yellow
-        & helm uninstall $Plan.OtherRelease --kube-context $KubeContext --namespace $Plan.OtherNamespace --wait --timeout 180s
+        # Out-Host: the output of helm must not become part of the returned value (a non-empty array is truthy).
+        & helm uninstall $Plan.OtherRelease --kube-context $KubeContext --namespace $Plan.OtherNamespace --wait --timeout 180s | Out-Host
         if ($LASTEXITCODE -ne 0) { Write-Error "Removing $($Plan.OtherLabel) failed"; return $false }
     }
 
@@ -99,7 +100,7 @@ passed in is touched.
     Write-Host "Installing $($Plan.Label) ($($Plan.Version))" -ForegroundColor Green
     & helm upgrade --install $Plan.Release $Plan.Chart `
         --kube-context $KubeContext --namespace $Plan.Namespace --create-namespace `
-        --version $Plan.Version -f (Join-Path $K8sDir $Plan.ValuesFile) --wait --timeout 180s
+        --version $Plan.Version -f (Join-Path $K8sDir $Plan.ValuesFile) --wait --timeout 180s | Out-Host
     if ($LASTEXITCODE -ne 0) { Write-Error "$($Plan.Label) install failed"; return $false }
     return $true
 }
