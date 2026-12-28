@@ -1,0 +1,31 @@
+# Traefik for the local kind cluster, installed by Install-OctoKubernetes -IngressController traefik.
+# NodePort 30080/30443 are mapped to host 80/443 by kubernetes/kind-cluster.yaml (the same ports ingress-nginx uses,
+# so only one of the two runs). Chart 43.4.0 = Traefik v3.8.3; the octo-mesh chart's Traefik objects need v3.6.2+.
+deployment:
+  replicas: 1
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+  name: traefik
+providers:
+  # Middleware and IngressRoute objects of the octo-mesh chart (/metrics guard, CORS allowlist, body size).
+  kubernetesCRD:
+    enabled: true
+  # The existing Ingress objects of the platform and the workloads.
+  kubernetesIngress:
+    enabled: true
+service:
+  spec:
+    type: NodePort
+ports:
+  web:
+    nodePort: 30080
+    # Plain HTTP is redirected to HTTPS, as ingress-nginx does for an Ingress with TLS.
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+  websecure:
+    nodePort: 30443

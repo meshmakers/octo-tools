@@ -317,6 +317,9 @@ Load the cmdlets:
 # ingress-nginx + cert-manager (mm-cloud-issuer, CA trusted) + the Communication Operator.
 # Idempotent; refuses if the docker-compose infra is running.
 Install-OctoKubernetes
+
+# The same with Traefik instead of ingress-nginx, see "Web exposure" below.
+Install-OctoKubernetes -IngressController traefik
 ```
 
 The Communication Operator is deployed by `Install-OctoKubernetes` itself, pulled from the dev
@@ -407,13 +410,23 @@ and loaded keeps its `<registry>/meshmakers/...` prefix, a locally built one has
 assuming either, the cmdlet asks the node which reference it actually holds and sets
 `image.privateRegistry` to match, reporting its choice.
 
-## Web exposure (ingress-nginx + cert-manager)
+## Web exposure (ingress controller + cert-manager)
 
-`Install-OctoKubernetes` installs **ingress-nginx** (class `nginx`, NodePort 30080/30443 mapped
+`Install-OctoKubernetes` installs **ingress-nginx** (class `nginx`, chart 4.15.1, NodePort 30080/30443 mapped
 to host 80/443 by `kind-cluster.yaml`) and **cert-manager** (jetstack), then applies a CA
 `ClusterIssuer` named **`mm-cloud-issuer`** backed by a local self-signed root CA — the same
 name/kind test-2/staging use, so an app's `ingress`/`publicUri` values copy over unchanged.
 Pass `-SkipIngress` to skip it.
+
+`-IngressController traefik` installs **Traefik** instead (class `traefik`, chart 43.4.0 = Traefik v3.8.3,
+`traefik-values.yaml`: the Kubernetes Ingress and CRD providers, the same NodePorts, HTTP redirected to HTTPS).
+The two controllers share the host ports, so the release of the other one is uninstalled first; switching back is
+`Install-OctoKubernetes` without the parameter. With Traefik the operator is deployed with
+`operator.ingress.className=traefik`: it derives `Ingress.Controller` from the class name and leaves the
+`nginx.ingress.kubernetes.io/*` annotations out of the workloads it deploys. The octo-mesh chart renders its
+Traefik objects (IngressRoute and Middleware for the `/metrics` guard, the CORS allowlist and the body size) with
+`ingress.className: traefik`; they need Traefik v3.6.2 or later. `Deploy-OctoOperator -IngressController traefik`
+redeploys only the operator.
 
 Apps are reached at **`https://<name>.localhost`** — `*.localhost` resolves to `127.0.0.1` in
 browsers and the macOS resolver with no external service and no `/etc/hosts` edit. For Linux /
@@ -428,6 +441,7 @@ ingress:
     cert-manager.io/cluster-issuer: mm-cloud-issuer
 publicUri: "https://<name>.localhost"
 ```
+(`className: traefik` on a cluster installed with `-IngressController traefik`.)
 
 The local root CA (CN **"OctoMesh Local Dev Root CA"**, exported to
 `infrastructure/local-root-ca.crt`) is **trusted automatically during setup** so browsers/tools

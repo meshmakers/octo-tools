@@ -1,4 +1,4 @@
-# Install-OctoKubernetes — local kind dev cluster (CRDs, in-cluster infra, ingress-nginx +
+# Install-OctoKubernetes — local kind dev cluster (CRDs, in-cluster infra, ingress-nginx or Traefik +
 # cert-manager). Extracted from Install-OctoInfrastructure.psm1; the docker-compose infra
 # (Install-OctoInfrastructure) stays there. Test-DockerComposeInfraRunning moved here because
 # it is only used to refuse the kind bring-up while the compose stack is up.
@@ -12,6 +12,96 @@ function Test-DockerComposeInfraRunning {
         if ($running -contains $n) { return $true }
     }
     return $false
+}
+
+function Get-OctoKindIngressPlan {
+    <#
+.SYNOPSIS
+Returns what Install-OctoKubernetes installs for one ingress controller of the local kind cluster.
+
+.DESCRIPTION
+Pure function (no helm, no kubectl): the Helm repository, chart, pinned version, release, namespace and values file of
+the chosen controller, the IngressClass it serves, and the release of the other controller. Both controllers use the
+NodePorts 30080/30443 that kind-cluster.yaml maps to host 80/443, so only one of them may run at a time:
+Install-OctoKubernetes removes the other release before it installs this one.
+
+.PARAMETER IngressController
+nginx (ingress-nginx, the default) or traefik.
+#>
+    param(
+        [Parameter(Mandatory)] [ValidateSet('nginx', 'traefik')] [string]$IngressController
+    )
+
+    $nginx = [ordered]@{
+        Controller = 'nginx'
+        RepoName   = 'ingress-nginx'
+        RepoUrl    = 'https://kubernetes.github.io/ingress-nginx'
+        Chart      = 'ingress-nginx/ingress-nginx'
+        Version    = '4.15.1'
+        Release    = 'ingress-nginx'
+        Namespace  = 'ingress-nginx'
+        ValuesFile = 'ingress-nginx-values.yaml'
+        ClassName  = 'nginx'
+        Label      = 'ingress-nginx'
+    }
+    # Chart 43.4.0 = Traefik v3.8.3; the octo-mesh chart's Traefik objects (IngressRoute, Middleware) need v3.6.2+.
+    $traefik = [ordered]@{
+        Controller = 'traefik'
+        RepoName   = 'traefik'
+        RepoUrl    = 'https://traefik.github.io/charts'
+        Chart      = 'traefik/traefik'
+        Version    = '43.4.0'
+        Release    = 'traefik'
+        Namespace  = 'traefik'
+        ValuesFile = 'traefik-values.yaml'
+        ClassName  = 'traefik'
+        Label      = 'Traefik'
+    }
+
+    if ($IngressController -eq 'traefik') { $plan = $traefik; $other = $nginx } else { $plan = $nginx; $other = $traefik }
+    $plan['OtherRelease'] = $other.Release
+    $plan['OtherNamespace'] = $other.Namespace
+    $plan['OtherLabel'] = $other.Label
+    return [pscustomobject]$plan
+}
+
+function Install-OctoKindIngressController {
+    <#
+.SYNOPSIS
+Installs the ingress controller of a plan from Get-OctoKindIngressPlan into the kind cluster; returns $true on success.
+
+.DESCRIPTION
+Removes the release of the other controller first when it exists (both bind the NodePorts 30080/30443), then runs
+'helm upgrade --install' with the pinned chart version and the values file of the plan. Only the local kind context
+passed in is touched.
+#>
+    param(
+        [Parameter(Mandatory)] $Plan,
+        [Parameter(Mandatory)] [string]$KubeContext,
+        [Parameter(Mandatory)] [string]$K8sDir
+    )
+
+    if ($KubeContext -notlike 'kind-*') {
+        Write-Error "Install-OctoKindIngressController only installs into a local kind context (kind-*), not '$KubeContext'."
+        return $false
+    }
+
+    & helm status $Plan.OtherRelease --kube-context $KubeContext --namespace $Plan.OtherNamespace 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "Removing $($Plan.OtherLabel) (it uses the same host ports 80/443 as $($Plan.Label))" -ForegroundColor Yellow
+        & helm uninstall $Plan.OtherRelease --kube-context $KubeContext --namespace $Plan.OtherNamespace --wait --timeout 180s
+        if ($LASTEXITCODE -ne 0) { Write-Error "Removing $($Plan.OtherLabel) failed"; return $false }
+    }
+
+    & helm repo add $Plan.RepoName $Plan.RepoUrl 2>$null | Out-Null
+    & helm repo update $Plan.RepoName | Out-Null
+
+    Write-Host "Installing $($Plan.Label) ($($Plan.Version))" -ForegroundColor Green
+    & helm upgrade --install $Plan.Release $Plan.Chart `
+        --kube-context $KubeContext --namespace $Plan.Namespace --create-namespace `
+        --version $Plan.Version -f (Join-Path $K8sDir $Plan.ValuesFile) --wait --timeout 180s
+    if ($LASTEXITCODE -ne 0) { Write-Error "$($Plan.Label) install failed"; return $false }
+    return $true
 }
 
 function Install-OctoKubernetes {
@@ -66,11 +156,20 @@ Bind the infra + ingress host ports on 0.0.0.0 instead of the default 127.0.0.1
 RabbitMQ (dev creds, CrateDB auth-less) to the network — only use on a trusted network.
 Takes effect only when the cluster is created (recreate to change).
 
+.PARAMETER IngressController
+The ingress controller of the cluster: nginx (ingress-nginx, class 'nginx', the default) or traefik (Traefik, class
+'traefik', kubernetes/traefik-values.yaml). Both use the host ports 80/443, so the release of the other controller is
+removed first. With traefik the operator is deployed with ingress class 'traefik', so the workloads it deploys get
+Traefik ingresses without nginx annotations.
+
 .EXAMPLE
 Install-OctoKubernetes
 
 .EXAMPLE
 Install-OctoKubernetes -branch dev/feature-x
+
+.EXAMPLE
+Install-OctoKubernetes -IngressController traefik
 
 .NOTES
 Requires kind, helm, and kubectl on PATH. The CRDs chart is read from
@@ -93,9 +192,11 @@ Requires kind, helm, and kubectl on PATH. The CRDs chart is read from
         [Parameter()] [switch]$AssumeFreshCrateDbVolume,
         # Never ask a question (CrateDB snapshot without enough disk space aborts instead). Use it for agents and CI.
         [Parameter()] [switch]$NonInteractive,
-        # Skip installing ingress-nginx + cert-manager + the mm-cloud-issuer CA ClusterIssuer.
+        # Skip installing the ingress controller + cert-manager + the mm-cloud-issuer CA ClusterIssuer.
         # By default they are installed so the local cluster exposes web workloads like staging.
         [Parameter()] [switch]$SkipIngress,
+        # Ingress controller: nginx (default, unchanged) or traefik. Only one runs (same host ports).
+        [Parameter()] [ValidateSet('nginx', 'traefik')] [string]$IngressController = 'nginx',
         # By default the infra + ingress host ports bind to 127.0.0.1 (loopback only). Pass
         # -ExposeLan to bind them on 0.0.0.0 so other machines on the LAN can reach them —
         # this exposes Mongo/CrateDB/RabbitMQ (dev creds) to the network, so only use it on a
@@ -372,15 +473,11 @@ server = "https://$DevRegistry"
     $caTrustNote = $null
     if (-not $SkipIngress) {
         $ctx = "kind-$ClusterName"
-        & helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx 2>$null | Out-Null
-        & helm repo add jetstack https://charts.jetstack.io 2>$null | Out-Null
-        & helm repo update ingress-nginx jetstack | Out-Null
+        $ingressPlan = Get-OctoKindIngressPlan -IngressController $IngressController
+        if (-not (Install-OctoKindIngressController -Plan $ingressPlan -KubeContext $ctx -K8sDir $k8sDir)) { return }
 
-        Write-Host "Installing ingress-nginx (4.15.1)" -ForegroundColor Green
-        & helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx `
-            --kube-context $ctx --namespace ingress-nginx --create-namespace `
-            --version 4.15.1 -f (Join-Path $k8sDir "ingress-nginx-values.yaml") --wait --timeout 180s
-        if ($LASTEXITCODE -ne 0) { Write-Error "ingress-nginx install failed"; return }
+        & helm repo add jetstack https://charts.jetstack.io 2>$null | Out-Null
+        & helm repo update jetstack | Out-Null
 
         Write-Host "Installing cert-manager (v1.20.2)" -ForegroundColor Green
         & helm upgrade --install cert-manager jetstack/cert-manager `
@@ -432,10 +529,10 @@ server = "https://$DevRegistry"
         # output (native helm/kubectl stdout) under -Json so only our envelope reaches
         # stream 1; let it stream normally otherwise.
         if ($Json) {
-            Deploy-OctoOperator -branch $branch -ClusterName $ClusterName -SkipRegistryCheck:$SkipRegistryCheck 6>&1 | Out-Null
+            Deploy-OctoOperator -branch $branch -ClusterName $ClusterName -SkipRegistryCheck:$SkipRegistryCheck -IngressController $IngressController 6>&1 | Out-Null
         }
         else {
-            Deploy-OctoOperator -branch $branch -ClusterName $ClusterName -SkipRegistryCheck:$SkipRegistryCheck
+            Deploy-OctoOperator -branch $branch -ClusterName $ClusterName -SkipRegistryCheck:$SkipRegistryCheck -IngressController $IngressController
         }
     }
 
@@ -459,7 +556,8 @@ server = "https://$DevRegistry"
         Write-Host "  Operator:          deployed (dev registry, :main-latest)" -ForegroundColor Cyan
     }
     if (-not $SkipIngress) {
-        Write-Host "  Ingress:           ingress-nginx (class 'nginx'), apps at https://<name>.localhost" -ForegroundColor Cyan
+        $ingressPlan = Get-OctoKindIngressPlan -IngressController $IngressController
+        Write-Host "  Ingress:           $($ingressPlan.Label) (class '$($ingressPlan.ClassName)'), apps at https://<name>.localhost" -ForegroundColor Cyan
         Write-Host "  TLS issuer:        mm-cloud-issuer (local root CA)" -ForegroundColor Cyan
     }
     Write-Host "  Current context:   $currentContext" -ForegroundColor Cyan

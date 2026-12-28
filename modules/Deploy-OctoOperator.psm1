@@ -381,6 +381,25 @@ kubectl context of the cluster to patch.
     }
 }
 
+function Get-OctoOperatorIngressArgs {
+    <#
+.SYNOPSIS
+Returns the helm arguments that set the operator's cluster-wide ingress class for the kind cluster's controller.
+
+.DESCRIPTION
+nginx: none (operator-dev-values.yaml already sets className nginx, the default stays unchanged). traefik: className
+traefik; the operator derives Ingress.Controller from the class name and leaves the nginx annotations out of the
+workloads it deploys.
+#>
+    param(
+        [Parameter(Mandatory)] [ValidateSet('nginx', 'traefik')] [string]$IngressController
+    )
+    if ($IngressController -eq 'traefik') {
+        return @('--set', 'operator.ingress.className=traefik')
+    }
+    return @()
+}
+
 function Deploy-OctoOperator {
     <#
 .SYNOPSIS
@@ -418,6 +437,10 @@ in operator-dev-values.yaml overrides it.
 .PARAMETER ControllerHost
 Host/IP of the host-side Communication Controller. When empty, resolved from
 Get-HostLanIPv4 so in-cluster pods can reach the host over the LAN.
+
+.PARAMETER IngressController
+Ingress controller of the kind cluster (Install-OctoKubernetes -IngressController): nginx (default) or traefik. With
+traefik the operator gets ingress class 'traefik' for the workloads it deploys.
 #>
     param(
         [string]$branch = "",
@@ -438,6 +461,7 @@ Get-HostLanIPv4 so in-cluster pods can reach the host over the LAN.
         # operator validates that certificate and has no bypass for its own hub
         # connection.
         [switch]$SkipControllerTlsTrust,
+        [ValidateSet('nginx', 'traefik')] [string]$IngressController = 'nginx',
         [switch]$Json
     )
 
@@ -696,6 +720,7 @@ Get-HostLanIPv4 so in-cluster pods can reach the host over the LAN.
         # Vault's instance_secret_key.
         if (-not $Json) { Write-Host "Deploying operator release '$ReleaseName' (image tag '$ImageTag', registry '$registry', pullPolicy '$pullPolicy', controller '$controllerUri', identity '$authUri')" -ForegroundColor Green }
 
+        $ingressArgs = Get-OctoOperatorIngressArgs -IngressController $IngressController
         $helmOut = & helm upgrade --install $ReleaseName $chart `
             --kube-context $kubeContext `
             --namespace $Namespace `
@@ -703,6 +728,7 @@ Get-HostLanIPv4 so in-cluster pods can reach the host over the LAN.
             --values $values `
             @registryArgs `
             @tlsArgs `
+            @ingressArgs `
             --set "octo-mesh-crds.enabled=false" `
             --set "image.tag=$ImageTag" `
             --set "image.pullPolicy=$pullPolicy" `
