@@ -428,6 +428,15 @@ Traefik objects (IngressRoute and Middleware for the `/metrics` guard, the CORS 
 `ingress.className: traefik`; they need Traefik v3.6.2 or later. `Deploy-OctoOperator -IngressController traefik`
 redeploys only the operator.
 
+**Redeploy the operator-deployed workloads after a switch.** The operator writes the class name and the ingress
+annotations into a workload's Helm values only when it deploys that workload. Workloads deployed before the switch
+keep their old Ingress (class `nginx`, nginx annotations) until they are redeployed, and the other controller does
+not serve it. After switching in either direction, redeploy every adapter, pool and application (Undeploy, then
+Deploy, in Refinery Studio or with octo-cli) and check `kubectl get ingress -A` for the new
+class. The same holds on a cluster: switching a cluster's controller is followed by a redeploy of its workloads.
+The HTTP activator (`services.communication.activatorEnabled`) works only with ingress-nginx for now: the
+octo-mesh chart refuses it together with Traefik.
+
 Apps are reached at **`https://<name>.localhost`** — `*.localhost` resolves to `127.0.0.1` in
 browsers and the macOS resolver with no external service and no `/etc/hosts` edit. For Linux /
 CLI tools that don't special-case `.localhost`, add `127.0.0.1 <name>.localhost` to `/etc/hosts`.
