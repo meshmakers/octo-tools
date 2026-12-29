@@ -89,6 +89,32 @@ Describe 'kubernetes/traefik-values.yaml' {
         $script:Traefik | Should -Match '(?ms)kubernetesCRD:\s*\n\s+enabled:\s*true'
         $script:Traefik | Should -Match '(?ms)kubernetesIngress:\s*\n\s+enabled:\s*true'
     }
+
+    # AB#10485: the HTTP activator under Traefik runs on the Ingress class octo-ondemand of the ingress-nginx provider.
+    It 'serves only the Ingress class octo-ondemand through the ingress-nginx provider' {
+        $script:Traefik | Should -Match '(?ms)^  kubernetesIngressNGINX:\s*\n\s+enabled:\s*true'
+        $script:Traefik | Should -Match '(?m)^    ingressClass:\s*octo-ondemand\s*$'
+        $script:Traefik | Should -Match '(?m)^    controllerClass:\s*meshmakers\.io/octo-ondemand\s*$'
+        $script:Traefik | Should -Match '(?m)^    ingressClassByName:\s*true\s*$'
+        $script:Traefik | Should -Match '(?m)^    watchIngressWithoutClass:\s*false\s*$'
+        $script:Traefik | Should -Match '(?m)^    proxyRequestBuffering:\s*true\s*$'
+        $script:Traefik | Should -Match '(?m)^    disableSvcExternalName:\s*true\s*$'
+    }
+
+    It 'gives <_> the 600 s timeouts a wake by the activator needs' -ForEach @('web', 'websecure') {
+        $block = [regex]::Match($script:Traefik, "(?ms)^  $($_):\s*\n(.*?)(?=^  \S|^\S|\z)").Groups[1].Value
+        foreach ($key in 'readTimeout', 'writeTimeout', 'idleTimeout') {
+            $block | Should -Match "(?m)^\s+$($key):\s*600s\s*$"
+        }
+    }
+
+    It 'creates the IngressClass octo-ondemand with the controller meshmakers.io/octo-ondemand, not as default' {
+        $extra = [regex]::Match($script:Traefik, '(?ms)^extraObjects:\s*\n(.*?)(?=^\S|\z)').Groups[1].Value
+        $extra | Should -Match 'kind:\s*IngressClass'
+        $extra | Should -Match 'name:\s*octo-ondemand'
+        $extra | Should -Match 'controller:\s*meshmakers\.io/octo-ondemand'
+        $extra | Should -Not -Match 'is-default-class'
+    }
 }
 
 Describe 'Install-OctoKindIngressController' {
