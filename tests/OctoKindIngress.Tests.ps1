@@ -98,6 +98,7 @@ Describe 'kubernetes/traefik-values.yaml' {
         $script:Traefik | Should -Match '(?m)^    ingressClassByName:\s*true\s*$'
         $script:Traefik | Should -Match '(?m)^    watchIngressWithoutClass:\s*false\s*$'
         $script:Traefik | Should -Match '(?m)^    proxyRequestBuffering:\s*true\s*$'
+        $script:Traefik | Should -Match '(?m)^    disableSvcExternalName:\s*true\s*$'
     }
 
     It 'gives <_> the 600 s timeouts a wake by the activator needs' -ForEach @('web', 'websecure') {

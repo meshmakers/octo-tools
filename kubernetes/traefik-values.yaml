@@ -25,6 +25,8 @@ providers:
     controllerClass: meshmakers.io/octo-ondemand
     ingressClassByName: true
     watchIngressWithoutClass: false
+    # No ExternalName Service as a backend (the kubernetesIngress provider refuses them by default, this one does not).
+    disableSvcExternalName: true
     # A request body is read completely before the activator wakes the workload, so a POST survives the wake and a
     # body above proxy-body-size is answered with 413 before it reaches the activator.
     proxyRequestBuffering: true
