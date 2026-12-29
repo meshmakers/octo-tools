@@ -419,7 +419,8 @@ name/kind test-2/staging use, so an app's `ingress`/`publicUri` values copy over
 Pass `-SkipIngress` to skip it.
 
 `-IngressController traefik` installs **Traefik** instead (class `traefik`, chart 43.4.0 = Traefik v3.8.3,
-`traefik-values.yaml`: the Kubernetes Ingress and CRD providers, the same NodePorts, HTTP redirected to HTTPS).
+`traefik-values.yaml`: the Kubernetes Ingress and CRD providers, the ingress-nginx provider for the class
+`octo-ondemand`, the same NodePorts, HTTP redirected to HTTPS).
 The two controllers share the host ports, so the release of the other one is uninstalled first; switching back is
 `Install-OctoKubernetes` without the parameter. With Traefik the operator is deployed with
 `operator.ingress.className=traefik`: it derives `Ingress.Controller` from the class name and leaves the
@@ -434,8 +435,14 @@ keep their old Ingress (class `nginx`, nginx annotations) until they are redeplo
 not serve it. After switching in either direction, redeploy every adapter, pool and application (Undeploy, then
 Deploy, in Refinery Studio or with octo-cli) and check `kubectl get ingress -A` for the new
 class. The same holds on a cluster: switching a cluster's controller is followed by a redeploy of its workloads.
-The HTTP activator (`services.communication.activatorEnabled`) works only with ingress-nginx for now: the
-octo-mesh chart refuses it together with Traefik.
+The HTTP activator (`services.communication.activatorEnabled`) works with Traefik on the Ingress class
+`octo-ondemand` (AB#10485): `traefik-values.yaml` enables Traefik's ingress-nginx provider for exactly that class
+(controller `meshmakers.io/octo-ondemand`, matched by name, no Ingress without a class, request buffering on, 600 s
+entry point timeouts) and creates the IngressClass `octo-ondemand` (not the default class). With
+`operator.ingress.onDemand.activatorService` set in the operator chart, every ingress-enabled workload the operator
+deploys gets that class and the four pinned `nginx.ingress.kubernetes.io/*` annotations (default backend to the
+activator, read/send timeouts, body size); the chart's ValidatingAdmissionPolicy refuses any other Ingress on the
+class and any other annotation on it.
 
 Apps are reached at **`https://<name>.localhost`** — `*.localhost` resolves to `127.0.0.1` in
 browsers and the macOS resolver with no external service and no `/etc/hosts` edit. For Linux /

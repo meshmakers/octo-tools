@@ -14,6 +14,20 @@ providers:
   # The existing Ingress objects of the platform and the workloads.
   kubernetesIngress:
     enabled: true
+  # AB#10485: the Ingress class octo-ondemand of the operator's workloads with the HTTP activator
+  # (operator.ingress.onDemand.activatorService of the operator chart). Traefik reads only the four
+  # nginx.ingress.kubernetes.io annotations the operator pins (default-backend to the activator, proxy-read-timeout,
+  # proxy-send-timeout, proxy-body-size); the operator chart's ValidatingAdmissionPolicy refuses every other
+  # annotation on that class. Only Ingresses naming the class octo-ondemand, never one without a class.
+  kubernetesIngressNGINX:
+    enabled: true
+    ingressClass: octo-ondemand
+    controllerClass: meshmakers.io/octo-ondemand
+    ingressClassByName: true
+    watchIngressWithoutClass: false
+    # A request body is read completely before the activator wakes the workload, so a POST survives the wake and a
+    # body above proxy-body-size is answered with 413 before it reaches the activator.
+    proxyRequestBuffering: true
 service:
   spec:
     type: NodePort
@@ -27,5 +41,25 @@ ports:
           to: websecure
           scheme: https
           permanent: true
+    # A request to a hibernated workload waits while the activator wakes it (proxy-read/send-timeout 600 s).
+    transport:
+      respondingTimeouts:
+        readTimeout: 600s
+        writeTimeout: 600s
+        idleTimeout: 600s
   websecure:
     nodePort: 30443
+    transport:
+      respondingTimeouts:
+        readTimeout: 600s
+        writeTimeout: 600s
+        idleTimeout: 600s
+# The IngressClass the ingress-nginx provider serves; never the default class (an Ingress without a class stays with
+# traefik). The operator chart's guard allows the controller meshmakers.io/octo-ondemand only on this class.
+extraObjects:
+  - apiVersion: networking.k8s.io/v1
+    kind: IngressClass
+    metadata:
+      name: octo-ondemand
+    spec:
+      controller: meshmakers.io/octo-ondemand
